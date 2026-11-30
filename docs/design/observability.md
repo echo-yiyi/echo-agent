@@ -37,7 +37,7 @@
 - `bun test packages/core/test/extension-observe.test.ts` —— extension 一代装上 / prepare 被拒 / apply 失败 / 卸下 / 卸载被拒。
 - `bun test packages/core/test/observability-capture.test.ts` `observability-capabilities.test.ts` —— 三档的采集差异、各能力模块的事实。
 - `bun test packages/core/test/observability-render.test.ts` —— renderer 是纯函数（golden 锁层级与相对顺序，不锁 wall clock）。
-- `bun test packages/base/test/observe-serve.test.ts` —— 面板的路由、页面自检门（内联脚本能编译、配色规则）、术语表覆盖。
+- `bun test packages/base/test/observe-serve.test.ts` —— 面板的路由、run 摘要与异常的定义、页面自检门（内联脚本能编译、配色规则与对比度、零外部资源）、术语表覆盖。
 - `bun test packages/base/test/observe-expire.test.ts packages/cli/test/cli.test.ts` —— 产品的过期规则（只删超期且已封口的、坏的那一段不连累别段）与启动时那一跑（产品给了规则才清，不给一条不删）。
 
 ## 1. 术语
@@ -171,9 +171,9 @@ Sequencer 的契约没变：一批几个 run 的记录与 RunIndex 在同一个�
 - **renderer 是纯函数**（[render.ts](../../packages/core/src/observability/render.ts#symbol=renderRunObservation) 头注）：`buildRunObservationViewModel()` 与 `renderRunObservation()` 不读 Agent、不查 store、不看订阅状态，也不改原 envelope。同一批记录必然同一输出，所以能上 golden。时间全部相对 `acceptedAt`，golden 不锁 wall clock。
 - **`observe` 的人读文本折叠流式增量**：`content` 档下一次生成有几百条 `model.generate.delta`，`last` / `show` / `export --format text` 交给 renderer 之前把同一个 turn 里连着的折成一条，只留 `count`、`chars`、`deltaType`（[foldGenerationDeltas](../../packages/base/src/observe.ts#symbol=foldGenerationDeltas)）。`--body` 照样逐条展开；JSON 导出、盘上记录与末尾的记录总数都不变。
 
-**送进模型的是什么**（观测白盒化 A3）。面板里选中一条 `context.built`，右栏是这次送模的构成：system、工具菜单、messages 载体的 prompt 段（项目指令、skill 目录、记忆正文，不在 system 里）、历史（按角色）、压缩摘要 / 省略、清掉的占位、注入各一行，条长是占这次估算 token 的比例；下面是模型与思考档、hook 改没改视图、投影送出几条丢几条。选中 `prompt.assembled` 是 prompt 的段清单：每段放在 system 还是消息里（messages 载体的段标「→ 消息」）、谁注册的、成没成、多少字、用到哪些变量。`content` 档的 run 两处都多一块原文——system（按段切开）、投影之前的每条消息、工具 schema——点开那条记录时才经 `GET /api/runs/<run-id>/records/<seq>/content` 读 blob（[server.ts](../../packages/base/src/observe/server.ts#symbol=RecordContentResponse)），正文已被清扫回 410、页面说「原文已不在」。命令行同一份：`observe show <run-id> --context`（[context-text.ts](../../packages/base/src/observe/context-text.ts#symbol=renderRunContext)），system 同一份只印一次。
+**送进模型的是什么**（观测白盒化 A3）。面板的 run 详情里，展开模型那一行、看「输入与输出」分页，是这一轮送模的构成：system、工具菜单、messages 载体的 prompt 段（项目指令、skill 目录、记忆正文，不在 system 里）、历史（按角色）、压缩摘要 / 省略、清掉的占位、注入各一行，条长是占这次估算 token 的比例；下面是模型与思考档、hook 改没改视图、投影送出几条丢几条。run 开始那一行的「输入与输出」是 prompt 的段清单：每段放在 system 还是消息里（messages 载体的段标「→ 消息」）、谁注册的、成没成、多少字、用到哪些变量。`content` 档的 run 两处都多一块原文——system（按段切开）、投影之前的每条消息、工具 schema——点开那条记录时才经 `GET /api/runs/<run-id>/records/<seq>/content` 读 blob（[server.ts](../../packages/base/src/observe/server.ts#symbol=RecordContentResponse)），正文已被清扫回 410、页面说「原文已不在」。命令行同一份：`observe show <run-id> --context`（[context-text.ts](../../packages/base/src/observe/context-text.ts#symbol=renderRunContext)），system 同一份只印一次。
 
-**跨会话是在装配层做的，不在 core**：core 守「一个状态根、一个 reader」，`packages/base` 的 `SessionObservationReaders` 给每段会话开一个只读 reader 再合并。所以不给 `--session` 时一个面板能看整个集群。只有旧格式 `observations.sqlite` 的会话记进读不了的会话，原因写「旧格式观测，已不再读取」。
+**跨会话是在装配层做的，不在 core**：core 守「一个状态根、一个 reader」，`packages/base` 的 `SessionObservationReaders` 给每段会话开一个只读 reader，面板先列 session、再进一段看它的 run / 活动 / 健康（[面板重做](../decisions/implemented/2026-11-30-observe-panel-redesign.md)）。所以不给 `--session` 时一个面板能看整个集群。只有旧格式 `observations.sqlite` 的会话记进读不了的会话，原因写「旧格式观测，已不再读取」。
 
 ## 7. 谁在发事实
 
@@ -197,7 +197,7 @@ run 的三条边界 + `run.assembly` 由 `ObservationRuntime` 独家发，不走
 几类事实值得单说：
 
 - **决定点。** 工具在执行之前被拦下的调用**不发 `tool.execute`**，所以每个拦截分支各记一条 `tool.rejected`：`stage`（lookup / arguments / preToolUse / permission / start / postToolUse）、`cause`、`decidedBy`。`start` 是一直没启动：run 停了或被中断（cause `aborted`）、用户插话改了方向（cause `superseded`）。词汇沿用 `LifecycleEvent` 里已有的。只有真正进了 ask 才有 `permission.wait`，结束探针在裁决落下的那一刻记，span 时长就是等人的时间。原因文本可能来自 hook 或人工输入，只在 `content` 档进 body。方言丢掉的调用（参数不可解析、没有名字、无主的片段）不进 transcript，记一条 `tool.call.dropped`：丢法、调用 id、工具名、参数长度 metadata 档就记，参数原文只在 `content` 档。
-- **记忆后台的门。** 提取与整理不在 run 的路径上，判没判、为什么不跑原来没有一点痕迹。回复收尾后提取每道门没过记一条 `memory.extract.skipped`，`reason` 是封闭集（话太少、轮数没攒满、前台这条自己写过、没有模块、对话被换掉、没有新消息、排队时被中止、收摊中、作用域没绑），放行不记——跑起来的提取自己是一个子循环 run；它跑完记一条 `memory.extract.finished`（2026-11-16）：`outcome` 是正常结束、部分完成、失败（下次重看）或失败后放弃，带写成了几条与停下的原因码，`runId` 链到那次提取，`from` / `to` 是这次看的那一段在会话记录里的消息下标（2026-11-17）。回到 idle 后整理对每一层记一条 `memory.dream.evaluated`：`decision` 是开整（节流全满足，带那次整理的 runId）或跳过的原因（进行中、太早、写入 / 轮数 / 文件不够、别的会话在整理），与 `shouldDream` 是同一份判断（[`dreamGate`](../../packages/core/src/memory/harness.ts#symbol=dreamGate)）。两条都是 **run 之外的活动**：判的那一刻触发它的 run 可能已经封口（封口后的 run 不收记录），`runId` 属性链回那个 run，面板的「运行时活动」里点得过去。
+- **记忆后台的门。** 提取与整理不在 run 的路径上，判没判、为什么不跑原来没有一点痕迹。回复收尾后提取每道门没过记一条 `memory.extract.skipped`，`reason` 是封闭集（话太少、轮数没攒满、前台这条自己写过、没有模块、对话被换掉、没有新消息、排队时被中止、收摊中、作用域没绑），放行不记——跑起来的提取自己是一个子循环 run；它跑完记一条 `memory.extract.finished`（2026-11-16）：`outcome` 是正常结束、部分完成、失败（下次重看）或失败后放弃，带写成了几条与停下的原因码，`runId` 链到那次提取，`from` / `to` 是这次看的那一段在会话记录里的消息下标（2026-11-17）。回到 idle 后整理对每一层记一条 `memory.dream.evaluated`：`decision` 是开整（节流全满足，带那次整理的 runId）或跳过的原因（进行中、太早、写入 / 轮数 / 文件不够、别的会话在整理），与 `shouldDream` 是同一份判断（[`dreamGate`](../../packages/core/src/memory/harness.ts#symbol=dreamGate)）。两条都是 **run 之外的活动**：判的那一刻触发它的 run 可能已经封口（封口后的 run 不收记录），`runId` 属性链回那个 run，面板 session 页的「活动」分页里点得过去。
 - **输入与执行对得上。** 人说的每句话收下时带 `inputId`（[输入的生命周期](../decisions/implemented/2026-11-05-input-lifecycle.md)）：`turn.execute` 的开头记引出这一轮的 `inputs`，`agent.message.appended` 记它，排队的两种收下时记 `agent.input.accepted`（带收下时的 run / turn），没进 transcript 的记 `agent.input.returned`（交还）或 `agent.input.blocked`（hook 拦下）。于是「这句话 → 引出的那一轮 → 那一轮的工具调用（同一个 turnId）」不用按时间猜。
 - **整体运行状态。** run 开头（`agent.state` 快照）与结尾（`run.closed` 里的 `finalSnapshot`）各一份，**同形、同一个校验器**（[terminal.ts](../../packages/core/src/observability/terminal.ts#symbol=materializeObservableState)）：状态、装备（思考档、工具 / skill 名单）、上下文占用、工作目录、各能力的计数摘要（`echo:tasks` / `echo:scheduler` / `echo:agent` 的收件箱）。模型与绑定不重复记——它们在 `run.assembly`。校验是**白名单重建**：只有逐个校验过的字段进副本，加字段必须同时扩白名单，否则会在封口时被静默剥掉。
 - **生命周期相位。** `Agent` 里所有相位写入都经 [`Agent.setPhase`](../../packages/core/src/agent.ts#symbol=Agent.setPhase)，节点就是它；丢锁那一拍也在这里当场记——这是 Agent 自己做的迁移，不是观测推断死活。**`stopping → stopped` 进不了账本**：stop 流程里观测被告知收摊（不等），`stopped` 在那之后才成立，观测线程已经不收这个 runtime 的事实。一次正常收摊的最后一拍相位是 `running → stopping`。
@@ -207,7 +207,7 @@ run 的三条边界 + `run.assembly` 由 `ObservationRuntime` 独家发，不走
   - **来源链回派出它的 run。** `source` 是 [`SubloopRunSource`](../../packages/core/src/observability/types.ts#symbol=SubloopRunSource)：dream / extract 带 `parentRunId`；subagent 另带 `parentToolCallId`（派出它的那次工具调用）与 `background`。admission 的 `RunSource` 不动——header 上的类型是两者的并集 `ObservedRunSource`。runId 是 `<kind>-<uuid>`，前台子 agent 不再借父 run 的 runId，turnId 与权限 tombstone 都不再撞。
   - **边界与主循环同一套**，只有一处不同：`run.started` 的 `startedBy` 是 `subloop`。
   - **状态快照照拍**，`state.agent.activeRunId` 记 Agent 此刻开着的 admission run——子循环里是派出它的那个，或者没有。run 开头的 `agent.state` 自带 `runId`，同样不从 Agent 身上补。
-  - 面板：子循环的行调暗、「跟随最新」跳过它们；子 agent 的那次工具调用能跳到子 run，子 run 的概览能跳回父 run。
+  - 面板：子循环在 session 的 run 列表里挂在派出它的 run 下面（可以关掉）；子 agent 的那次工具调用展开后能跳到子 run，子 run 的标题栏能跳回父 run。
 
 **新工具自动进观测**：工具执行的事实只有一个来源（`loop/run-turn.ts` 的探针），所以产品加工具不需要额外埋点。但**面板要念出人话**得在术语表 `packages/base/src/observe/lexicon.ts` 里登记——没登记只会显示原始名字。该映射需随新记录和工具维护，自动覆盖范围见 §8。
 

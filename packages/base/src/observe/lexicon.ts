@@ -162,50 +162,79 @@ export const RECORD_TERMS: Readonly<Record<string, Term>> = {
   "observation.gap": { zh: "记录缺口", en: "observation.gap", tone: "caution", hint: "这段 seq 的记录没能进账本；reason 说为什么" },
 };
 
-/**
- * 时间线每行开头的类别记号。**按记录名前缀匹配，最长的前缀赢**；表在这里，与术语同一个出处。
- *
- * 为什么是文字记号而不是图标：设计系统的图标是 Lucide + 语义映射层（`spec/icons.md` §7），
- * 而这个面板是零外部资源的自足 HTML，拉不了图标库——那要先做 vendor 决策。
- * 而 `spec/agent-behavior.md` §2.3 规定工具条目本来就用文字记号（进行中 / 成功 `▸`、失败 `✕`），
- * 所以在这一处用文字记号是它认的做法。下面只在它之外补三个，且都从最通用的几何字符里挑，避免字体缺字：
- *
- * | 记号 | 给谁 | 为什么 |
- * |---|---|---|
- * | `▸` / `✕` | 工具执行 / 工具失败 | agent-behavior.md §2.3 逐字规定 |
- * | `◆` | 模型生成 | 一轮里最花时间的那件事，实心与工具的空心三角分开 |
- * | `◇` | 能力事实（记忆 / 任务 / 闹钟 / 收件） | 它们不是循环本身，是 agent 的能力留下的痕迹，归一类 |
- * | `⤓` | 上下文压缩 | 往下压 |
- * | `⚠` | 记录缺口 | 与警告同形 |
- * | `·` | 其余（循环开始 / 结束、消息入账、run 边界） | 只标记进度，不该有形状 |
+/*
+ * 以下几组是 2026-11-30 面板重做后界面上新出现的词（`docs/decisions/implemented/2026-11-30-observe-panel-redesign.md`）。
+ * 页面只从这里取，不在 page.html 里另写一份。
  */
-export const RECORD_MARKS: readonly (readonly [prefix: string, mark: string])[] = [
-  // 容器（回应 / 轮 / 尝试）不给记号：它左边已经有折叠箭头，再来一个点是同一件事说两遍
-  ["reply.execute", ""],
-  ["turn.execute", ""],
-  ["attempt.execute", ""],
-  ["tool.execute", "▸"],
-  ["model.generate", "◆"],
-  ["memory.", "◇"],
-  ["task.", "◇"],
-  ["schedule.", "◇"],
-  ["inbox.", "◇"],
-  ["context.compact", "⤓"],
-  ["observation.gap", "⚠"],
-];
 
-/** 记录名 → 类别记号；没有匹配就回落到 `·`。最长前缀优先，`tool.execute.progress` 不会被 `tool.` 抢走。 */
-export function recordMark(name: string): string {
-  let best = "·";
-  let bestLen = -1;
-  for (const [prefix, mark] of RECORD_MARKS) {
-    if (name.startsWith(prefix) && prefix.length > bestLen) {
-      best = mark;
-      bestLen = prefix.length;
-    }
-  }
-  return best;
-}
+/** 面板的三级与 session 页的三个分页。session 就叫 session，不另起「Agent 实例」（CONTEXT.md 的定义）。 */
+export const PAGES: Readonly<Record<"sessions" | "runs" | "activity" | "health", Term>> = {
+  sessions: { zh: "Session", en: "sessions", tone: "neutral", hint: "会话根下每段有观测记录的 session 一行；一段 session 是某个 agent 的一次运行实例" },
+  runs: { zh: "run", en: "runs", tone: "neutral", hint: "这段 session 的每一次 run，新的在上；子循环挂在派出它的 run 下面" },
+  activity: { zh: "活动", en: "activity", tone: "neutral", hint: "这段 session 在 run 之外的记录：收件、闹钟、记忆后台、扩展装卸、agent 相位" },
+  health: { zh: "健康", en: "health", tone: "neutral", hint: "这段 session 的账本读得到什么：目录、计数、每个进程写到了哪里" },
+};
+
+/** session 的持久状态（`SessionInfo.status`）。 */
+export const SESSION_STATUS: Readonly<Record<string, Term>> = {
+  active: { zh: "可续", en: "active", tone: "neutral", hint: "没被 session_close 关掉；容器退出后仍是这个状态，--resume 能续上" },
+  closed: { zh: "已关闭", en: "closed", tone: "neutral", hint: "被 session_close 关掉：缺省不列、不收信" },
+};
+
+/** 账本读不读得了。只说读面，不说写入端有没有丢东西。 */
+export const READABILITY: Readonly<Record<"readable" | "unreadable", Term>> = {
+  readable: { zh: "可读", en: "readable", tone: "positive", hint: "观测目录打开成功，run 与记录列得出来；不说明写入端没有丢数据" },
+  unreadable: { zh: "读不了", en: "unreadable", tone: "critical", hint: "有观测目录但打不开：写坏了，或只有 2026-09-14 之前的旧格式" },
+};
+
+/** 异常的四类。**定义在 `digest.ts`**，这里只管怎么念。 */
+export const ANOMALY: Readonly<Record<"retry" | "toolError" | "toolRejected" | "gap", Term>> = {
+  retry: { zh: "模型重试", en: "model.retry.scheduled", tone: "caution", hint: "provider 出错后内核安排了重试；失败的那几次尝试与退避都画在同一个模型行上" },
+  toolError: { zh: "工具出错", en: "tool.execute · isError", tone: "critical", hint: "工具执行完返回了错误结果，错误原样交回了模型" },
+  toolRejected: { zh: "工具被拦", en: "tool.rejected · tool.call.dropped", tone: "caution", hint: "权限、hook、安全分类器或人拦下没执行；或方言解析不了这次调用、把它丢了" },
+  gap: { zh: "记录缺口", en: "observation.gap", tone: "caution", hint: "账本少记了几条（缓冲溢出 / 编码失败 / 采集上限 / 落盘失败）；缺的是记录，不是 agent 的产出" },
+};
+
+/** run 详情瀑布图里一行是什么。标签上有字，类型不只靠颜色区分。 */
+export const ROW_KINDS: Readonly<Record<"run" | "model" | "tool" | "gap" | "reply" | "other", Term>> = {
+  run: { zh: "run", en: "run.accepted · run.closed", tone: "neutral", hint: "run 的开始与结束；开始这一行合并了受理、prompt 组装与开头的状态快照" },
+  model: { zh: "模型", en: "model.generate", tone: "info", hint: "一轮里的模型调用；重试的几次尝试与中间的退避画在同一行的时间条上" },
+  tool: { zh: "工具", en: "tool.execute", tone: "info", hint: "一次工具调用；等人审批的时间画在同一行的时间条上，被拦的没有时间条" },
+  gap: { zh: "缺口", en: "observation.gap", tone: "caution", hint: "这段 seq 的记录没能进账本，原因写在行上" },
+  reply: { zh: "回应", en: "reply.execute", tone: "neutral", hint: "一个 run 有多条回应时（追加输入、钩子续跑），每条回应开头一条分隔行" },
+  other: { zh: "记录", en: "other", tone: "neutral", hint: "瀑布图没有专门画法的记录：名字来自术语表，照样列出来，不丢" },
+};
+
+/** 行详情的四个分页。 */
+export const DETAIL_TABS: Readonly<Record<"overview" | "io" | "links" | "raw", Term>> = {
+  overview: { zh: "概览", en: "overview", tone: "neutral", hint: "这一步的基本信息与结论：状态、位置、耗时、各段时间、思考与回答" },
+  io: { zh: "输入与输出", en: "input / output", tone: "neutral", hint: "送进去的与拿回来的：送模上下文的构成、参数、结果、用量" },
+  links: { zh: "关联", en: "links", tone: "neutral", hint: "它和别的步骤的关系：谁引出了它、它的结果进了哪一轮、派出的子 run" },
+  raw: { zh: "原始记录", en: "raw records", tone: "neutral", hint: "这一行由哪几条账本记录拼成，原样的 JSON" },
+};
+
+/** 界面上推算出来的东西：账本里没有这个字段，页面由别的事实推出，出现时都带这个名字与依据。 */
+export const INFERRED: Readonly<Record<"parallel" | "maybeRetry" | "viewDelta" | "timeSplit", Term>> = {
+  parallel: { zh: "同时在跑", en: "parallel · inferred", tone: "info", hint: "推算：同一轮里起止时间重叠的工具调用。账本没有批次字段" },
+  maybeRetry: { zh: "可能是重试", en: "maybe retry · inferred", tone: "caution", hint: "推算：与上一次同名工具调用同名，且上一次出错。账本没有「这是上一次的重试」这个字段" },
+  viewDelta: { zh: "相比上一次新增", en: "view delta · inferred", tone: "info", hint: "推算：对比相邻两次送模的视图。压缩会改写视图，那时对比不了" },
+  timeSplit: { zh: "时间拆分", en: "delta timing · inferred", tone: "info", hint: "推算：由流式增量的时刻与类型推出首个增量、思考、输出各占多久；只有 content 档逐条记增量" },
+};
+
+/**
+ * 活动页的类别：按记录名前缀归类，`en` 就是那个前缀（页面按它匹配）；`other` 兜底。
+ * 记录名的前缀就是它的归属（谁的探针），不另立一张映射表。
+ */
+export const ACTIVITY_CATEGORIES: Readonly<Record<string, Term>> = {
+  memory: { zh: "记忆", en: "memory.", tone: "neutral", hint: "记忆的提取、整理与写入：在 run 之外判、在后台跑" },
+  inbox: { zh: "收件", en: "inbox.", tone: "neutral", hint: "inbox 收进、消费、确认的消息，含别的 session 与外部投递" },
+  schedule: { zh: "闹钟", en: "schedule.", tone: "neutral", hint: "排程、到点投递、取消" },
+  extension: { zh: "扩展", en: "extension.", tone: "neutral", hint: "extension 一代装上、没装上、卸下" },
+  agent: { zh: "Agent", en: "agent.", tone: "neutral", hint: "agent 自己的生命周期相位、装备变更、输入的去向" },
+  task: { zh: "任务", en: "task.", tone: "neutral", hint: "任务清单的状态变更与落盘" },
+  // 兜底：页面先按上面几类的前缀匹配，都不中才归这里（它的 `en` 不是前缀）
+  other: { zh: "其他", en: "other", tone: "neutral", hint: "前缀不属于上面几类的记录，按术语表里的名字显示" },
+};
 
 /** `TOOL_VERBS` 里没登记的工具，时间线上用的动词。也在这里，不在页面里硬编码（review 2026-09-07：页面曾自带一份）。 */
 export const TOOL_VERB_FALLBACK = "调用";
@@ -218,8 +247,14 @@ export type Lexicon = Readonly<{
   toolVerbs: typeof TOOL_VERBS;
   toolVerbFallback: string;
   records: typeof RECORD_TERMS;
-  /** 类别记号表，页面按最长前缀匹配（见 `recordMark`）。 */
-  marks: typeof RECORD_MARKS;
+  pages: typeof PAGES;
+  sessionStatus: typeof SESSION_STATUS;
+  readability: typeof READABILITY;
+  anomaly: typeof ANOMALY;
+  rowKinds: typeof ROW_KINDS;
+  detailTabs: typeof DETAIL_TABS;
+  inferred: typeof INFERRED;
+  activityCategories: typeof ACTIVITY_CATEGORIES;
 }>;
 
 export function lexicon(): Lexicon {
@@ -231,6 +266,13 @@ export function lexicon(): Lexicon {
     toolVerbs: TOOL_VERBS,
     toolVerbFallback: TOOL_VERB_FALLBACK,
     records: RECORD_TERMS,
-    marks: RECORD_MARKS,
+    pages: PAGES,
+    sessionStatus: SESSION_STATUS,
+    readability: READABILITY,
+    anomaly: ANOMALY,
+    rowKinds: ROW_KINDS,
+    detailTabs: DETAIL_TABS,
+    inferred: INFERRED,
+    activityCategories: ACTIVITY_CATEGORIES,
   };
 }

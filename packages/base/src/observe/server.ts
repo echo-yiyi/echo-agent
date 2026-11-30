@@ -1,18 +1,22 @@
 // `echo-agent observe serve`：本地只读面板。`Bun.serve` 起一个 HTTP 服务，页面轮询 JSON。
 //
-// 数据面五条路由，全部走 `SessionObservationReaders`（每段会话一个 read-only reader，不取锁、不起 agent）：
-//   GET /                        页面（vendor 的 token CSS + 术语表内联，零外部资源）
-//   GET /api/runs?limit          各段会话的 run 合并后按 acceptedAt 倒序的一页 header + 这页用到的会话（产品名 / workspace）
-//   GET /api/runs/<run-id>       `getRun()` → `RunObservationViewModel`（renderer 的 json 格式，UI 消费同一份 ViewModel）
+// 数据面路由，全部走 `SessionObservationReaders`（每段会话一个 read-only reader，不取锁、不起 agent）。
+// 页面是三级（2026-11-30）：session 列表 → 一段 session（run / 活动 / 健康）→ run 详情，路由跟着分：
+//   GET /                                 页面（术语表内联，零外部资源）
+//   GET /api/sessions                     session 列表：每段一行（摘要、计数、最近一条 run、整段的异常合计；读不了的带原因）
+//   GET /api/sessions/<id>/runs?limit&cursor
+//                                         这一段的一页 run，新的在前，每条带摘要（`RunDigest`：任务、步骤、tokens、异常）
+//   GET /api/sessions/<id>/activity?limit 这一段 run 之外的记录（收件 / ack、闹钟、记忆后台……），新的在前
+//   GET /api/sessions/<id>/health         这一段的观测目录 / runtime heads / 计数 / 最近 run
+//   GET /api/runs/<run-id>                `getRun()` → `RunObservationViewModel`（renderer 的 json 格式，UI 消费同一份 ViewModel）
+//   GET /api/runs/<run-id>/digest         这条 run 的摘要（run 详情的异常栏用，与列表同一份定义）
 //   GET /api/runs/<run-id>/records/<seq>/content
-//                                那条记录引用的正文（`content` 档的 blob，`RecordContentResponse`）：点开时才读，不进 ViewModel
-//   GET /api/activity?limit      run 之外的记录（inbox 收件 / ack、闹钟投递……）合并后按 observedAt 倒序，带 sessionId
-//   GET /api/health              会话根、每段的观测目录 / runtime heads / 计数 / 最近 run
+//                                         那条记录引用的正文（`content` 档的 blob，`RecordContentResponse`）：点开时才读，不进 ViewModel
+//   GET /api/health                       会话根、每段的健康、会话清单读不出来的原因、读不了的会话
 // reader 只读 rename 完成的观测文档，页面轮询与正在写的 agent 互不干扰。
 //
-// 观测库归 session（状态根 = session 目录，2026-09-03），agent 集群里几段并行——面板缺省把会话根下**全部**有观测的段
-// 一起看，`--session` 才收窄到一段。`echo-agent` 与 `echo-coding` 缺省共用一个会话根，产品名（`SessionInfo.agent`）
-// 与 workspace 是把它们分开看的依据。
+// 观测库归 session（状态根 = session 目录，2026-09-03），agent 集群里几段并行——面板缺省列出会话根下**全部**有观测的段，
+// `--session` 才收窄到一段。`echo-agent` 与 `echo-coding` 缺省共用一个会话根，产品名与 workspace 是把它们分开看的依据。
 
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -41,14 +45,16 @@ export type ObserveServer = Readonly<{
 
 let pageCache: string | undefined;
 
-/** 页面 = page.html + vendor 的 token CSS + 术语表 JSON。三者都在本包内，运行时不碰网络、不碰设计系统仓。 */
+/**
+ * 页面 = page.html + 术语表 JSON。配色是页面自带的一组变量（2026-11-30 起不再注入设计系统的 token），
+ * 两样都在本包内，运行时不碰网络。
+ */
 export function observePageHtml(): string {
   if (pageCache !== undefined) return pageCache;
   const html = readFileSync(fileURLToPath(new URL("./page.html", import.meta.url)), "utf8");
-  const tokens = readFileSync(fileURLToPath(new URL("../../vendor/echo-tokens/dist/coding/tokens.css", import.meta.url)), "utf8");
   // `</script>` 不会出现在术语表里，但 JSON 里的 `<` 一律转义，页面不因为文案里的字符断掉
   const lex = JSON.stringify(lexicon()).replace(/</g, "\\u003c");
-  pageCache = html.replace("/*__TOKENS__*/", tokens).replace("/*__LEXICON__*/ null", lex);
+  pageCache = html.replace("/*__LEXICON__*/ null", lex);
   return pageCache;
 }
 
@@ -96,10 +102,11 @@ function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
 }
 
-function clampLimit(raw: string | null, fallback: number): number {
+/** `limit` 查询参数：缺省 / 非法给 `fallback`，最多 `max`（run 一页 200 是 reader 的上限，活动 500 也是）。 */
+function clampLimit(raw: string | null, fallback: number, max: number): number {
   const n = Number(raw ?? "");
   if (!Number.isFinite(n) || n <= 0) return fallback;
-  return Math.min(200, Math.floor(n));
+  return Math.min(max, Math.floor(n));
 }
 
 export function startObserveServer(opts: ObserveServerOptions): ObserveServer {
@@ -150,11 +157,31 @@ export function startObserveServer(opts: ObserveServerOptions): ObserveServer {
             now: Date.now(),
           });
         }
-        if (url.pathname === "/api/runs") {
-          return json(await readers.listRuns(clampLimit(url.searchParams.get("limit"), 50)));
+        if (url.pathname === "/api/sessions") {
+          return json({
+            sessionsRoot: readers.opts.sessionsRoot,
+            items: await readers.sessionRows(),
+            ...(readers.sessionsProblem === undefined ? {} : { sessionsProblem: readers.sessionsProblem }),
+            now: Date.now(),
+          });
         }
-        if (url.pathname === "/api/activity") {
-          return json({ items: await readers.activity(clampLimit(url.searchParams.get("limit"), 30)), sessions: readers.sessions });
+        const s = /^\/api\/sessions\/([^/]+)\/(runs|activity|health)$/.exec(url.pathname);
+        if (s !== null) {
+          const sessionId = decodeURIComponent(s[1]!);
+          const what = s[2]!;
+          const got =
+            what === "runs"
+              ? await readers.sessionRuns(sessionId, { limit: clampLimit(url.searchParams.get("limit"), 200, 200), ...(url.searchParams.get("cursor") === null ? {} : { cursor: url.searchParams.get("cursor")! }) })
+              : what === "activity"
+                ? await readers.sessionActivity(sessionId, clampLimit(url.searchParams.get("limit"), 200, 500)).then((items) => (items === null ? null : { items }))
+                : await readers.sessionHealth(sessionId);
+          // 这段没有观测（还没跑过、读不了、或根本没有这段）：404，读不了的原因在 /api/sessions 那一行
+          return got === null ? json({ kind: "unknown" }, 404) : json(got);
+        }
+        const d = /^\/api\/runs\/([^/]+)\/digest$/.exec(url.pathname);
+        if (d !== null) {
+          const digest = await readers.runDigest(decodeURIComponent(d[1]!));
+          return digest === null ? json({ kind: "unknown" }, 404) : json(digest);
         }
         const c = /^\/api\/runs\/([^/]+)\/records\/(\d+)\/content$/.exec(url.pathname);
         if (c !== null) {

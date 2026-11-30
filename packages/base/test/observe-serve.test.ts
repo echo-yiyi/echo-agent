@@ -1,16 +1,19 @@
-// `echo-agent observe serve`：本地只读面板。判据：页面自足（token + 术语表内联）、三条 JSON 路由出的是 reader 的真数据、
-// 服务停得下来、`runObserve serve` 打 URL 并在 signal 之后以 0 退出。
+// `echo-agent observe serve`：本地只读面板。判据：页面自足（术语表内联、零外部资源、配色只在 :root 定义）、
+// JSON 路由出的是 reader 的真数据（session 列表、按 session 的 run / 活动 / 健康、run 详情与摘要、原文）、
+// 异常的定义只有一处（`digestRun`）、服务停得下来、`runObserve serve` 打 URL 并在 signal 之后以 0 退出。
+// 版面的取舍见 docs/decisions/implemented/2026-11-30-observe-panel-redesign.md。
 
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createEcho, createProvider, createProviderStreams, observationStorePath, toolError, type Echo, type ModelTool, type Provider } from "@echo-agent/core";
-import { scriptedDialect, textTurn, toolTurn, type ScriptedTurn } from "@echo-agent/core/testing";
+import { createEcho, createProvider, createProviderStreams, observationStorePath, toolError, toolOk, type Echo, type ModelTool, type Provider } from "@echo-agent/core";
+import { errorTurn, scriptedDialect, textTurn, toolTurn, type ScriptedTurn } from "@echo-agent/core/testing";
 import { OBSERVE_DEFAULT_PORT, parseObserveArgs, runObserve } from "../src/observe.ts";
+import type { RunDigest } from "../src/observe/digest.ts";
 import { observePageHtml, startObserveServer } from "../src/observe/server.ts";
-import { SessionObservationReaders } from "../src/observe/sessions.ts";
-import { lexicon, recordMark } from "../src/observe/lexicon.ts";
+import { SessionObservationReaders, type SessionRow, type SessionRunsPage } from "../src/observe/sessions.ts";
+import { lexicon } from "../src/observe/lexicon.ts";
 import type { Sink } from "@echo-agent/base";
 
 let dir: string;
@@ -61,37 +64,119 @@ async function echoAt(turns: ScriptedTurn[], extra: Partial<Parameters<typeof cr
   return echo;
 }
 
-test("/api/runs 顺带给会话摘要：产品名与 workspace 按 sessionId 反查", async () => {
-  // **观测库一段一份**（2026-09-03：状态根 = session 目录），所以一个 reader 只看得到那一段的 run。
-  // 这条盯的仍是「反查得到」：会话摘要从 session 目录的**上一层**扫，所以面板里出现的
-  // 任何 sessionId 都认得出产品名与 workspace——哪怕那一段不是本库这一段。
+test("/api/sessions：每段 session 一行（产品、agent、workspace、main、计数、最近一条 run），最近的在上；--session 只列那一段", async () => {
+  // **观测库一段一份**（2026-09-03：状态根 = session 目录）。session 的摘要从 session 目录的**上一层**扫。
   const coding = await echoAt([textTurn("coding 说")], { product: "echo-coding", workspace: "/tmp/ws-coding" });
   const a = await coding.send("x");
   const codingId = coding.agent.state.sessionId!;
   await coding.stop();
   await coding.observations.flush(); // 观测在观测线程里写，send / stop 都不等它
   const general = await echoAt([textTurn("agent 说")], { product: "echo-agent", workspace: "/tmp/ws-general" });
-  await general.send("y");
+  const g = await general.send("y");
   await general.observations.flush();
   const generalId = general.agent.state.sessionId!;
 
-  const reader = new SessionObservationReaders({ sessionsRoot: dir, sessionId: codingId });
-  const server = startObserveServer({ readers: reader, port: 0 });
+  const all = new SessionObservationReaders({ sessionsRoot: dir });
+  const server = startObserveServer({ readers: all, port: 0 });
   try {
-    const page = (await (await fetch(`${server.url}/api/runs?limit=10`)).json()) as {
-      items: { runId: string; sessionId: string | null }[];
-      sessions: Record<string, { product: string; agent: string; workspace: string; name: string }>;
-    };
-    const runA = page.items.find((h) => h.runId === a.runId)!;
-    expect(runA.sessionId).toBe(codingId);
-    // 产品与角色是两维（2026-09-07）：这一段是 echo-coding 开的，没挂角色所以 `agent` 是 default
-    expect(page.sessions[codingId]).toMatchObject({ product: "echo-coding", agent: "default", workspace: "/tmp/ws-coding" });
-    // 只带这页用到的会话，不把整层的会话表都吐出去——另一段在盘上，但这页没用到它
-    expect(Object.keys(page.sessions)).toEqual([codingId]);
-    expect(generalId).not.toBe(codingId);
+    const page = (await (await fetch(`${server.url}/api/sessions`)).json()) as { sessionsRoot: string; items: SessionRow[] };
+    expect(page.sessionsRoot).toBe(dir);
+    // 最近有 run 的在上
+    expect(page.items.map((s) => s.sessionId)).toEqual([generalId, codingId]);
+    const row = page.items.find((s) => s.sessionId === codingId)!;
+    expect(row.readable).toBe(true);
+    // 产品与角色是两维（2026-09-07）：这一段是 echo-coding 开的，没挂角色所以 `agent` 是 default；容器自己开的段 main 为 true
+    expect(row.brief).toMatchObject({ product: "echo-coding", agent: "default", workspace: "/tmp/ws-coding", main: true, status: "active" });
+    if (!row.readable) throw new Error("unreachable");
+    expect(row.runs).toBe(1);
+    expect(row.last?.runId).toBe(a.runId);
+    expect(row.anomalies).toBe(0);
+    expect(page.items.find((s) => s.sessionId === generalId)!).toMatchObject({ readable: true, last: { runId: g.runId } });
   } finally {
     await server.stop();
-    await reader.close();
+    await all.close();
+  }
+  const one = new SessionObservationReaders({ sessionsRoot: dir, sessionId: codingId });
+  try {
+    expect((await one.sessionRows()).map((s) => s.sessionId)).toEqual([codingId]);
+    // 没有这段的观测：null（路由回 404），不是空页
+    expect(await one.sessionRuns(generalId, { limit: 10 })).toBeNull();
+  } finally {
+    await one.close();
+  }
+});
+
+test("run 摘要与异常：重试、工具出错、工具被拦各记 seq；session 列表的合计、run 列表的计数、/api/runs/<id>/digest 是同一份", async () => {
+  // 一个 run 里四种异常凑齐三种（缺口造不出来）：限流重试一次、工具出错一次、策略拦下一次
+  let calls = 0;
+  const flaky: ModelTool = {
+    kind: "model", name: "flaky", label: "flaky", description: "第一次出错", parameters: { type: "object", properties: {} },
+    execute: async () => (++calls === 1 ? toolError("第一次出错") : toolOk("好了")),
+  };
+  const echo = await echoAt(
+    [
+      errorTurn("rate_limit", "429", true),
+      toolTurn("c1", "flaky", { n: 1 }),
+      toolTurn("c2", "flaky", { n: 2 }),
+      toolTurn("c3", "danger", {}),
+      textTurn("完事"),
+    ],
+    {
+      observation: { capture: "content" },
+      agent: {
+        tools: [flaky, { ...flaky, name: "danger", label: "danger" }],
+        maxRetryDelayMs: 1,
+        permission: { askTimeoutMs: 1000, authorize: (input: { toolName: string }) => (input.toolName === "danger" ? { kind: "deny", reason: "不许" } : { kind: "allow" }) },
+      },
+    },
+  );
+  const r = await echo.send("跑一下 flaky");
+  await echo.observations.flush();
+  const sessionId = echo.agent.state.sessionId!;
+
+  const readers = new SessionObservationReaders({ sessionsRoot: dir });
+  const server = startObserveServer({ readers, port: 0 });
+  try {
+    const digest = (await (await fetch(`${server.url}/api/runs/${encodeURIComponent(r.runId)}/digest`)).json()) as RunDigest;
+    const vm = (await (await fetch(`${server.url}/api/runs/${encodeURIComponent(r.runId)}`)).json()) as { timeline: { seq: number; kind: string; name: string; attributes: Record<string, unknown> }[] };
+    const seqOf = (pred: (t: (typeof vm.timeline)[number]) => boolean) => vm.timeline.filter(pred).map((t) => t.seq);
+    expect(digest.anomalies.retry).toEqual(seqOf((t) => t.name === "model.retry.scheduled"));
+    expect(digest.anomalies.retry).toHaveLength(1);
+    expect(digest.anomalies.toolError).toEqual(seqOf((t) => t.name === "tool.execute" && t.kind === "span_end" && t.attributes.isError === true));
+    expect(digest.anomalies.toolError).toHaveLength(1);
+    expect(digest.anomalies.toolRejected).toEqual(seqOf((t) => t.name === "tool.rejected"));
+    expect(digest.anomalies.toolRejected).toHaveLength(1);
+    expect(digest.anomalies.gap).toEqual([]);
+    // 任务标题来自引出这个 run 的那条输入（content 档有正文）
+    expect(digest.input).toEqual({ text: "跑一下 flaky", truncated: false });
+    // 步骤序列按时间：失败的生成、等待（退避）、生成、工具出错、生成、工具、生成、被拦、生成
+    expect(digest.steps).toEqual(["fail", "wait", "model", "fail", "model", "tool", "model", "fail", "model"]);
+    expect(digest.tools).toEqual({ calls: 2, errors: 1 });
+    // 调过模型、provider 一个数都没报：未上报，不是 0
+    expect(digest.tokens).toBeNull();
+
+    const runs = (await (await fetch(`${server.url}/api/sessions/${sessionId}/runs`)).json()) as SessionRunsPage;
+    expect(runs.items.map((x) => x.header.runId)).toEqual([r.runId]);
+    expect(runs.items[0]!.digest).toEqual(digest);
+    const rows = (await (await fetch(`${server.url}/api/sessions`)).json()) as { items: SessionRow[] };
+    expect(rows.items[0]).toMatchObject({ sessionId, readable: true, anomalies: 3 });
+    // 已封口的摘要只算一次：同一个对象
+    expect(await readers.runDigest(r.runId)).toBe(await readers.runDigest(r.runId));
+    expect((await fetch(`${server.url}/api/runs/run:nope/digest`)).status).toBe(404);
+  } finally {
+    await server.stop();
+    await readers.close();
+  }
+
+  // metadata 档：知道有那条输入，但没有正文
+  const plain = await echoAt([textTurn("嗯")]);
+  const p = await plain.send("metadata 档的一句话");
+  await plain.observations.flush();
+  const again = new SessionObservationReaders({ sessionsRoot: dir });
+  try {
+    expect((await again.runDigest(p.runId))?.input).toBe("uncaptured");
+  } finally {
+    await again.close();
   }
 });
 
@@ -124,11 +209,10 @@ test("content 档：/api/runs/<id> 的时间线带工具 params 与结果正文�
     await server.stop();
     await reader.close();
   }
-  // 页面侧：正文分段、delta 折叠、参数预览三件都在（渲染逻辑在浏览器里跑，这里只验它们没被删）。
-  // `thinkingText` 一并钉住：投影已经把思考记进 body，面板是按 record 名的字段白名单渲染的——
-  // 白名单里没有它，事实就只剩折叠的原始 JSON，等于记了读不到。
+  // 页面侧：参数预览、结果正文、思考、metadata 档的那句说明都在（渲染逻辑在浏览器里跑，这里只验它们没被删）。
+  // 思考一并钉住：投影已经把思考记进 body，面板是按字段取的——不取它，事实就只剩原始 JSON，等于记了读不到。
   const html = observePageHtml();
-  for (const marker of ["contentSections", "FOLDED_INTO", "argPreview", "--observe content", "thinkingText"]) expect(html).toContain(marker);
+  for (const marker of ["argPreview", "eb.content", "b.thinking", "--observe content", "deltaType"]) expect(html).toContain(marker);
 });
 
 test("页面读的术语表分区都在：LEX.<分区> 每一个都是 lexicon() 的键", () => {
@@ -191,9 +275,9 @@ test("面板：/api/runs/<id>/records/<seq>/content 给出那次送模的原文�
     await server.stop();
     await reader.close();
   }
-  // 页面侧：两个右栏视图、原文路由都在（渲染在浏览器里跑，这里只验它们没被删）
+  // 页面侧：模型行与 run 开始行「输入与输出」里的两块视图、原文路由都在（渲染在浏览器里跑，这里只验它们没被删）
   const html = observePageHtml();
-  for (const marker of ["box.append(...contextBuiltView(vm, t))", "box.append(...promptAssembledView(vm, t))", "/records/", "splitPrompt", "keptDetails"]) expect(html).toContain(marker);
+  for (const marker of ["...contextBuiltView(vm, cur)", "...promptAssembledView(vm, prompt)", "/records/", "splitPrompt", "keptDetails"]) expect(html).toContain(marker);
 });
 
 test("面板：记忆写入的正文（content 档）——/records/<seq>/content 给写成的整份与写之前的那份；页面有逐行改动视图", async () => {
@@ -220,7 +304,7 @@ test("面板：记忆写入的正文（content 档）——/records/<seq>/conten
     }
   }
   const html = observePageHtml();
-  for (const marker of ["box.append(...memoryWriteView(vm, t))", "lineDiff(before, after)", "EXTRACT_SKIP[attrs.reason]", "DREAM_DECISION[attrs.decision]"]) expect(html).toContain(marker);
+  for (const marker of ["...memoryWriteView(vm, t)", "lineDiff(before, after)", "EXTRACT_SKIP[attrs.reason]", "DREAM_DECISION[attrs.decision]"]) expect(html).toContain(marker);
 });
 
 test("observe show --context：system 由哪些段拼成、每次调模型的构成；content 档带原文（system 只印一次、每条消息、工具名单），metadata 档说原文在哪一档", async () => {
@@ -263,7 +347,7 @@ async function waitForInboxRun(echo: Echo): Promise<string> {
   throw new Error("inbox 触发的 run 5s 内没有封口");
 }
 
-test("跨 session：/api/runs 合并各段、/api/runs/<id> 不必知道在哪一段、/api/health 每段一块、/api/activity 有收件与 ack 且带 sessionId", async () => {
+test("跨 session：run 按段列、/api/runs/<id> 不必知道在哪一段、/api/health 每段一块、收件与 ack 在收件那一段的活动里", async () => {
   const a = await echoAt([textTurn("A 说")], { product: "echo-coding", workspace: "/tmp/ws-a" });
   const ra = await a.send("a");
   await a.observations.flush();
@@ -284,12 +368,16 @@ test("跨 session：/api/runs 合并各段、/api/runs/<id> 不必知道在哪�
   const readers = new SessionObservationReaders({ sessionsRoot: dir });
   const server = startObserveServer({ readers, port: 0 });
   try {
-    const runs = (await (await fetch(`${server.url}/api/runs?limit=10`)).json()) as { items: { runId: string; sessionId: string; acceptedAt: number }[]; nextCursor: null; sessions: Record<string, { product: string }> };
-    expect(runs.items.map((h) => h.runId).sort()).toEqual([ra.runId, rb.runId, inboxRun].sort());
-    for (let i = 1; i < runs.items.length; i++) expect(runs.items[i - 1]!.acceptedAt).toBeGreaterThanOrEqual(runs.items[i]!.acceptedAt); // 合并后仍按时间倒序
-    expect(runs.nextCursor).toBeNull();
-    expect(runs.sessions[aId]!.product).toBe("echo-coding");
-    expect(runs.sessions[bId]!.product).toBe("echo-agent");
+    const runsOf = async (id: string) => (await (await fetch(`${server.url}/api/sessions/${id}/runs?limit=10`)).json()) as SessionRunsPage;
+    expect((await runsOf(aId)).items.map((x) => x.header.runId)).toEqual([ra.runId]);
+    const bRuns = await runsOf(bId);
+    expect(bRuns.items.map((x) => x.header.runId)).toEqual([inboxRun, rb.runId]); // 新的在前
+    expect(bRuns.items[0]!.header.source.kind).toBe("inbox");
+    expect(bRuns.nextCursor).toBeNull();
+    expect((await fetch(`${server.url}/api/sessions/s-nope/runs`)).status).toBe(404);
+    const rows = (await (await fetch(`${server.url}/api/sessions`)).json()) as { items: SessionRow[] };
+    expect(rows.items.find((s) => s.sessionId === aId)!.brief!.product).toBe("echo-coding");
+    expect(rows.items.find((s) => s.sessionId === bId)!.brief!.product).toBe("echo-agent");
     for (const id of [ra.runId, rb.runId, inboxRun]) {
       const vm = (await (await fetch(`${server.url}/api/runs/${encodeURIComponent(id)}`)).json()) as { header: { runId: string } };
       expect(vm.header.runId).toBe(id);
@@ -298,17 +386,18 @@ test("跨 session：/api/runs 合并各段、/api/runs/<id> 不必知道在哪�
     expect(health.sessionsRoot).toBe(dir);
     expect(health.sessions.map((s) => s.sessionId).sort()).toEqual([aId, bId].sort());
     expect(health.sessions.find((s) => s.sessionId === bId)!.counts.runs).toBe(2);
-    const activity = (await (await fetch(`${server.url}/api/activity?limit=20`)).json()) as { items: { sessionId: string; record: { name: string; scope: { runId?: string }; attributes: Record<string, unknown> } }[]; sessions: Record<string, unknown> };
-    const inbox = activity.items.filter((i) => i.record.name.startsWith("inbox."));
-    expect(inbox.map((i) => i.record.name)).toEqual(expect.arrayContaining(["inbox.accepted", "inbox.acked"]));
-    for (const i of inbox) {
-      expect(i.sessionId).toBe(bId);
-      expect(i.record.scope.runId).toBeUndefined(); // run 之外的记录
-    }
+    type Act = { items: { name: string; scope: { runId?: string }; attributes: Record<string, unknown> }[] };
+    const activityOf = async (id: string) => (await (await fetch(`${server.url}/api/sessions/${id}/activity?limit=50`)).json()) as Act;
+    const inbox = (await activityOf(bId)).items.filter((r) => r.name.startsWith("inbox."));
+    expect(inbox.map((r) => r.name)).toEqual(expect.arrayContaining(["inbox.accepted", "inbox.acked"]));
+    for (const r of inbox) expect(r.scope.runId).toBeUndefined(); // run 之外的记录
+    // 发件那一段的活动里没有收件
+    expect((await activityOf(aId)).items.filter((r) => r.name.startsWith("inbox."))).toEqual([]);
     // ref 由发送方落款：`<发送方 sessionId>:<消息 id>`，消息 id 是写者自己发的号
-    expect(inbox.find((i) => i.record.name === "inbox.accepted")!.record.attributes).toMatchObject({ source: "session", ref: expect.stringMatching(new RegExp(`^${aId}:`)) });
-    expect(inbox.find((i) => i.record.name === "inbox.acked")!.record.attributes).toMatchObject({ runId: inboxRun });
-    expect(Object.keys(activity.sessions)).toEqual(expect.arrayContaining([aId, bId]));
+    expect(inbox.find((r) => r.name === "inbox.accepted")!.attributes).toMatchObject({ source: "session", ref: expect.stringMatching(new RegExp(`^${aId}:`)) });
+    expect(inbox.find((r) => r.name === "inbox.acked")!.attributes).toMatchObject({ runId: inboxRun });
+    const bHealth = (await (await fetch(`${server.url}/api/sessions/${bId}/health`)).json()) as { sessionId: string; counts: { runs: number } };
+    expect(bHealth).toMatchObject({ sessionId: bId, counts: { runs: 2 } });
   } finally {
     await server.stop();
     await readers.close();
@@ -375,7 +464,11 @@ test("术语表覆盖：每个会落盘的记录名都念得出，每个模型�
 
 test("术语表：每条四字段齐全，hint 不是同义反复", () => {
   const lex = lexicon();
-  for (const group of [lex.runStatus, lex.runSource, lex.replySource, lex.integrity, lex.records]) {
+  const groups = [
+    lex.runStatus, lex.runSource, lex.replySource, lex.integrity, lex.records,
+    lex.pages, lex.sessionStatus, lex.readability, lex.anomaly, lex.rowKinds, lex.detailTabs, lex.inferred, lex.activityCategories,
+  ];
+  for (const group of groups) {
     for (const [key, term] of Object.entries(group)) {
       expect(term.zh.length, key).toBeGreaterThan(0);
       expect(term.en.length, key).toBeGreaterThan(0);
@@ -397,49 +490,31 @@ test("术语表：每条四字段齐全，hint 不是同义反复", () => {
   expect(rawScript).not.toContain('"未收尾"');
   expect(rawScript).not.toContain('?? "调用"');
   expect(lex.toolVerbFallback).toBe("调用");
-  // 列表的三条收敛（2026-09-07）：整理 run 走一行的次要行、只重复区分得开的维度、筛选片标签截断
-  for (const marker of ["run--minor", "const varies", "clipLabel"]) expect(html).toContain(marker);
-  // 详情的四条（2026-09-07）：标题是会话不是 runId、运行环境折叠、单支的 reply / attempt 层不占行、耗时条
-  for (const marker of ["foldSingleLayers", "FOLDED_INTO_PREVIOUS", "tl-bar", 'class: "env"']) expect(html).toContain(marker);
   // 四层循环的两层已是一等 span，不再是 agent.custom_event
   expect(lex.records["reply.execute"]).toBeDefined();
   expect(lex.records["attempt.execute"]).toBeDefined();
-  // 视觉分工（2026-09-07 用户评审）：正常状态走圆点、色块留给要立刻注意的；时间线四列 + 条形轨；筛选恒两行
-  for (const marker of ["function statusMark", "function dot(", "class: \"track\"", "class: \"selrow\"", "class: \"chiprow\""]) expect(html).toContain(marker);
-  // 排查版面（2026-09-07 第三轮评审）：顶部概览 + 中间时间线 + 右侧事件详情；折叠归箭头、选中归行；
-  // 原始 JSON 收进右栏而不是就地展开（那会把后面的行推走，连着看两条就找不回位置）
-  for (const marker of ["class: \"overview\"", "class: \"metrics\"", "function renderEventDetail", "function selectEvent", "function visibleEntries", "原始 JSON", "function copyButton"]) {
-    expect(html).toContain(marker);
-  }
-  expect(html).not.toContain('class: "tl-detail"'); // 行内展开已经没有了
-  // 噪声收敛（2026-09-08 用户实测那条 79s 的 run）：连着的同名事件折成 ×N；右栏空态给「最耗时的几步」
-  for (const marker of ["prev.repeat", "最耗时的几步", "class: \"slowrow\""]) expect(html).toContain(marker);
-  // 层级看得见（2026-09-08 用户：「我要的是交互可见性，看起来有层次感」）：每层一条导轨、轮是分组头、
-  // 行按类别分轻重。导轨用真元素不用背景渐变——渐变调不出来时说不清是没画还是画在看不见的地方（实测走过两轮）
-  for (const marker of ["class: \"rail\"", "tl--tool", "tl--trace", "TRACE_NAMES"]) expect(html).toContain(marker);
-  expect(html).toContain(".tl .rail { flex: 0 0 var(--space-16); border-left: 1px solid var(--ui-line-strong); }");
-  // 类别记号（2026-09-08）：表在术语表里，页面只做最长前缀匹配；工具 / 失败沿用 agent-behavior.md §2.3 的字符
-  expect(html).toContain('"marks"');
-  for (const marker of ["function recordMark", "CAPABILITY_PREFIXES", "tl--cap"]) expect(html).toContain(marker);
-  // 标签不再中英双写：badge 只出中文，英文进 title
-  expect(html).not.toContain('el("span", { class: "en", text: t.en })');
   expect(Object.keys(lex.runStatus).sort()).toEqual(["aborted", "completed", "error", "running", "truncated"]);
+  // 用词（2026-11-30）：页面上 session 就叫 session，不另起「Agent 实例」（术语表里那个词指进程里的 Agent 对象，另一回事）
+  expect(rawScript).not.toContain("Agent 实例");
+  expect(lex.pages.sessions.zh).toBe("Session");
+  // 异常四类与摘要（digest.ts）的键一一对应：页面按这四个键取计数
+  expect(Object.keys(lex.anomaly).sort()).toEqual(["gap", "retry", "toolError", "toolRejected"]);
+  // 推算出来的东西都带「推算」字样与依据（hint 以「推算：」开头）
+  for (const t of Object.values(lex.inferred)) expect(t.hint.startsWith("推算：")).toBe(true);
 });
 
-test("类别记号：按最长前缀匹配，容器不给记号，工具 / 失败沿用设计系统规定的字符", () => {
-  expect(recordMark("tool.execute")).toBe("▸");
-  expect(recordMark("model.generate")).toBe("◆");
-  expect(recordMark("memory.compose")).toBe("◇");
-  expect(recordMark("inbox.consumed")).toBe("◇");
-  expect(recordMark("context.compact")).toBe("⤓");
-  expect(recordMark("observation.gap")).toBe("⚠");
-  // 容器左边已经有折叠箭头，不再给点
-  expect(recordMark("turn.execute")).toBe("");
-  expect(recordMark("reply.execute")).toBe("");
-  // 没登记的回落到安静的点
-  expect(recordMark("agent.loop.started")).toBe("·");
-  // 最长前缀赢：`tool.execute.progress` 不会被更短的前缀抢走
-  expect(recordMark("tool.execute.progress")).toBe("▸");
+test("版面（2026-11-30 推翻 9 月三条）：详情就地展开、同一时间一条；瀑布图拉平不折叠；状态是胶囊", () => {
+  const html = observePageHtml();
+  // 就地展开：展开的那一行后面紧跟它的详情块，四个分页
+  expect(html).toContain("if (STATE.expanded === row.key) wf.append(detailEl(row));");
+  for (const k of ["overview", "io", "links", "raw"]) expect(html).toContain(`"${k}"`);
+  // 同一时间只开一条：展开状态是一个 key，不是集合
+  expect(html).toContain("expanded: null");
+  expect(html).not.toContain("expanded: new Set");
+  // 拉平：没有折叠箭头与每层导轨
+  expect(html).not.toMatch(/class: "(caret|rail)"/);
+  // 状态是胶囊，正常状态也上色（「已完成」绿）
+  expect(html).toContain(".pill--positive { background: var(--ok-soft); color: var(--ok); }");
 });
 
 test("页面的内联脚本能解析：语法错会让整页空白，而 HTML 本身照样 200", () => {
@@ -450,42 +525,56 @@ test("页面的内联脚本能解析：语法错会让整页空白，而 HTML �
   expect(() => new Function(script)).not.toThrow();
 });
 
-test("颜色规则可判（2026-09-07 用户定）：紫只用于交互态、成功色不再出现、强色只给失败与警告", () => {
-  // 读**未注入 token 的源文件**：那才是页面自己的样式，注入后的 token 块里出现颜色名是应该的。
-  // 注释先剥掉：这条规则本身就写在注释里，不剥的话它会把自己判红。
-  const raw = readFileSync(new URL("../src/observe/page.html", import.meta.url), "utf8").split("</style>")[0] ?? "";
-  expect(raw).toContain("/*__TOKENS__*/");
-  const css = raw.replace(/\/\*[\s\S]*?\*\//g, "");
-  expect(css.length).toBeGreaterThan(500);
+/** 页面自己的样式：`<style>` 里、注释剥掉（规则本身写在注释里，不剥会把自己判红），`:root` 块单独拿出来。 */
+function pageCss(): { root: string; rest: string } {
+  const raw = readFileSync(new URL("../src/observe/page.html", import.meta.url), "utf8");
+  const css = (raw.split("<style>")[1]?.split("</style>")[0] ?? "").replace(/\/\*[\s\S]*?\*\//g, "");
+  const m = /:root\s*\{([\s\S]*?)\n\}/.exec(css);
+  return { root: m?.[1] ?? "", rest: m ? css.replace(m[0], "") : css };
+}
+/** WCAG 2 相对亮度与对比度。 */
+function contrast(a: string, b: string): number {
+  const lum = (hex: string) => {
+    const n = Number.parseInt(hex.slice(1), 16);
+    const ch = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((v) => {
+      const s = v / 255;
+      return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * ch[0]! + 0.7152 * ch[1]! + 0.0722 * ch[2]!;
+  };
+  const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p);
+  return (x! + 0.05) / (y! + 0.05);
+}
 
-  // ① 紫（accent）只表示「你能操作 / 你选中了」：每一条用到它的规则，选择器必须是交互态
-  const interaction = /:focus-visible|\[aria-pressed="true"\]|\[aria-selected="true"\]/;
-  const offenders = css
-    .split("\n")
-    .filter((line) => line.includes("var(--accent"))
-    .filter((line) => !interaction.test(line));
+test("配色规则可判（2026-11-30）：裸色值只在 :root；交互蓝只给交互态；文字色相对底色 ≥ 4.5:1", () => {
+  const { root, rest } = pageCss();
+  expect(rest.length).toBeGreaterThan(2000);
+  // ① 色板只有一处：:root 之外不写裸色值，只用变量
+  expect(rest).not.toMatch(/#[0-9a-fA-F]{3,8}\b|\brgba?\(|\bhsla?\(|\boklch\(/);
+  // ② 交互色只有一个（蓝，--accent*），只表示「能操作 / 选中了」：用到它的每条规则，选择器是链接、聚焦、按下、选中、展开
+  const interaction = /(^|[\s,}])a\b|:focus-visible|\[aria-(pressed|selected|expanded)="true"\]|\.linkbtn\b/;
+  const offenders = rest.split("\n").filter((line) => line.includes("var(--accent") && !interaction.test(line));
   expect(offenders).toEqual([]);
-
-  // ② 正常状态不再用成功色：整页一次 `var(--moss)` 都没有（16 行全「已完成」时那点绿不携带信息）
-  expect(observePageHtml()).not.toContain("var(--moss");
-
-  // ③ 强色只给失败与警告：色块只剩 caution / critical 两种，没有「正常也发光」的类
-  expect(css).not.toMatch(/\.(badge|dot)--(positive|info|accent)\b/);
-  expect(css).toContain(".badge--caution");
-  expect(css).toContain(".badge--critical");
+  // ③ 对比度：正文、灰色小字、链接相对白底；类型色与状态色相对它们自己的浅底（标签、胶囊就是这么配的）
+  const vars = Object.fromEntries([...root.matchAll(/--([a-z0-9-]+):\s*(#[0-9A-Fa-f]{6})/g)].map((m) => [m[1]!, m[2]!]));
+  const pairs: [string, string][] = [
+    ["ink", "surface"], ["ink-2", "surface"], ["ink-3", "surface"], ["ink-3", "raised"], ["accent-ink", "surface"], ["accent-ink", "accent-soft"],
+    ["model", "model-soft"], ["tool", "tool-soft"], ["ok", "ok-soft"], ["bad", "bad-soft"], ["warn", "warn-soft"], ["ink-2", "inset"],
+  ];
+  for (const [fg, bg] of pairs) {
+    expect(vars[fg], fg).toBeDefined();
+    expect(vars[bg], bg).toBeDefined();
+    expect(contrast(vars[fg]!, vars[bg]!), `${fg} on ${bg}`).toBeGreaterThanOrEqual(4.5);
+  }
 });
 
-test("页面自足：token CSS 与术语表内联，不引外部资源", () => {
+test("页面自足：术语表内联，不引外部资源（脚本、样式表、字体）", () => {
   const html = observePageHtml();
   expect(html).toContain("<title>Echo · observe</title>");
-  expect(html).toContain("--accent:"); // vendor 的 token 变量已注入
   expect(html).toContain('"runStatus"'); // 术语表已注入
-  expect(html).not.toContain("/*__TOKENS__*/");
   expect(html).not.toContain("/*__LEXICON__*/");
-  expect(html).not.toMatch(/<script[^>]+src=|<link[^>]+href=/); // 零外部资源
-  // 页面自己的样式只用 token 变量：去掉注入的 token 段之后，不该再有裸 hex / 裸 oklch
-  const own = html.replace(/\/\* Echo 编程[\s\S]*?\n}\n(?:[\s\S]*?\n}\n)*/, "");
-  expect(own.split("<style>")[1]?.split("</style>")[0] ?? "").not.toMatch(/#[0-9a-fA-F]{3,6}\b|oklch\(/);
+  expect(html).not.toMatch(/<script[^>]+src=|<link[^>]+href=/);
+  expect(html).not.toMatch(/@import|url\(\s*["']?https?:|fonts\.googleapis/);
 });
 
 test("serve：Host / Origin 不是自己绑的地址 → 403（DNS rebinding 防线，review 2026-09-07）；本机请求与同源 Origin 照旧 200", async () => {
@@ -502,7 +591,7 @@ test("serve：Host / Origin 不是自己绑的地址 → 403（DNS rebinding 防
   }
 });
 
-test("serve：/ 出页面，/api/runs、/api/runs/<id>、/api/health 出 reader 的真数据；未知 run 404；能停", async () => {
+test("serve：/ 出页面，/api/sessions、/api/sessions/<id>/runs、/api/runs/<id>、/api/health 出 reader 的真数据；跨 session 的旧列表路由没了；未知 run 404；能停", async () => {
   const echo = await echoAt([textTurn("你好")]);
   const r = await echo.send("hi");
   await echo.observations.flush();
@@ -515,9 +604,14 @@ test("serve：/ 出页面，/api/runs、/api/runs/<id>、/api/health 出 reader 
     expect(page.headers.get("content-type")).toContain("text/html");
     expect(await page.text()).toContain("Echo · observe");
 
-    const runs = (await (await fetch(`${server.url}/api/runs?limit=5`)).json()) as { items: { runId: string; status: string }[]; nextCursor: string | null };
-    expect(runs.items.map((h) => h.runId)).toEqual([r.runId]);
-    expect(runs.items[0]!.status).toBe("completed");
+    const sessions = (await (await fetch(`${server.url}/api/sessions`)).json()) as { items: SessionRow[] };
+    expect(sessions.items.map((s) => s.sessionId)).toEqual([echo.agent.state.sessionId!]);
+    const runs = (await (await fetch(`${server.url}/api/sessions/${echo.agent.state.sessionId!}/runs?limit=5`)).json()) as SessionRunsPage;
+    expect(runs.items.map((x) => x.header.runId)).toEqual([r.runId]);
+    expect(runs.items[0]!.header.status).toBe("completed");
+    // 不做跨 session 的 run 列表与全局活动（2026-11-30）：旧路由不留
+    expect((await fetch(`${server.url}/api/runs`)).status).toBe(404);
+    expect((await fetch(`${server.url}/api/activity`)).status).toBe(404);
 
     const vm = (await (await fetch(`${server.url}/api/runs/${encodeURIComponent(r.runId)}`)).json()) as { header: { runId: string }; timeline: unknown[]; rendererVersion: number };
     expect(vm.header.runId).toBe(r.runId);
@@ -526,7 +620,7 @@ test("serve：/ 出页面，/api/runs、/api/runs/<id>、/api/health 出 reader 
 
     expect((await fetch(`${server.url}/api/runs/run:nope`)).status).toBe(404);
     expect((await fetch(`${server.url}/nope`)).status).toBe(404);
-    expect((await fetch(`${server.url}/api/runs`, { method: "POST" })).status).toBe(405);
+    expect((await fetch(`${server.url}/api/sessions`, { method: "POST" })).status).toBe(405);
 
     const health = (await (await fetch(`${server.url}/api/health`)).json()) as { sessionsRoot: string; sessions: { sessionId: string; path: string; counts: { runs: number }; heads: unknown[] }[] };
     expect(health.sessionsRoot).toBe(dir);

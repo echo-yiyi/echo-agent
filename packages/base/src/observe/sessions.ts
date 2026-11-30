@@ -1,6 +1,6 @@
 // 跨 session 的只读读取。观测**一段 session 一份**（状态根 = session 目录，2026-09-03），agent 集群里几段并行时
-// 要一起看，就得扫会话根、每段开一个只读 reader、把各段的 run 合起来排。合并在这一层做，
-// core 的 reader 仍是「一个状态根一个 reader」，不为面板加公共 API。
+// 要一起看，就得扫会话根、每段开一个只读 reader。面板先列 session、再进一段看它的 run（2026-11-30），
+// 所以这里给的是「每段一行」和「某一段的 run / 活动 / 健康」；core 的 reader 仍是「一个状态根一个 reader」，不为面板加公共 API。
 //
 // 会话的出现与消失按 2s 缓存重扫：新出现且已有观测文档的开 reader，目录没了的关掉。`sessionId` 给了就只看那一段——
 // 那时不要求它有 meta（点名的是目录），只要求观测文档存在。
@@ -21,11 +21,11 @@ import {
   type RunLookupResult,
   type RunObservation,
   type RunObservationHeader,
-  type RunObservationPage,
   type SessionInfo,
   type DocumentEchoObservationReader,
 } from "@echo-agent/core";
 import type { ObservationBlobRef } from "@echo-agent/core/observability";
+import { anomalyCount, digestRun, type RunDigest } from "./digest.ts";
 
 /** 2026-09-14 之前观测落在这个 SQLite 文件里；新版本不读它，只认出来告诉人。 */
 const LEGACY_OBSERVATION_DATABASE = "observations.sqlite";
@@ -42,10 +42,23 @@ export type SessionBrief = Readonly<{
   workspace: string;
   updatedAt: number;
   status: SessionInfo["status"];
+  /** 容器自己开的（人起的、常驻程序起的）为 true；经 `session_create` 派出的为 false。 */
+  main: boolean;
 }>;
 
-/** `/api/runs` 的响应：合并后的一页 header + 这页引用到的会话。跨库没有游标，`nextCursor` 恒 null（一页最多 200 条）。 */
-export type RunsResponse = RunObservationPage & Readonly<{ sessions: Readonly<Record<string, SessionBrief>> }>;
+/**
+ * session 列表的一行。读得了的带计数、最近一条 run 与整段的异常合计；读不了的带原因（写坏了、只有旧格式）。
+ * `brief` 为 null：会话清单读不出来（坏 / 旧 meta），名字与产品缺着，run 照看。
+ */
+export type SessionRow =
+  | Readonly<{ sessionId: string; brief: SessionBrief | null; readable: true; runs: number; records: number; last: RunObservationHeader | null; anomalies: number }>
+  | Readonly<{ sessionId: string; brief: SessionBrief | null; readable: false; reason: string }>;
+
+/** 一段 session 的一页 run：header 加摘要。摘要为 null = 列出来之后、读它之前被过期清扫删掉了。 */
+export type SessionRunsPage = Readonly<{
+  items: readonly Readonly<{ header: RunObservationHeader; digest: RunDigest | null }>[];
+  nextCursor: string | null;
+}>;
 
 /** 一段会话的库健康：`observe health` 与 `/api/health` 共用。 */
 export type SessionHealth = Readonly<{
@@ -55,9 +68,6 @@ export type SessionHealth = Readonly<{
   counts: Readonly<{ runs: number; records: number }>;
   last: RunObservationHeader | null;
 }>;
-
-/** run 之外的一条记录，带它来自哪段会话。 */
-export type ActivityItem = Readonly<{ sessionId: string; record: ObservationEnvelope }>;
 
 /** `RunObservation` 是 header 加 records 等大件；health 只要 header，逐字段挑出来，别把整条 run 塞进健康响应。 */
 function headerOf(o: RunObservation): RunObservationHeader {
@@ -96,8 +106,13 @@ export class SessionObservationReaders {
   /** 非 undefined = 这轮会话清单没读出来（坏 / 旧 meta）：run 照看，只是没有产品名与工作目录。 */
   private briefsError: string | undefined;
   private scannedAt = 0;
-  /** runId → sessionId（listRuns 见过的），`getRun` 先查它再挨个库找。 */
+  /** runId → sessionId（列 run 时见过的），`getRun` 先查它再挨个库找。 */
   private readonly runOwner = new Map<string, string>();
+  /**
+   * 已封口的 run 的摘要，按 runId 存：封口之后记录不再变，算一次就够（session 列表每次轮询都要整段 session 的异常合计，
+   * 不缓存就得把全部 run 每次读一遍）。没封口的每次重算。过期清扫删掉的 run 不会再被列出，摘要只是留在这里不再被读。
+   */
+  private readonly digests = new Map<string, RunDigest>();
 
   constructor(readonly opts: SessionObservationReadersOptions) {}
 
@@ -148,7 +163,7 @@ export class SessionObservationReaders {
     }
     const briefs: Record<string, SessionBrief> = {};
     for (const s of infos) {
-      briefs[s.id] = { product: s.product, agent: describeAgentRef(s.agent), name: s.name, workspace: s.workspace, updatedAt: s.updatedAt, status: s.status };
+      briefs[s.id] = { product: s.product, agent: describeAgentRef(s.agent), name: s.name, workspace: s.workspace, updatedAt: s.updatedAt, status: s.status, main: s.main };
     }
     // 清单读不出来时，直接扫会话根下有观测目录的子目录——run 仍然全都看得见，只是没有名字
     const discovered = this.briefsError === undefined ? infos.map((s) => s.id) : this.sessionDirsWithStore();
@@ -196,30 +211,88 @@ export class SessionObservationReaders {
   }
 
   /**
-   * 各段的最近 `limit` 条 run 合起来按 `acceptedAt` 倒序，取前 `limit` 条。
-   *
-   * 同一毫秒的先后：**同一段内保持它自己那一页的次序**（reader 已按接受顺序给出，见
-   * `document-store.ts#symbol=RunIndexOrderKey`），跨段没有可比的先后，按 `sessionId` 定一个固定次序。
-   * 早先这里按 `(acceptedAt, runId)` 重排，把段内已经排好的接受顺序又按随机 UUID 打散了。
+   * session 列表：每段有观测目录的 session 一行（读得了的、读不了的都在），最近有动静的在上。
+   * 「最近」= 最近一条 run 的受理时刻，没有 run 的退到 session 的更新时刻。
    */
-  async listRuns(limit: number): Promise<RunsResponse> {
+  async sessionRows(): Promise<readonly SessionRow[]> {
     await this.refresh();
-    const all: { h: RunObservationHeader; sessionId: string; rank: number }[] = [];
+    const rows: SessionRow[] = [];
     for (const [sessionId, reader] of this.readers) {
-      const page = await reader.listRuns({ limit });
-      page.items.forEach((h, rank) => {
-        all.push({ h, sessionId, rank });
-        this.runOwner.set(h.runId, sessionId);
-      });
+      const counts = await reader.counts();
+      let last: RunObservationHeader | null = null;
+      let anomalies = 0;
+      for (const { header, digest } of await this.allRuns(sessionId, reader)) {
+        if (last === null) last = header; // reader 按受理顺序倒排给出，第一条就是最近的
+        if (digest !== null) anomalies += anomalyCount(digest);
+      }
+      rows.push({ sessionId, brief: this.briefs[sessionId] ?? null, readable: true, runs: counts.runs, records: counts.records, last, anomalies });
     }
-    all.sort((a, b) => b.h.acceptedAt - a.h.acceptedAt || (a.sessionId < b.sessionId ? -1 : a.sessionId > b.sessionId ? 1 : a.rank - b.rank));
-    const items = all.slice(0, limit).map((e) => e.h);
-    const used: Record<string, SessionBrief> = {};
-    for (const h of items) {
-      const brief = h.sessionId === null ? undefined : this.briefs[h.sessionId];
-      if (h.sessionId !== null && brief !== undefined) used[h.sessionId] = brief;
+    for (const [sessionId, reason] of Object.entries(this.unreadableSessions)) {
+      rows.push({ sessionId, brief: this.briefs[sessionId] ?? null, readable: false, reason });
     }
-    return { items, nextCursor: null, sessions: used };
+    const recency = (r: SessionRow): number => (r.readable && r.last !== null ? r.last.acceptedAt : (r.brief?.updatedAt ?? 0));
+    return rows.sort((a, b) => recency(b) - recency(a) || (a.sessionId < b.sessionId ? -1 : a.sessionId > b.sessionId ? 1 : 0));
+  }
+
+  /** 一段 session 的一页 run（新的在前），每条带摘要。这段没有观测（或读不了）返回 null。 */
+  async sessionRuns(sessionId: string, opts: Readonly<{ limit: number; cursor?: string }>): Promise<SessionRunsPage | null> {
+    await this.refresh();
+    const reader = this.readers.get(sessionId);
+    if (reader === undefined) return null;
+    const page = await reader.listRuns({ limit: opts.limit, ...(opts.cursor === undefined ? {} : { cursor: opts.cursor }) });
+    const items = [];
+    for (const header of page.items) items.push({ header, digest: await this.digestOf(sessionId, reader, header) });
+    return { items, nextCursor: page.nextCursor };
+  }
+
+  /** 一条 run 的摘要（run 详情的异常栏用）。找不到返回 null。 */
+  async runDigest(runId: string): Promise<RunDigest | null> {
+    const cached = this.digests.get(runId);
+    if (cached !== undefined) return cached;
+    const lookup = await this.getRun(runId);
+    if (lookup.kind !== "found") return null;
+    return this.remember(lookup.observation);
+  }
+
+  /** 一段 session 在 run 之外的记录，新的在前；reader 的上限是 500 条。这段没有观测返回 null。 */
+  async sessionActivity(sessionId: string, limit: number): Promise<readonly ObservationEnvelope[] | null> {
+    await this.refresh();
+    const reader = this.readers.get(sessionId);
+    return reader === undefined ? null : reader.recentActivity({ limit });
+  }
+
+  /** 一段 session 的账本读面状态。这段没有观测返回 null。 */
+  async sessionHealth(sessionId: string): Promise<SessionHealth | null> {
+    await this.refresh();
+    const reader = this.readers.get(sessionId);
+    return reader === undefined ? null : this.healthOf(sessionId, reader);
+  }
+
+  /** 一段 session 的全部 run（逐页翻完），session 列表算异常合计用。 */
+  private async allRuns(sessionId: string, reader: DocumentEchoObservationReader): Promise<{ header: RunObservationHeader; digest: RunDigest | null }[]> {
+    const out: { header: RunObservationHeader; digest: RunDigest | null }[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await reader.listRuns({ limit: 200, ...(cursor === undefined ? {} : { cursor }) });
+      for (const header of page.items) out.push({ header, digest: await this.digestOf(sessionId, reader, header) });
+      cursor = page.nextCursor ?? undefined;
+    } while (cursor !== undefined);
+    return out;
+  }
+
+  private async digestOf(sessionId: string, reader: DocumentEchoObservationReader, header: RunObservationHeader): Promise<RunDigest | null> {
+    this.runOwner.set(header.runId, sessionId);
+    const cached = this.digests.get(header.runId);
+    if (cached !== undefined) return cached;
+    const lookup = await reader.getRun(header.runId);
+    return lookup.kind === "found" ? this.remember(lookup.observation) : null;
+  }
+
+  /** 算摘要；已封口的存下来（封口之后记录不再变）。 */
+  private remember(o: RunObservation): RunDigest {
+    const d = digestRun(o);
+    if (o.endedAt !== null) this.digests.set(o.runId, d);
+    return d;
   }
 
   /** runId 全局唯一（uuid）：先查 listRuns 记下的归属，没有就挨个库问。 */
@@ -269,28 +342,19 @@ export class SessionObservationReaders {
   async health(): Promise<readonly SessionHealth[]> {
     await this.refresh();
     const out: SessionHealth[] = [];
-    for (const [sessionId, reader] of this.readers) {
-      const last = await reader.lastRun();
-      out.push({
-        sessionId,
-        path: reader.path,
-        heads: await reader.runtimeHeads(),
-        counts: await reader.counts(),
-        last: last.kind === "found" ? headerOf(last.observation) : null,
-      });
-    }
+    for (const [sessionId, reader] of this.readers) out.push(await this.healthOf(sessionId, reader));
     return out;
   }
 
-  /** 各段 run 之外的记录合起来按 observedAt 倒序，取前 `limit` 条。 */
-  async activity(limit: number): Promise<readonly ActivityItem[]> {
-    await this.refresh();
-    const all: ActivityItem[] = [];
-    for (const [sessionId, reader] of this.readers) {
-      for (const record of await reader.recentActivity({ limit })) all.push({ sessionId, record });
-    }
-    all.sort((a, b) => b.record.observedAt - a.record.observedAt || b.record.seq - a.record.seq);
-    return all.slice(0, limit);
+  private async healthOf(sessionId: string, reader: DocumentEchoObservationReader): Promise<SessionHealth> {
+    const last = await reader.lastRun();
+    return {
+      sessionId,
+      path: reader.path,
+      heads: await reader.runtimeHeads(),
+      counts: await reader.counts(),
+      last: last.kind === "found" ? headerOf(last.observation) : null,
+    };
   }
 
   async close(): Promise<void> {

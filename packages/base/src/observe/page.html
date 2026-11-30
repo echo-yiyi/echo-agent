@@ -3,603 +3,1203 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light dark">
+<meta name="color-scheme" content="light">
 <title>Echo · observe</title>
 <style>
-/* token 来自设计系统 dist/coding/tokens.css（vendor/echo-tokens，带账本）；本文件不写任何裸色值 / 裸间距 */
-/*__TOKENS__*/
+/*
+ * 配色是面板自带的一组变量（2026-11-30，docs/decisions/implemented/2026-11-30-observe-panel-redesign.md），
+ * 不再注入设计系统的 token。冷调浅灰底、白色面板、细线分隔；交互色只有蓝（--accent），类型色两个且与交互色分开
+ * （模型紫、工具青绿），状态色三个（绿、琥珀、红），等待用灰色斜纹。正文与灰色小字相对白底都在 4.5:1 以上。
+ * 裸色值只许出现在 :root 这一块；字体用系统字体栈——页面零外部资源。
+ */
+:root {
+  --bg: #F3F4F7; --surface: #FFFFFF; --raised: #F8F9FB; --inset: #F1F3F6;
+  --line: #E2E5EB; --line-soft: #ECEEF2; --line-strong: #C9CFD8;
+  --ink: #14171C; --ink-2: #434C5A; --ink-3: #5E6775;
+  --accent: #2F5BEA; --accent-ink: #2148C7; --accent-soft: #E9EFFE;
+  --model: #6A3FD0; --model-soft: #F0EBFD;
+  --tool: #0B7570; --tool-soft: #E1F3F1; --tool-line: #A9D8D4;
+  --ok: #1A7A48; --ok-soft: #E4F4EA; --ok-line: #B4DCC3;
+  --bad: #BC2C1D; --bad-soft: #FCEAE7; --bad-line: #F0B9B1;
+  --warn: #8A5800; --warn-soft: #FBF0D6; --warn-line: #EBD08C;
+  --font-sans: system-ui, -apple-system, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-display: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --size-caption: 11px; --size-ui: 12px; --size-content: 13px; --size-h3: 15px; --size-h2: 19px;
+  --r-sm: 6px; --r-md: 10px; --r-full: 9999px;
+  --hatch: repeating-linear-gradient(45deg, var(--line-strong) 0 3px, var(--inset) 3px 6px);
+  --topbar: 48px;
+}
 
 *, *::before, *::after { box-sizing: border-box; }
-html { color-scheme: light dark; }
-body {
-  margin: 0;
-  font-family: var(--font-sans);
-  font-size: var(--size-content);
-  line-height: var(--line-content);
-  color: var(--ink);
-  background: var(--paper);
-}
-code, .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
-button { font: inherit; color: inherit; }
-button:focus-visible, [tabindex]:focus-visible { outline: var(--focus-ring-width) solid var(--accent); outline-offset: var(--focus-ring-offset); }
+html, body { margin: 0; }
+body { font-family: var(--font-sans); font-size: var(--size-content); line-height: 1.5; color: var(--ink); background: var(--bg); }
+body.fixed { overflow: hidden; }
+.mono, code, pre { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+button, input, select { font: inherit; color: inherit; }
+a { color: var(--accent-ink); text-decoration: none; }
+a:hover { text-decoration: underline; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.muted { color: var(--ink-3); }
+.tone--critical { color: var(--bad); }
+.tone--caution { color: var(--warn); }
+.tone--positive { color: var(--ok); }
 
-.page { padding: var(--space-16) var(--space-20); max-width: 1440px; margin: 0 auto; }
+/* ── 顶栏：产品名、面包屑、搜索、刷新状态。没有全局左侧导航 ── */
+.topbar { position: sticky; top: 0; z-index: 30; height: var(--topbar); display: flex; align-items: center; gap: 16px; padding: 0 32px; background: var(--surface); border-bottom: 1px solid var(--line); }
+.brand { font-family: var(--font-display); font-weight: 650; font-size: var(--size-h3); color: var(--ink); white-space: nowrap; }
+.brand:hover { text-decoration: none; }
+.crumbs { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: var(--size-ui); color: var(--ink-3); }
+.crumbs > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 320px; }
+.crumbs .sep { color: var(--line-strong); }
+.spacer { flex: 1; }
+.tools { display: flex; gap: 6px; align-items: center; }
+.search { width: 260px; height: 30px; border: 1px solid var(--line); border-radius: var(--r-sm); padding: 0 10px; background: var(--raised); }
+.search:focus { background: var(--surface); }
+.fresh { color: var(--ink-3); font-size: var(--size-caption); white-space: nowrap; min-width: 92px; text-align: right; }
 
-/* 页头（console.md §2）：每页一次，h2 + 说明 + 右侧动作区 */
-.pagehead { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-16); margin-bottom: var(--space-16); }
-.pagehead h2 { margin: 0; font-size: var(--size-h2); font-weight: 600; white-space: nowrap; }
-.pagehead .desc { margin: var(--space-4) 0 0; font-size: var(--size-ui); color: var(--stone); max-width: 68ch; }
-.pagehead .actions { display: flex; align-items: center; gap: var(--space-8); flex-shrink: 0; }
+.page { max-width: 1440px; margin: 0 auto; padding: 24px 32px 48px; }
+h1.title { font-family: var(--font-display); font-size: 22px; font-weight: 650; margin: 0 0 16px; letter-spacing: -0.01em; }
+.err { background: var(--bad-soft); color: var(--bad); border: 1px solid var(--bad-line); border-radius: var(--r-sm); padding: 8px 12px; margin-bottom: 12px; }
+.notice { background: var(--warn-soft); color: var(--warn); border: 1px solid var(--warn-line); border-radius: var(--r-sm); padding: 8px 12px; margin-bottom: 12px; }
+.empty { padding: 32px 24px; color: var(--ink-3); text-align: center; }
 
-.btn {
-  height: var(--ctl-btn-height); padding: 0 var(--ctl-btn-pad-x); border-radius: var(--r-sm);
-  border: 1px solid var(--border); background: var(--surface); font-size: var(--size-ui); cursor: pointer;
-  transition: background var(--duration) var(--ease);
-}
-.btn:hover { background: var(--ui-raised); }
-.btn[aria-pressed="true"] { border-color: var(--accent); color: var(--accent-ink); background: var(--accent-wash); }
-.btn:active { transform: scale(var(--press-scale)); }
+/* ── 胶囊、标签、按钮 ── */
+.pill { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: var(--r-full); font-size: var(--size-caption); font-weight: 600; white-space: nowrap; background: var(--inset); color: var(--ink-2); }
+.pill--positive { background: var(--ok-soft); color: var(--ok); }
+.pill--critical { background: var(--bad-soft); color: var(--bad); }
+.pill--caution { background: var(--warn-soft); color: var(--warn); }
+.tag { display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: var(--r-sm); font-size: var(--size-caption); font-weight: 600; white-space: nowrap; flex: none; background: var(--inset); color: var(--ink-2); }
+.tag--model { background: var(--model-soft); color: var(--model); }
+.tag--tool { background: var(--tool-soft); color: var(--tool); }
+.tag--gap { background: var(--warn-soft); color: var(--warn); }
+.tag--bad { background: var(--bad-soft); color: var(--bad); }
+.btn { height: 28px; padding: 0 10px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--surface); cursor: pointer; color: var(--ink-2); white-space: nowrap; }
+.btn:hover { background: var(--raised); }
+.btn:disabled { opacity: .45; cursor: default; }
+.btn[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-ink); border-color: var(--accent-soft); }
+.copy { height: 20px; padding: 0 6px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--surface); color: var(--ink-3); font-size: var(--size-caption); cursor: pointer; margin-left: 6px; }
+.copy[data-done] { color: var(--ok); border-color: var(--ok-line); }
 
-/* 列表-详情骨架（console.md §1）：列表栏固定宽、详情栏吃剩余；顶边对齐 */
-.split { display: grid; grid-template-columns: var(--ctl-list-pane-width) 1fr; gap: var(--ctl-split-gap); align-items: start; }
-@media (max-width: 720px) { .split { grid-template-columns: 1fr; } }
-.pane { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-md); }
+/* ── 筛选 ── */
+.filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
+.sel { height: 30px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--surface); padding: 0 8px; max-width: 260px; }
+.check { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-2); font-size: var(--size-ui); margin-left: 4px; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: var(--r-sm); overflow: hidden; background: var(--surface); }
+.seg button { border: 0; border-right: 1px solid var(--line); background: none; padding: 0 12px; height: 28px; cursor: pointer; color: var(--ink-2); font-size: var(--size-ui); }
+.seg button:last-child { border-right: 0; }
+.seg button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-ink); font-weight: 600; }
+.count { margin-left: auto; color: var(--ink-3); font-size: var(--size-ui); }
 
-/* 筛选栏（§7）：恒两行——上行会话下拉、下行来源片；筛选片用 aria-pressed；无数据只降透明度不移除；计数是筛后数 */
-.filters { display: flex; flex-direction: column; gap: var(--space-6); padding: var(--space-8) var(--ctl-list-item-pad-x); border-bottom: 1px solid var(--border); }
-.filters .selrow { display: flex; align-items: center; gap: var(--space-6); }
-/* 来源片一行放得下就别换行：列表栏只有 280px，片子被 flex 压扁会变成「全...」「用...」，等于没有标签 */
-.filters .chiprow { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4); }
-.filters .chiprow .chip { flex: 0 0 auto; max-width: none; padding: 0 var(--space-6); }
-.select {
-  flex: 1 1 auto; min-width: 0; height: 24px; padding: 0 var(--space-6); border: 1px solid var(--border); border-radius: var(--r-sm);
-  background: var(--surface); color: var(--ink); font-size: var(--size-ui); cursor: pointer;
-}
-.select:hover { background: var(--ui-raised); }
-.chip {
-  height: 22px; padding: 0 var(--space-8); border-radius: var(--r-full); border: 1px solid var(--border); background: transparent;
-  font-size: var(--size-caption); color: var(--ink-70); cursor: pointer;
-  /* 会话名就是那段对话的第一句话，可以很长：片子恒单行、超出打点，全名在 title 里（§7 筛选片不换行） */
-  max-width: 148px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
-.chip[aria-pressed="true"] { border-color: var(--accent); color: var(--accent-ink); background: var(--accent-wash); }
-.chip--dimmed { opacity: 0.45; }
-.filters .count { flex: 0 0 auto; font-size: var(--size-caption); color: var(--stone); font-variant-numeric: tabular-nums; }
+/* ── 列表（session 列表、run 列表、活动）：白色面板、细线分隔，次要信息叠在主信息下面 ── */
+.panel { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md); overflow: hidden; }
+.lhead, .lrow { display: grid; gap: 16px; padding: 18px 24px; align-items: start; }
+.lhead { padding-top: 10px; padding-bottom: 10px; background: var(--raised); border-bottom: 1px solid var(--line); color: var(--ink-3); font-size: var(--size-caption); font-weight: 600; }
+.lrow { border-bottom: 1px solid var(--line-soft); }
+.lrow:last-child { border-bottom: 0; }
+.lrow:hover { background: var(--raised); }
+.num { text-align: right; font-variant-numeric: tabular-nums; }
+.l1 { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.l2 { color: var(--ink-2); font-size: var(--size-ui); margin-top: 2px; }
+.l3 { color: var(--ink-3); font-size: var(--size-caption); font-family: var(--font-mono); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.clip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 
-/* 列表栏整体不超过一屏：筛选栏与「运行时活动」定高，中间的 run 列表吃剩下的高度并自己滚。
-   原来只给 .runs 定 max-height，底部的活动区就被视口切掉了（实测看不到最后几条）。 */
-.split > aside { display: flex; flex-direction: column; max-height: calc(100vh - 96px); /* 96px = 页头 + 页边距 */ }
-.split > aside > .filters { flex: 0 0 auto; }
-/* 实体行（§5.2）：selected = 左侧 2px 声色条 + accent-wash；hover 只换底 */
-.runs { list-style: none; margin: 0; padding: 0; flex: 1 1 auto; min-height: 120px; overflow: auto; }
-.run {
-  display: block; width: 100%; text-align: left; background: transparent; border: 0; border-bottom: 1px solid var(--ui-line-soft);
-  padding: var(--ctl-list-item-pad-y) var(--ctl-list-item-pad-x); cursor: pointer;
-  box-shadow: inset 2px 0 0 transparent; transition: background var(--duration) var(--ease);
-}
-.run:hover { background: var(--ui-raised); }
-.run[aria-selected="true"] { background: var(--accent-wash); box-shadow: inset 2px 0 0 var(--accent); }
-.run .l1 { display: flex; align-items: baseline; gap: var(--space-6); }
-.run .l1 .dur { margin-left: auto; flex-shrink: 0; font-size: var(--size-caption); color: var(--stone); }
-.run .l2 { margin-top: var(--space-2); display: flex; align-items: center; gap: var(--space-8); font-size: var(--size-caption); color: var(--stone); }
-/* 实体标识（console.md §5.1）：用户扫读时找的是「这是哪段对话」，不是 runId——runId 在 title 与详情里可得 */
-.run .name { flex: 1; min-width: 0; font-weight: 600; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.run .l2 .ws { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-/*
- * 整理（dream）run：记忆整理，每轮用户对话之后自动排一条、几毫秒就完，实测 16 条里占 8 条。
- * 它是系统自理，不是用户干的活。**不隐藏**（§7：筛选面与数据都不藏）、**也不换一副骨架**——
- * 排版节奏统一为两行，只把整行调暗，让它退到背景里。
- */
-.run--minor .name { font-weight: 400; color: var(--ink-70); }
-.run--minor .l1 .dur, .run--minor .l2 { opacity: 0.75; }
-.filters .sep { width: 1px; height: 14px; background: var(--border); margin: 0 var(--space-2); }
+.sessions .lhead, .sessions .lrow { grid-template-columns: minmax(320px, 3fr) minmax(200px, 1.6fr) 72px 72px 88px; }
+.sname { font-family: var(--font-display); font-size: var(--size-h3); font-weight: 650; color: var(--ink); }
+.reason { color: var(--bad); font-size: var(--size-ui); word-break: break-word; }
 
-/*
- * 状态的三种重量（2026-09-07 用户定的视觉分工）。此前每一处状态都用色块，一页几十个小方块，
- * 结果是「每条记录都显得很重要」，真正可点的筛选片反而不好认。现在按「要不要立刻注意」分：
- *   · 需要立刻注意（失败 / 有缺口 / 降级）→ 色块 `.badge`（DESIGN §6.2 三件套：主色文字 + 极浅底 + 同色浅描边）
- *   · 正常终态（已完成 / 完整 / 已落盘）→ `.dot` 小圆点 + 文字，无边框无底
- *   · 次要属性（来源、产品）→ 普通文本
- * 中英双写也收了：默认只出中文，英文技术标识进 title（`已完成 completed` 这类双写把每个标签撑成两倍宽）。
- */
-.badge { display: inline-flex; align-items: center; gap: var(--space-4); height: 18px; padding: 0 var(--space-6); border-radius: var(--r-sm); font-size: var(--size-caption); border: 1px solid var(--border); color: var(--ink-70); background: var(--ui-inset); white-space: nowrap; }
-.dot { display: inline-flex; align-items: center; gap: var(--space-4); font-size: var(--size-caption); color: var(--stone); white-space: nowrap; }
-.dot::before { content: ""; width: 5px; height: 5px; border-radius: var(--r-full); background: currentColor; flex-shrink: 0; } /* 圆点直径取 components.md §5.2 标准密度 */
-/*
- * 颜色规则（2026-09-07 用户定，全页只有这一条）：
- *   · **紫（accent）只表示「你能操作 / 你选中了」**——选中的 run、按下的筛选片、焦点环。数据里一律不用它。
- *   · **正常状态用中性点**：已完成 / 完整 / 已落盘走 stone。它们该看得见，但不该是每行最醒目的东西——
- *     16 行全是「已完成」时，那点绿不携带任何信息，只是把每条记录都渲染成很重要。
- *   · **只有失败（clay）与警告（marigold）拿强色**，且升级成色块而不是圆点。
- *   · 来源、产品这类属性靠文字区分，不给颜色。
- * 所以这里没有 `.dot--positive` / `.dot--info`：正常与信息性状态共用 `.dot` 的 stone。
- */
-/* 「没有数据」有自己的样子（components.md §5.3）：中性色 + 虚线，绝不借用成功的绿 */
-.dot--none::before { background: transparent; border: 1px dashed var(--ui-ink-4); }
-/* 色块只有这两种：其余色调走 `.dot`，见上面的颜色规则 */
-.badge--caution { color: var(--marigold); background: var(--marigold-soft); border-color: var(--marigold-line); }
-.badge--critical { color: var(--clay); background: var(--clay-soft); border-color: var(--clay-line); }
+/* session 页：左边固定的信息卡片，右边分页内容 */
+.frame { display: grid; grid-template-columns: 260px minmax(0, 1fr); gap: 24px; align-items: start; }
+.infocard { position: sticky; top: calc(var(--topbar) + 16px); background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md); padding: 16px 18px; }
+.infocard h4 { margin: 0 0 10px; font-size: var(--size-ui); color: var(--ink-3); font-weight: 600; }
+.infocard dl { margin: 0; display: grid; gap: 10px; }
+.infocard dt { font-size: var(--size-caption); color: var(--ink-3); }
+.infocard dd { margin: 0; font-size: var(--size-ui); word-break: break-all; }
+.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin-bottom: 16px; }
+.tabs [role="tab"] { border: 0; background: none; padding: 8px 12px; color: var(--ink-2); cursor: pointer; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.tabs [role="tab"][aria-selected="true"] { color: var(--accent-ink); border-bottom-color: var(--accent); font-weight: 600; }
 
-/* 空态（components §9）：说明这里会出现什么 + 明确的下一步 */
-.empty { padding: var(--space-32) var(--space-16); text-align: center; color: var(--stone); font-size: var(--size-ui); }
-.empty code { display: inline-block; margin-top: var(--space-8); color: var(--ink-70); }
+.runs .lhead, .runs .lrow { grid-template-columns: 92px minmax(0, 1fr) 96px 56px 80px 120px; }
+.runs .lrow--child { background: var(--raised); padding-top: 10px; padding-bottom: 10px; }
+.runs .lrow--child .task { padding-left: 14px; border-left: 2px solid var(--line-strong); }
+.ttl { color: var(--ink); font-weight: 500; }
+.flags { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; color: var(--ink-3); font-size: var(--size-ui); margin-top: 2px; }
+.flag { color: var(--warn); }
+.strip { display: flex; flex-wrap: wrap; gap: 2px; margin-top: 6px; align-items: center; }
+.strip i { display: block; width: 6px; height: 8px; border-radius: 1px; }
+.strip .s-model { background: var(--model); }
+.strip .s-tool { background: var(--tool); }
+.strip .s-fail { background: var(--bad); }
+.strip .s-wait { background: var(--hatch); }
+.strip .more { font-size: var(--size-caption); color: var(--ink-3); margin-left: 4px; }
+.anom { color: var(--warn); font-weight: 600; }
 
-/* 详情 */
-.detail { padding: var(--card-padding); min-height: 320px; }
-.detail .head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-8); margin-bottom: var(--space-4); }
-.detail .head .dur { font-size: var(--size-ui); }
-/* 状态一组靠右：三枚圆点聚在一处，不夹在标题与时长中间把标题切碎 */
-.detail .head .marks { margin-left: auto; display: flex; align-items: center; gap: var(--space-8); }
-/* 实体名在最大号（console.md §5.1）：用户认的是「这是哪段对话」。runId 是系统标识符，退到副标题里 */
-.detail .head .title { font-size: var(--size-h3); font-weight: 600; color: var(--ink); }
-.detail .head .id { font-size: var(--size-h3); font-weight: 600; }
-.detail .sub { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-6); margin: 0 0 var(--space-12); font-size: var(--size-caption); color: var(--stone); }
-.detail .sub .runid { font-family: var(--font-mono); }
-/* 运行环境：每条 run 几乎一样的那几行（agent 实例 id、会话 id、装配槽），默认收起，要查时一键展开 */
-.env { margin-bottom: var(--space-12); }
-.env > summary { cursor: pointer; font-size: var(--size-caption); color: var(--stone); list-style: none; }
-.env > summary::-webkit-details-marker { display: none; }
-.env > summary::before { content: "▸ "; }
-.env[open] > summary::before { content: "▾ "; }
-.env > summary:hover { color: var(--ink-70); }
-.env .fields { margin-top: var(--space-8); }
-/*
- * 详情栏分三个区块：运行摘要（标题 / 副标题 / 运行环境）→ 执行过程 → 工具与用量。
- * 分节靠「一段留白 + 一条淡分隔线 + 小标题」，**不给每块再套卡片**——卡里套卡只会让边框更多（用户评审第 6 条）。
- * 首块不需要线：标题本身就是它的开头。`text-transform: uppercase` 去掉了，中文上它什么都不做，
- * 只会让夹着的英文字母突然喊起来。
- */
-.detail h3 { margin: var(--space-24) 0 var(--space-12); padding-top: var(--space-16); border-top: 1px solid var(--ui-line-soft); font-size: var(--size-ui); font-weight: 600; color: var(--ink); }
+.acts .lhead, .acts .lrow { grid-template-columns: 92px 64px minmax(0, 1fr) 150px; }
+.ename { font-weight: 600; }
+.raw { color: var(--ink-3); font-family: var(--font-mono); font-size: var(--size-caption); font-weight: 400; }
+.times { color: var(--ink-3); font-size: var(--size-caption); margin-left: 4px; }
 
-/* 字段行（§4）：标签列固定宽，值列自适应；内容槽只有纯文本 / chip 组 / key-value 三种 */
-.fields { display: grid; grid-template-columns: var(--ctl-field-label-width) 1fr; row-gap: var(--ctl-field-row-gap); column-gap: var(--space-12); }
-.fields dt { margin: 0; color: var(--stone); font-size: var(--size-ui); }
-.fields dd { margin: 0; font-size: var(--size-ui); }
-.chips { display: flex; flex-wrap: wrap; gap: var(--space-4); }
-.chips .chip { cursor: default; }
+/* 健康页 */
+.tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
+.tile { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md); padding: 14px 16px; }
+.tile .k { font-size: var(--size-caption); color: var(--ink-3); }
+.tile .v { font-family: var(--font-display); font-size: 22px; font-weight: 650; margin-top: 4px; display: flex; align-items: center; gap: 8px; }
+.section { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md); padding: 16px 20px; margin-bottom: 16px; }
+.section h3 { margin: 0 0 12px; font-size: var(--size-h3); }
+.fields { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 8px 16px; margin: 0; }
+.fields dt { color: var(--ink-3); font-size: var(--size-ui); }
+.fields dd { margin: 0; word-break: break-word; }
+table.plain { border-collapse: collapse; width: 100%; }
+table.plain th, table.plain td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--line-soft); font-size: var(--size-ui); }
+table.plain th { color: var(--ink-3); font-weight: 600; }
+.footnote { color: var(--ink-3); font-size: var(--size-ui); border-top: 1px solid var(--line); padding-top: 12px; margin-top: 8px; }
 
-/*
- * 时间线：**固定四列 + 一条条形轨**（2026-09-07 用户定）——时间 | 事件 | 用量 | 耗时 | 条。
- * 此前是「时间 | 1fr | 结果靠最右」，容器一宽，耗时与 token 被推到几百像素之外，一行信息要横跨整屏才读得全。
- * 事件列限阅读宽度（46ch），剩下的宽度交给条形轨——留白因此参与表达，而不是纯粹的空。
- */
-.timeline { list-style: none; margin: 0; padding: 0; border-left: 1px solid var(--border); }
-/*
- * 列宽定义一次，时间刻度用同一份，两者才对得齐。
- * **事件列封顶、条形轨吃剩余**：两者都封顶（上一版把轨道也限成 132px）会让 1800px 宽屏上
- * `轮 #1 56s` 与 `模型生成 52s` 两根条几乎重合、看不出先后（实测）；反过来只让事件列吃弹性
- * 又会在 1280px 下把刻度挤成重叠。`minmax(0, 46ch)` + `minmax(96px, 1fr)` 两头都成立：
- * 窄屏事件列缩、轨道保底 96px；宽屏事件列停在阅读宽度、剩下的全给轨道。
- */
-.exec { --tl-cols: 18px 52px minmax(0, 54ch) max-content 52px minmax(96px, 1fr); }
-.tl {
-  position: relative;
-  display: grid; grid-template-columns: var(--tl-cols);
-  align-items: baseline; gap: var(--space-8);
-  min-height: var(--ctl-tool-row-height); padding: var(--space-2) var(--space-8);
-  font-size: var(--size-ui); color: var(--ink-70); cursor: pointer; border-radius: var(--r-sm);
-}
-/* 悬浮与选中必须一眼分得开：悬浮只换底，选中是浅紫底 + 左侧细线（紫 = 交互，见颜色规则） */
-.tl:hover { background: var(--ui-raised); }
-.tl[aria-selected="true"] { background: var(--accent-wash); box-shadow: inset 2px 0 0 var(--accent); }
-/* 折叠箭头：图标小，命中区整格；没有子事件的行不画箭头，但格子留着，行首才对得齐 */
-.caret { width: 18px; height: 18px; padding: 0; border: 0; background: transparent; color: var(--stone); cursor: pointer; border-radius: var(--r-sm); align-self: center; }
-.caret:hover { background: var(--ui-raised); color: var(--ink); }
-.caret[data-empty="1"] { visibility: hidden; cursor: default; }
-.tl .folded, .act .folded { color: var(--stone); font-size: var(--size-micro); }
-/* 条形轨占最后一列：左端 = 这条 span 在 run 里的起点，长度 = 它占 run 的比例 */
-/*
- * 条形轨是数据不是交互，所以用中性墨色——紫留给「可操作 / 已选中」。失败那行的条才染色。
- * **阶段不靠色相区分**：设计系统的分类色板（dataviz.md §2）只在 spec 里，没进我 vendor 的 dist/tokens.css，
- * 而手抄 hex 是它明令禁止的（本页那道颜色门也会判红）。所以用「粗细 + 浓淡」分层：
- * 轮（容器）粗而实，模型 / 工具（叶子）细而淡。要真正的色相编码，得先把那张色板 build 进 dist。
- */
-.tl .track { position: relative; align-self: center; height: 6px; }
-.tl-bar { position: absolute; top: 1px; height: 4px; border-radius: var(--r-full); background: var(--ink-70); opacity: 0.24; }
-.tl--turn .tl-bar { top: 0; height: 6px; opacity: 0.42; }
-.tl--bad .tl-bar { background: var(--clay); opacity: 0.5; }
-/* 起止点：条太短时（10ms / 12s）也要看得出它落在哪儿 */
-.tl-bar::before { content: ""; position: absolute; left: 0; top: -1px; bottom: -1px; width: 1px; background: currentColor; opacity: 0.5; }
-/* 字体分工：数字与技术标识走等宽，人读的词走界面字体——整行 mono 会让页面变成终端输出 */
-.tl .t { font-family: var(--font-mono); color: var(--stone); text-align: right; font-variant-numeric: tabular-nums; font-size: var(--size-caption); }
-/*
- * ── 层级看得见（2026-09-08 用户：「我要的是交互可见性，看起来有层次感」）──
- * 此前每层只有 16px 缩进，六轮 run 看着还是一列平铺的字，谁包着谁全靠数空格。
- * 设计系统只规定了工具条目的**行内**形态（agent-behavior.md §2.3 的 `▸ 动词 对象 结果`），
- * 嵌套怎么表达它没写——下面这套是本页定的：
- *   ① 每一层画一条导轨竖线，子行明确挂在父行下面；
- *   ② 「轮」是分组头：上方留白 + 顶边线，六轮就是六块；
- *   ③ 行按类别分轻重：工具与轮实、模型次之、流水事件退到背景。
- */
-.tl .what { display: flex; align-items: stretch; gap: var(--space-6); min-width: 0; }
-/* 导轨：每层一个定宽格子，左边一条竖线。**用真元素而不是背景渐变**——渐变要靠 calc 出宽度，
-   调不出来时也说不清是没画还是画在了看不见的地方；元素在 DOM 里，量得到、也能单独调色。 */
-.tl .rail { flex: 0 0 var(--space-16); border-left: 1px solid var(--ui-line-strong); }
-/* 其余内容仍按基线对齐；导轨拉满行高 */
-.tl .what > :not(.rail) { align-self: baseline; }
-/* 类别记号：工具与模型的记号要看得清（它们是 run 里真正花时间的两类），流水事件的点保持安静 */
-.tl .what .prefix { width: var(--ctl-tool-prefix-width); flex-shrink: 0; color: var(--stone); text-align: center; }
-.tl--tool .prefix, .tl--model .prefix { color: var(--ink-70); }
-.tl--cap .prefix { color: var(--ink-70); }
-.tl .what .verb { flex-shrink: 0; color: var(--ink-70); }
-/*
- * 一行里谁先让：**参数预览先让，工具名与记录名不让**。
- * 上一版让 flex-shrink 按基准长度分配，结果是长参数把 `bash` 截成 `ba…`、把 `tool.execute` 截成 `t`
- * （实测截图）——工具叫什么是这行的身份，参数只是预览，截错了顺序整行就读不懂了。
- */
-.tl .what .obj { font-family: var(--font-mono); flex: 0 0 auto; white-space: nowrap; }
-.tl .what .arg { font-family: var(--font-mono); color: var(--stone); flex: 0 1 auto; min-width: 0; max-width: 22ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* 底层事件名再降一级，但保留可读对比度：它是查证用的锚，不是扫读目标。短且定长，不参与收缩 */
-.tl .what .en { font-family: var(--font-mono); color: var(--stone); font-size: var(--size-micro); opacity: 0.85; flex: 0 0 auto; white-space: nowrap; }
-.tl .usage, .tl .res { font-family: var(--font-mono); font-size: var(--size-caption); color: var(--stone); white-space: nowrap; text-align: right; font-variant-numeric: tabular-nums; }
-.tl--boundary { color: var(--ink); }
-/* ② 「轮」是分组头：上方留白 + 顶边线把每一轮切开，六轮就是六块可辨识的区域 */
-.tl--turn { margin-top: var(--space-8); padding-top: var(--space-6); border-top: 1px solid var(--ui-line-soft); }
-.timeline > li:first-child .tl--turn { margin-top: 0; border-top: 0; }
-/* 「轮 #1」要明显重过它旁边的 turn.execute：加重只加在动词上，不整行加粗 */
-.tl--turn .verb { color: var(--ink); font-weight: 600; font-size: var(--size-content); }
-.tl--turn .obj { color: var(--ink); font-weight: 600; }
-/*
- * ③ 按类别分轻重。工具执行是这页最该一眼认出的东西（用户点名的例子）：
- *    前缀与动词都用 ink，对象（工具名）也用 ink——它是这行的身份。
- *    模型生成次一级；`消息入账` / `循环开始` 这类流水事件退到 stone + 小一号，让出视线。
- */
-.tl--tool .prefix, .tl--tool .verb, .tl--tool .obj { color: var(--ink); }
-.tl--tool .verb { font-weight: 500; }
-.tl--model .verb { color: var(--ink-70); }
-.tl--trace { color: var(--stone); }
-.tl--trace .verb, .tl--trace .prefix { color: var(--stone); font-size: var(--size-caption); }
-.tl--bad { color: var(--clay); }
-.tl--bad .res, .tl--bad .verb { color: var(--clay); }
-.tl--warn { color: var(--marigold); }
-.tl--warn .res, .tl--warn .verb { color: var(--marigold); }
-/* 「未收尾」比别的时长重一点，但不用紫——紫是交互色，见上面的颜色规则 */
-.tl--open .res { color: var(--ink-70); }
-.tl-detail { margin: 0 0 var(--space-4) var(--space-8); padding: var(--ctl-tool-expand-pad); max-height: var(--ctl-tool-expand-max-height); overflow: auto; border-left: 2px solid var(--border); background: var(--ui-inset); font-family: var(--font-mono); font-size: var(--size-caption); color: var(--ink-70); }
-.tl-detail[hidden] { display: none; }
-/* 运行时活动（run 之外的记录）：列表底部一小段，行形同时间线（时间 · 动作 对象 · 哪段会话），带 runId 的能点过去 */
-.activity { flex: 0 0 auto; display: flex; flex-direction: column; max-height: 40%; border-top: 1px solid var(--border); padding: var(--space-8); }
-.activity > summary { flex: 0 0 auto; cursor: pointer; font-size: var(--size-caption); font-weight: 600; color: var(--stone); list-style: none; }
-.activity > summary::-webkit-details-marker { display: none; }
-.activity > summary::before { content: "▸ "; font-weight: 400; }
-.activity[open] > summary::before { content: "▾ "; }
-.activity > summary:hover { color: var(--ink-70); }
-.acts { list-style: none; margin: var(--space-4) 0 0; padding: 0; flex: 1 1 auto; min-height: 0; overflow: auto; }
-.act { display: grid; grid-template-columns: 56px 1fr auto; gap: var(--space-6); align-items: baseline; padding: var(--space-2) 0; font-family: var(--font-mono); font-size: var(--size-caption); color: var(--ink-70); border-radius: var(--r-sm); }
-.act[role="button"] { cursor: pointer; }
-.act[role="button"]:hover { background: var(--ui-raised); }
-.act .t { color: var(--stone); font-variant-numeric: tabular-nums; }
-.act .what { display: flex; gap: var(--space-4); min-width: 0; }
-.act .verb { white-space: nowrap; }
-.act .obj { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.act .who { color: var(--stone); white-space: nowrap; }
-/* content 档的正文分段：标签 + 原样文本；报错段用 clay。metadata 档没有这些字段，段落自然不出现 */
-.tl-sec { margin-bottom: var(--space-8); }
-.tl-sec-label { display: block; margin-bottom: var(--space-2); color: var(--stone); font-size: var(--size-micro); }
-.tl-sec--bad .tl-text { color: var(--clay); }
-.tl-text { margin: 0; font: inherit; white-space: pre-wrap; word-break: break-all; }
+/* ── run 详情：顶部三条细栏，其余高度全给瀑布图 ── */
+.rd { height: calc(100vh - var(--topbar)); display: flex; flex-direction: column; }
+.rd-title { display: flex; align-items: center; gap: 24px; padding: 12px 32px; background: var(--surface); border-bottom: 1px solid var(--line); }
+.rd-title .left { min-width: 0; flex: 1; }
+.rd-title .task { font-family: var(--font-display); font-size: 17px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rd-title .env { color: var(--ink-3); font-size: var(--size-ui); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+.facts { display: flex; gap: 20px; flex: none; }
+.fact { display: flex; flex-direction: column; gap: 2px; }
+.fact .k { font-size: var(--size-caption); color: var(--ink-3); }
+.fact .v { font-size: var(--size-ui); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.rd-anoms { display: flex; align-items: center; gap: 8px; padding: 7px 32px; background: var(--raised); border-bottom: 1px solid var(--line); min-height: 40px; }
+.abtn { height: 24px; padding: 0 10px; border-radius: var(--r-full); border: 1px solid var(--warn-line); background: var(--warn-soft); color: var(--warn); font-size: var(--size-ui); font-weight: 600; cursor: pointer; }
+.abtn--critical { border-color: var(--bad-line); background: var(--bad-soft); color: var(--bad); }
+.legend { margin-left: auto; display: flex; gap: 14px; color: var(--ink-3); font-size: var(--size-caption); }
+.legend span { display: inline-flex; align-items: center; gap: 5px; }
+.legend i { display: inline-block; width: 14px; height: 8px; border-radius: 1px; }
 
-/* 表格也限阅读宽度：容器一宽，六列数字会被拉到屏幕两端，读一行要横扫整屏（与时间线同一条毛病） */
-table { border-collapse: collapse; width: 100%; max-width: 76ch; font-size: var(--size-ui); }
-th, td { text-align: left; padding: var(--ctl-table-cell-pad-y) var(--ctl-table-cell-pad-x); border-bottom: 1px solid var(--ui-line-soft); }
-th { color: var(--stone); font-weight: 500; }
-td.num, th.num { text-align: right; font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.wf-scroll { flex: 1; overflow: auto; background: var(--surface); }
+.wf { --tick: 100%; min-width: 980px; }
+.wf-row, .wf-head { display: grid; grid-template-columns: 56px minmax(360px, 2fr) 84px minmax(240px, 3fr); align-items: center; }
+.wf-head { position: sticky; top: 0; z-index: 3; height: 30px; background: var(--raised); border-bottom: 1px solid var(--line); color: var(--ink-3); font-size: var(--size-caption); font-weight: 600; }
+.wf-head > span { padding: 0 10px; }
+.wf-head .axis { position: relative; height: 100%; padding: 0; }
+.wf-head .axis span { position: absolute; top: 8px; transform: translateX(-50%); font-family: var(--font-mono); font-weight: 400; }
+.wf-head .axis span:first-child { transform: none; }
+.wf-row { height: 38px; border-bottom: 1px solid var(--line-soft); cursor: pointer; }
+.wf-row:hover { background: var(--raised); }
+.wf-row--turn { border-top: 1px solid var(--line); }
+.wf-row[aria-expanded="true"] { background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent); }
+.wf-row > span { padding: 0 10px; min-width: 0; }
+.c-turn { color: var(--ink-3); font-family: var(--font-mono); font-size: var(--size-ui); }
+.c-step { display: flex; align-items: center; gap: 8px; overflow: hidden; }
+.wf-row--sub .c-step { padding-left: 26px; }
+.c-step .ttl { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; }
+.c-step .snip { color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1 1 0; min-width: 40px; font-size: var(--size-ui); }
+.mark { flex: none; font-size: var(--size-caption); color: var(--ink-3); white-space: nowrap; }
+.mark--caution { color: var(--warn); font-weight: 600; }
+.mark--critical { color: var(--bad); font-weight: 600; }
+.c-dur { text-align: right; font-family: var(--font-mono); font-size: var(--size-ui); color: var(--ink-2); }
+.c-bar { position: relative; height: 100%; padding: 0 !important; background-image: repeating-linear-gradient(90deg, var(--line-soft) 0 1px, transparent 1px var(--tick)); }
+.wf-head .axis { background-image: repeating-linear-gradient(90deg, var(--line) 0 1px, transparent 1px var(--tick)); }
+.segm { position: absolute; top: 13px; height: 12px; border-radius: 2px; min-width: 2px; }
+.segm--model { background: var(--model); }
+.segm--tool { background: var(--tool); }
+.segm--bad { background: var(--bad); }
+.segm--wait { background: var(--hatch); }
+.segm--plain { background: var(--line-strong); }
+.segm--open { opacity: .5; }
+.pt { position: absolute; top: 11px; width: 2px; height: 16px; background: var(--ink-3); }
+.pt--caution { background: var(--warn); }
+.pt--critical { background: var(--bad); }
 
-.usageline { max-width: 76ch; margin-top: var(--space-10); display: flex; flex-wrap: wrap; gap: var(--space-12); font-size: var(--size-ui); color: var(--ink-70); }
-.usageline > span:first-child { color: var(--stone); }
-
-/*
- * ── 排查用的三段版面（2026-09-07 用户评审第 3 条）──
- * 打开这页的人有三个问题：这次怎么样？为什么这么久？某一步发生了什么？
- * 对应三段：**顶部固定的运行概览** → **中间完整的时间线** → **右侧按需的事件详情**。
- * 关键是最后一段：原来点一行会就地展开一大块 JSON，把后面的行整个推下去，
- * 连着看两条就找不回位置了。现在选中只换右栏，时间线的位置不动。
- */
-.overview { position: sticky; top: 0; z-index: 1; background: var(--surface); padding-bottom: var(--space-8); }
-.overview .head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-8); margin-bottom: var(--space-4); }
-/* 指标行：把「这次怎么样」压成一排可扫的数——状态与总时长在标题行，明细在这里 */
-.metrics { display: flex; flex-wrap: wrap; gap: var(--space-16); margin: var(--space-8) 0; font-size: var(--size-ui); }
-.metric { display: flex; align-items: baseline; gap: var(--space-6); }
-.metric .k { color: var(--stone); font-size: var(--size-caption); }
-.metric .v { font-family: var(--font-mono); font-variant-numeric: tabular-nums; color: var(--ink); }
-.metric .v.bad { color: var(--clay); }
-/* 采集提示是低强度信息条，不是正文段落 */
-.infobar { display: flex; gap: var(--space-6); padding: var(--space-6) var(--space-8); border-left: 2px solid var(--ui-line-strong); background: var(--ui-inset); font-size: var(--size-caption); color: var(--ink-70); }
-.problembar { margin-bottom: var(--space-12); border-left-color: var(--marigold); }
-/* 状态解释：圆点可点，展开一行人话，而不是只在 title 里藏着 */
-.marks .mark { border: 0; background: transparent; padding: 0; cursor: help; }
-.markwhy { margin: var(--space-6) 0 0; font-size: var(--size-caption); color: var(--ink-70); }
-
-/* 中段：时间线 + 事件详情。窄屏改成上下两块（抽屉留到真需要时再做，不假装有） */
-.exec { display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 380px); gap: var(--space-16); align-items: start; }
-@media (max-width: 1180px) { .exec { grid-template-columns: 1fr; } }
-/* 时间刻度：条形轨那一列的坐标系。没有它，几根灰线看着像滚动条 */
-.scale { display: grid; grid-template-columns: var(--tl-cols); gap: var(--space-8); padding: 0 var(--space-8) var(--space-4); font-size: var(--size-micro); color: var(--stone); }
-.scale .scalelabel { grid-column: 3; text-align: right; }
-.scale .ticks { grid-column: 6; position: relative; height: 12px; border-bottom: 1px solid var(--ui-line-soft); }
-.scale .tick { position: absolute; top: 0; bottom: 0; border-left: 1px solid var(--ui-line-soft); padding-left: 2px; white-space: nowrap; }
-.scale .tick--end { border-left: 0; border-right: 1px solid var(--ui-line-soft); padding: 0 2px 0 0; transform: translateX(-100%); }
-
-/* 事件详情：选中一条事件后的右栏。先给人话摘要，再给原始 JSON（默认收起） */
-.evt { position: sticky; top: var(--space-40); border: 1px solid var(--border); border-radius: var(--r-md); background: var(--ui-inset); padding: var(--space-12); }
-.evt .evthead { display: flex; align-items: baseline; gap: var(--space-6); margin-bottom: var(--space-8); }
-.evt .evthead .verb { font-size: var(--size-content); font-weight: 600; color: var(--ink); }
-.evt .evthead .obj { font-family: var(--font-mono); color: var(--ink-70); overflow: hidden; text-overflow: ellipsis; }
-.evt .nav { margin-left: auto; display: flex; gap: var(--space-4); }
-.evt .navbtn, .detail .sub .navbtn { height: 20px; min-width: 22px; padding: 0 var(--space-4); border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface); color: var(--ink-70); font-size: var(--size-caption); cursor: pointer; }
-.evt .navbtn:disabled { opacity: 0.4; cursor: default; }
-.evt .navbtn:hover:not(:disabled), .detail .sub .navbtn:hover { background: var(--ui-raised); }
-.evt .fields { grid-template-columns: 5.5em 1fr; row-gap: var(--space-4); }
-.evt .fields dt, .evt .fields dd { font-size: var(--size-caption); }
-/* 「最耗时的几步」：右栏没选中时的入口，行形与时间线一致（动词 对象 …… 耗时） */
-.slow { list-style: none; margin: 0; padding: 0; }
-.slowrow { display: flex; align-items: baseline; gap: var(--space-6); width: 100%; padding: var(--space-4) var(--space-6); border: 0; border-radius: var(--r-sm); background: transparent; text-align: left; cursor: pointer; font-size: var(--size-ui); color: var(--ink-70); }
-.slowrow:hover { background: var(--ui-raised); }
-.slowrow .verb { flex-shrink: 0; color: var(--ink); }
-.slowrow .obj { font-family: var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.slowrow .res { margin-left: auto; flex-shrink: 0; font-family: var(--font-mono); color: var(--stone); font-variant-numeric: tabular-nums; }
-.evt .raw { margin-top: var(--space-10); }
-.evt .raw > summary { cursor: pointer; font-size: var(--size-caption); color: var(--stone); list-style: none; }
-.evt .raw > summary::-webkit-details-marker { display: none; }
-.evt .raw > summary::before { content: "▸ "; }
-.evt .raw[open] > summary::before { content: "▾ "; }
-.evt .rawbox { margin-top: var(--space-6); max-height: var(--ctl-tool-expand-max-height); overflow: auto; background: var(--surface); border: 1px solid var(--ui-line-soft); border-radius: var(--r-sm); padding: var(--space-8); }
-.evt .rawbox pre { margin: 0; font-family: var(--font-mono); font-size: var(--size-caption); color: var(--ink-70); white-space: pre-wrap; word-break: break-all; }
-/* 复制按钮：点完给回执，不然用户不知道有没有成 */
-.copy { border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface); color: var(--stone); font-size: var(--size-micro); padding: 0 var(--space-4); height: 16px; cursor: pointer; }
-.copy:hover { background: var(--ui-raised); color: var(--ink-70); }
-.copy[data-done="1"] { color: var(--ink-70); border-color: var(--ui-line-strong); }
-/* 送进模型的是什么（context.built / prompt.assembled）：一行一块，条长 = 占这次的比例。
-   只有一个系列，所以单色（与时间线的耗时条同一个中性色），不借分类色；每行直接标数字（dataviz 的 relief 规则） */
-.mix { display: grid; grid-template-columns: minmax(0, 1fr) auto 34% auto; column-gap: var(--space-8); row-gap: var(--space-4); align-items: center; margin: var(--space-8) 0; font-size: var(--size-caption); }
-.mixrow { display: contents; }
-.mixlabel { min-width: 0; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mixlabel .owner { margin-left: var(--space-4); font-family: var(--font-mono); color: var(--stone); }
-.mixcount, .mixnum { font-family: var(--font-mono); color: var(--stone); font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
-.mixbar { position: relative; height: 6px; border-radius: var(--r-full); background: var(--ui-line-soft); }
-.mixbar > span { position: absolute; left: 0; top: 0; bottom: 0; border-radius: var(--r-full); background: var(--ink-70); opacity: 0.42; }
-.mixrow--bad .mixlabel, .mixrow--bad .mixnum { color: var(--clay); }
-.mixrow--dim .mixlabel { color: var(--stone); }
-.orig { margin-top: var(--space-8); }
-.orig > details { margin-top: var(--space-6); }
-.orig > details > summary { cursor: pointer; font-size: var(--size-caption); color: var(--ink-70); }
-.origbox { margin-top: var(--space-4); max-height: 70vh; overflow: auto; background: var(--surface); border: 1px solid var(--ui-line-soft); border-radius: var(--r-sm); padding: var(--space-8); }
-.origbox pre { margin: 0; font-family: var(--font-mono); font-size: var(--size-caption); color: var(--ink); white-space: pre-wrap; word-break: break-word; }
-.msg + .msg { margin-top: var(--space-8); padding-top: var(--space-8); border-top: 1px solid var(--ui-line-soft); }
-.msglabel { display: block; margin-bottom: var(--space-2); color: var(--stone); font-size: var(--size-micro); }
-.diff-add { color: var(--ink); }
-.diff-del { color: var(--stone); text-decoration: line-through; }
-/* 记录健康是页脚：比区块更淡一档，不与「工具与用量」争成一个新区块 */
-.health { margin-top: var(--space-24); padding-top: var(--space-12); border-top: 1px solid var(--ui-line-soft); font-size: var(--size-caption); color: var(--stone); display: flex; flex-wrap: wrap; gap: var(--space-12); align-items: center; }
-.muted { color: var(--stone); }
-.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+/* 就地展开的详情：内容按宽度自动分列 */
+.wf-detail { background: var(--raised); border-bottom: 1px solid var(--line); padding: 12px 32px 20px 66px; }
+.wf-detail .tabs { margin-bottom: 14px; }
+.cols { columns: 340px; column-gap: 28px; }
+.blk { break-inside: avoid; margin: 0 0 18px; }
+.blk h4 { margin: 0 0 6px; font-size: var(--size-ui); color: var(--ink-3); font-weight: 600; display: flex; align-items: center; gap: 6px; }
+.kv { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 4px 12px; margin: 0; font-size: var(--size-ui); }
+.kv dt { color: var(--ink-3); }
+.kv dd { margin: 0; word-break: break-word; }
+pre.txt { margin: 0; padding: 10px 12px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-sm); white-space: pre-wrap; word-break: break-word; font-size: var(--size-ui); max-height: 360px; overflow: auto; }
+pre.txt--model { background: var(--model-soft); border-color: var(--model-soft); }
+pre.txt--bad { background: var(--bad-soft); border-color: var(--bad-line); }
+.note { margin: 0; color: var(--ink-3); font-size: var(--size-ui); }
+.note--caution { color: var(--warn); }
+.inferred { font-size: var(--size-caption); color: var(--ink-3); font-weight: 400; border: 1px dashed var(--line-strong); border-radius: var(--r-full); padding: 0 6px; }
+ul.plainlist { margin: 0; padding-left: 18px; font-size: var(--size-ui); }
+ul.plainlist li { margin: 2px 0; }
+.linkbtn { border: 0; background: none; padding: 0; color: var(--accent-ink); cursor: pointer; font-size: inherit; }
+.linkbtn:hover { text-decoration: underline; }
+.mixt { display: grid; gap: 3px; font-size: var(--size-ui); }
+.mixr { display: grid; grid-template-columns: minmax(0, 1.4fr) 36px minmax(40px, 1fr) 92px; gap: 8px; align-items: center; }
+.mixr .lbl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mixr .owner { color: var(--ink-3); margin-left: 6px; font-family: var(--font-mono); font-size: var(--size-caption); }
+.mixr .cnt { color: var(--ink-3); text-align: right; font-family: var(--font-mono); font-size: var(--size-caption); }
+.mixr .bar { height: 8px; background: var(--inset); border-radius: 1px; position: relative; overflow: hidden; }
+.mixr .bar span { position: absolute; left: 0; top: 0; bottom: 0; background: var(--model); }
+.mixr .n { text-align: right; color: var(--ink-2); font-family: var(--font-mono); font-size: var(--size-caption); }
+.mixr--dim .lbl, .mixr--dim .n { color: var(--ink-3); }
+.mixr--bad .lbl, .mixr--bad .n { color: var(--bad); }
+details.orig { margin-top: 6px; }
+details.orig summary { cursor: pointer; color: var(--ink-2); font-size: var(--size-ui); }
+.msg { margin-top: 6px; }
+.msglabel { font-size: var(--size-caption); color: var(--ink-3); font-family: var(--font-mono); }
+.diff-add { color: var(--ok); }
+.diff-del { color: var(--bad); }
 </style>
 </head>
 <body>
-<div class="page">
-  <header class="pagehead">
-    <div>
-      <h2>Echo · observe</h2>
-      <p class="desc" id="desc">正在连接…</p>
-    </div>
-    <div class="actions">
-      <span class="muted" id="freshness" aria-live="polite"></span>
-      <button class="btn" id="follow" aria-pressed="true" title="新 run 出现时自动切过去；关掉后停在你选的那条">跟随最新</button>
-    </div>
-  </header>
-
-  <!-- 只在会话清单读不出来时出现：说清「run 照看，只是没名字」，不让人以为面板坏了 -->
-  <div class="infobar problembar" id="problem" hidden></div>
-  <div class="split">
-    <aside class="pane" aria-label="run 列表">
-      <div class="filters" id="filters" role="group" aria-label="按来源筛选"></div>
-      <ul class="runs" id="runs"></ul>
-      <!-- 后台活动折起（2026-09-07 用户定）：它是 run 之外的事，默认不该和 run 列表抢同一段视线 -->
-      <details class="activity">
-        <summary>运行时活动 <span class="muted" id="activity-hint" title="run 之外发生的事：收件、整批 ack、闹钟投递与错过、重启恢复"></span></summary>
-        <ul class="acts" id="acts"></ul>
-      </details>
-    </aside>
-    <main class="pane detail" id="detail" aria-live="polite"></main>
-  </div>
-</div>
+<header class="topbar">
+  <a class="brand" href="/" id="brand">Echo · observe</a>
+  <nav class="crumbs" id="crumbs" aria-label="位置"></nav>
+  <span class="spacer"></span>
+  <span class="tools" id="tools"></span>
+  <input class="search" id="search" type="search" placeholder="搜索名字、id、工作目录" aria-label="搜索">
+  <span class="fresh" id="fresh"></span>
+</header>
+<main id="root"></main>
 
 <script>
 const LEX = /*__LEXICON__*/ null;
-/** 记录名 → 类别记号；表在术语表里（`lexicon.ts` 的 `RECORD_MARKS`），这里只做最长前缀匹配。 */
-function recordMark(name) {
-  let best = "·";
-  let bestLen = -1;
-  for (const [prefix, mark] of LEX.marks) {
-    if (name.startsWith(prefix) && prefix.length > bestLen) { best = mark; bestLen = prefix.length; }
-  }
-  return best;
-}
-const STATE = {
-  runs: [], sessions: {}, filter: "all", product: "all", session: "all", selected: null, follow: true, vm: null,
-  hidden: false, activity: [], root: "", envOpen: false,
-  // 事件详情（2026-09-07 改版）：选中哪条事件、哪些行收起了、原始 JSON 展开没有、状态解释显示哪一条。
-  // 都存在 STATE 里，因为详情每 2s 重绘一次——不存的话轮询会把用户刚打开的东西合上。
-  selectedEvent: null, collapsed: new Set(), rawOpen: false, markWhy: "",
-  // 点开的原文（content 档的 blob）：`<runId>#<seq>` → { state, data }，读一次就留着；哪几块原文展开着（同上：轮询重绘不许合上）
-  content: new Map(), open: {},
-  // 上一次读到的 run（原样文本）：没变就不重绘
-  vmText: "",
-};
-/* run 归哪个产品：header 只有 sessionId，产品名与 workspace 在会话 meta 里（/api/runs 顺带给） */
-const sessionOf = (r) => (r.sessionId ? STATE.sessions[r.sessionId] : undefined);
-const productOf = (r) => sessionOf(r)?.agent ?? (r.sessionId ? "未上报" : "无会话");
-/* 会话怎么称呼：有名字用名字（那是它的第一句话，可以很长），没有就缩短的 id。列表行、活动行、筛选片都用它 */
-const sessionLabel = (id) => { const s = STATE.sessions[id]; return s && s.name && s.name !== id ? s.name : shortId(id); };
-/* 筛选片是一行的固定宽度控件：标签在这里就截断，全名进 title（CSS 的 ellipsis 兜底，这里保证 DOM 也不长） */
-const clipLabel = (s, n = 14) => (s.length > n ? `${s.slice(0, n)}…` : s);
-/** 这一组 run 在某个维度上是不是有多个值——只有多个值时才值得在每行重复它（同一个值写 16 遍不区分任何东西）。 */
-const varies = (runs, of) => new Set(runs.map(of).filter((v) => v !== undefined && v !== "")).size > 1;
-const shortPath = (p) => {
-  if (!p) return "";
-  const parts = p.split("/").filter(Boolean);
-  return parts.length > 3 ? `…/${parts.slice(-3).join("/")}` : p;
-};
 
+/* ── 小工具 ── */
+const $ = (id) => document.getElementById(id);
 const el = (tag, attrs, ...children) => {
   const n = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs ?? {})) {
     if (k === "class") n.className = v;
     else if (k === "text") n.textContent = v;
     else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
-    else if (typeof v === "boolean" && !k.startsWith("aria-")) { if (v) n.setAttribute(k, ""); } // hidden 之类的布尔属性：有即真
+    else if (typeof v === "boolean" && !k.startsWith("aria-")) { if (v) n.setAttribute(k, ""); } // hidden / disabled：有即真
     else if (v !== undefined && v !== null) n.setAttribute(k, String(v));
   }
-  for (const c of children) if (c !== null && c !== undefined) n.append(c);
+  for (const c of children) if (c !== null && c !== undefined && c !== false) n.append(c);
   return n;
 };
-const fmtMs = (ms) => (Math.abs(ms) < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(2)}s`);
+const enc = encodeURIComponent;
+const fmtMs = (ms) => (ms === null || ms === undefined || !Number.isFinite(ms) ? "—" : Math.abs(ms) < 1000 ? `${Math.round(ms)}ms` : Math.abs(ms) < 60000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.floor(ms / 60000)}m ${Math.round((ms % 60000) / 1000)}s`);
 const fmtClock = (t) => new Date(t).toLocaleTimeString("zh-CN", { hour12: false });
+/** 今天的只给时刻，别的日子带上月-日（列表一眼分得出是不是今天的事）。 */
+const fmtWhen = (t) => {
+  const d = new Date(t);
+  if (d.toDateString() === new Date().toDateString()) return fmtClock(t);
+  return `${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")} ${fmtClock(t).slice(0, 5)}`;
+};
+const fmtTok = (n) => (n >= 10000 ? `${(n / 1000).toFixed(1)}k` : Number(n).toLocaleString("en-US"));
 const shortId = (id) => (id.length > 22 ? `${id.slice(0, 12)}…${id.slice(-6)}` : id);
-
-/* run 的终态：error + max_iterations 是「已截停」（设计系统 §2.1 硬性区分 completed 与 truncated） */
-function statusKey(header, outcome) {
-  if (header.status === "error" && outcome && outcome.error && outcome.error.code === "max_iterations") return "truncated";
-  return header.status;
-}
+const firstLine = (s, n = 140) => { const t = String(s).trim().replace(/\s+/g, " "); return t.length > n ? `${t.slice(0, n)}…` : t; };
 const termOf = (term, key) => term ?? { zh: key, en: key, tone: "neutral", hint: "" };
-/** 英文标识与解释都进 title：默认只出中文，鼠标停下来才给技术名。 */
 const termTitle = (t) => `${t.en}${t.hint ? ` — ${t.hint}` : ""}`;
-/** 色块：只给「要立刻注意」的状态。 */
-function badge(term, key) {
+/** 状态胶囊：soft 底 + 同色字；正常状态也上色（2026-11-30 推翻了「正常不用成功色」）。 */
+function pill(term, key) {
   const t = termOf(term, key);
-  return el("span", { class: `badge badge--${t.tone}`, title: termTitle(t) }, t.zh);
+  return el("span", { class: `pill pill--${t.tone}`, title: termTitle(t) }, t.zh);
 }
-/** 圆点 + 文字：正常状态用它，不与内容争注意力。 */
-function dot(term, key, tone) {
-  const t = termOf(term, key);
-  return el("span", { class: `dot dot--${tone ?? t.tone}`, title: termTitle(t) }, t.zh);
-}
-/** 按「要不要立刻注意」自动选重量：critical / caution 走色块，其余走圆点。 */
-function statusMark(term, key) {
-  const t = termOf(term, key);
-  return t.tone === "critical" || t.tone === "caution" ? badge(t, key) : dot(t, key);
-}
-/** 概览里的状态标记：点一下把解释显示在下面一行，而不是只藏在 title 里（评审：「完整」「已落盘」要可查看的解释）。 */
-function markButton(term, key) {
-  const t = termOf(term, key);
-  const why = `${t.zh}（${t.en}）：${t.hint}`;
-  const b = el("button", { class: "mark", "aria-label": `${t.zh}：点开解释` }, statusMark(t, key));
-  b.addEventListener("click", () => { STATE.markWhy = STATE.markWhy === why ? "" : why; renderDetail(); });
+/** run 的终态：error + max_iterations 是「已截停」。 */
+const statusKey = (status, errorCode) => (status === "error" && errorCode === "max_iterations" ? "truncated" : status);
+const statusPill = (status, errorCode) => { const k = statusKey(status, errorCode); return pill(LEX.runStatus[k], k); };
+/** 复制并给回执——不然不知道点没点成。 */
+function copyButton(label, text) {
+  const b = el("button", { class: "copy", text: label, title: "复制" });
+  b.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    void navigator.clipboard?.writeText(text);
+    b.textContent = "已复制";
+    b.dataset.done = "1";
+    setTimeout(() => { b.textContent = label; delete b.dataset.done; }, 1200);
+  });
   return b;
 }
-/** 跳到另一条 run（收件消费带着来源 run 时用）。 */
-function openRun(runId) {
-  STATE.selected = runId;
-  STATE.selectedEvent = null;
-  STATE.follow = false;
-  renderFollow();
-  history.replaceState(null, "", `?run=${encodeURIComponent(runId)}`);
-  renderRuns();
-  loadRun();
+
+/* ── 地址：?（session 列表）/ ?session=<id>&tab=…（一段 session）/ ?run=<id>&evt=<seq>&dtab=…（run 详情）── */
+function hrefOf(params) {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== "") q.set(k, String(v));
+  const s = q.toString();
+  return s ? `?${s}` : location.pathname;
+}
+function go(params) {
+  history.pushState(null, "", hrefOf(params));
+  onRoute();
+}
+/** 页内链接：普通点击走前端路由，带修饰键的照常新开标签页。 */
+function link(params, attrs, ...children) {
+  return el("a", {
+    href: hrefOf(params), ...attrs,
+    onclick: (ev) => { if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.button !== 0) return; ev.preventDefault(); ev.stopPropagation(); go(params); },
+  }, ...children);
+}
+function parseRoute() {
+  const p = new URLSearchParams(location.search);
+  if (p.get("run")) {
+    const evt = Number(p.get("evt"));
+    return { view: "run", runId: p.get("run"), evt: Number.isInteger(evt) && evt > 0 ? evt : null, dtab: p.get("dtab") ?? "overview" };
+  }
+  if (p.get("session")) return { view: "session", sessionId: p.get("session"), tab: ["runs", "activity", "health"].includes(p.get("tab")) ? p.get("tab") : "runs" };
+  return { view: "sessions" };
 }
 
-/* ── 列表 ── */
-function renderFilters() {
-  const box = document.getElementById("filters");
-  box.replaceChildren();
-  // 第零组：会话。agent 集群里几段并行时才出现（观测库一段一份，面板把会话根下全部段合起来看）
-  const sessionCounts = {};
-  for (const r of STATE.runs) if (r.sessionId) sessionCounts[r.sessionId] = (sessionCounts[r.sessionId] ?? 0) + 1;
-  const sessionIds = Object.keys(sessionCounts);
-  // 第一行：会话选择。会话名就是那段对话的第一句话，长且条数不定——用下拉而不是一串换行的片子，
-  // 筛选区因此恒为两行高（2026-09-07 用户定：同一类信息始终在同一位置，才扫得动）。产品并进这里分组，
-  // 不再单开一组：产品是会话的属性，两处筛同一件事只会把筛选区撑开。
-  const sel = el("select", {
-    class: "select", "aria-label": "按会话筛选",
-    onchange: (ev) => { const v = ev.target.value; STATE.session = v.startsWith("p:") ? "all" : v; STATE.product = v.startsWith("p:") ? v.slice(2) : "all"; renderFilters(); renderRuns(); },
-  });
-  sel.append(el("option", { value: "all", text: `全部会话（${STATE.runs.length}）` }));
-  const byProduct = {};
-  for (const s of sessionIds) (byProduct[STATE.sessions[s]?.agent ?? "未上报"] ??= []).push(s);
-  for (const [product, ids] of Object.entries(byProduct).sort(([a], [b]) => (a < b ? -1 : 1))) {
-    const group = el("optgroup", { label: product });
-    if (ids.length > 1) group.append(el("option", { value: `p:${product}`, text: `全部 ${product}（${ids.reduce((n, s) => n + sessionCounts[s], 0)}）` }));
-    for (const s of ids.sort((a, b) => sessionCounts[b] - sessionCounts[a])) {
-      group.append(el("option", { value: s, text: `${clipLabel(sessionLabel(s), 22)}（${sessionCounts[s]}）`, title: `${s}\n${STATE.sessions[s]?.workspace ?? ""}` }));
+const STATE = {
+  route: parseRoute(),
+  search: "",
+  sig: "",
+  err: null,
+  lastOk: 0,
+  lastFetch: 0,
+  resetScroll: true,
+  // session 列表
+  sessions: null, sessionsProblem: null,
+  filters: { product: "all", agent: "all", workspace: "all", health: "all", closed: false },
+  // session 页
+  runsPage: null, activity: null, health: null, healthDigest: null, tabErr: null, showChildren: true, actCat: "all",
+  // run 详情
+  vm: null, vmText: "", rows: [], digest: null, sessionRuns: null, runErr: null,
+  expanded: null, dtab: "overview", anomCursor: {},
+  // 点开的原文（content 档的 blob）：`<runId>#<seq>` → { state, data }，读一次就留着；`<details>` 的开合（轮询重绘不许合上）
+  content: new Map(), openDetails: {},
+};
+
+/* ── session 怎么称呼：有名字用名字（那是它的第一句话），没有就说没有名字 ── */
+const rowOf = (sessionId) => STATE.sessions?.find((s) => s.sessionId === sessionId) ?? null;
+function sessionName(sessionId) {
+  const b = rowOf(sessionId)?.brief;
+  return b && b.name && b.name !== sessionId ? b.name : "没有名字";
+}
+
+/* ── run 的标题：引出它的那句输入；记忆提取 / 整理用它的用途；metadata 档说没记下正文 ── */
+function runTitle(h, d) {
+  const k = h.source.kind;
+  const src = LEX.runSource[k]?.zh ?? k;
+  if (k === "dream" || k === "extract") return { text: `记忆${src}`, full: LEX.runSource[k]?.hint ?? "" };
+  if (d && d.input && typeof d.input === "object") return { text: firstLine(d.input.text), full: d.input.text + (d.input.truncated ? "\n…（正文已按预算截断）" : "") };
+  if (d && d.input === "uncaptured") return { text: "（metadata 档：没有记下输入正文）", full: "metadata 档只记形状与计数，不记输入正文" };
+  return { text: src, full: LEX.runSource[k]?.hint ?? "" };
+}
+function stepStrip(d) {
+  const box = el("div", { class: "strip", "aria-label": "步骤序列" });
+  if (!d) return box;
+  const cls = { model: "s-model", tool: "s-tool", fail: "s-fail", wait: "s-wait" };
+  const name = { model: "模型", tool: "工具", fail: "失败", wait: "等待" };
+  for (const s of d.steps) box.append(el("i", { class: cls[s], title: name[s] }));
+  if (d.moreSteps > 0) box.append(el("span", { class: "more", text: `+${d.moreSteps}` }));
+  return box;
+}
+const anomalyTotal = (d) => (d ? d.anomalies.retry.length + d.anomalies.toolError.length + d.anomalies.toolRejected.length + d.anomalies.gap.length : 0);
+function tokensText(d) {
+  if (!d) return "—";
+  if (d.tokens === null) return "未上报";
+  if (d.modelCalls === 0) return "—";
+  return `${fmtTok(d.tokens.input)} / ${fmtTok(d.tokens.output)}`;
+}
+
+/* ── 数据 ── */
+async function fetchText(url) {
+  const r = await fetch(url, { cache: "no-store" });
+  return { ok: r.ok, status: r.status, text: await r.text() };
+}
+let refreshing = false;
+async function refresh() {
+  if (refreshing) return;
+  refreshing = true;
+  STATE.lastFetch = Date.now();
+  const parts = [];
+  const r = STATE.route;
+  try {
+    const s = await fetchText("/api/sessions");
+    parts.push(s.text);
+    if (s.ok) {
+      const j = JSON.parse(s.text);
+      STATE.sessions = j.items;
+      STATE.sessionsProblem = j.sessionsProblem ?? null;
+      STATE.err = null;
+      STATE.lastOk = Date.now();
+    } else STATE.err = `读不了 session 列表：/api/sessions → ${s.status}${s.text ? ` ${s.text}` : ""}`;
+
+    if (r.view === "session") {
+      const base = `/api/sessions/${enc(r.sessionId)}`;
+      // 活动每次都读：分页标签上要写「今天 N 条」
+      const a = await fetchText(`${base}/activity?limit=500`);
+      parts.push(a.text);
+      STATE.activity = a.ok ? JSON.parse(a.text).items : null;
+      STATE.tabErr = null;
+      if (r.tab === "runs") {
+        const g = await fetchText(`${base}/runs?limit=200`);
+        parts.push(g.text);
+        STATE.runsPage = g.ok ? JSON.parse(g.text) : null;
+        if (!g.ok) STATE.tabErr = g.status === 404 ? "这段 session 没有可读的观测记录。" : `${base}/runs → ${g.status}`;
+      } else if (r.tab === "health") {
+        const g = await fetchText(`${base}/health`);
+        parts.push(g.text);
+        STATE.health = g.ok ? JSON.parse(g.text) : null;
+        if (!g.ok) STATE.tabErr = g.status === 404 ? "这段 session 没有可读的观测记录。" : `${base}/health → ${g.status}`;
+        if (STATE.health?.last) {
+          const dg = await fetchText(`/api/runs/${enc(STATE.health.last.runId)}/digest`);
+          parts.push(dg.text);
+          STATE.healthDigest = dg.ok ? JSON.parse(dg.text) : null;
+        }
+      }
     }
-    sel.append(group);
+
+    if (r.view === "run") {
+      const v = await fetchText(`/api/runs/${enc(r.runId)}`);
+      parts.push(v.text);
+      if (v.ok) {
+        if (v.text !== STATE.vmText) {
+          STATE.vmText = v.text;
+          STATE.vm = JSON.parse(v.text);
+          STATE.rows = buildRows(STATE.vm);
+        }
+        STATE.runErr = null;
+      } else {
+        STATE.vm = null;
+        STATE.runErr = v.status === 404 ? "账本里没有这条 run：它从没有过，或已被过期清扫删掉。" : `读不了这条 run：→ ${v.status} ${v.text}`;
+      }
+      const d = await fetchText(`/api/runs/${enc(r.runId)}/digest`);
+      parts.push(d.text);
+      STATE.digest = d.ok ? JSON.parse(d.text) : null;
+      const sid = STATE.vm?.header.sessionId;
+      if (sid) {
+        const sr = await fetchText(`/api/sessions/${enc(sid)}/runs?limit=200`);
+        parts.push(sr.text);
+        STATE.sessionRuns = sr.ok ? JSON.parse(sr.text).items : null;
+      }
+      // 地址里带着某一行（`evt=<seq>`）：第一次读到 run 时把那一行展开
+      // 只用一次：之后用户收起它，下一次轮询不该又把它展开
+      if (STATE.vm && r.evt !== null) {
+        const row = STATE.rows.find((x) => x.items.some((t) => t.seq === r.evt));
+        if (row) { STATE.expanded = row.key; STATE.dtab = r.dtab; STATE.scrollTo = row.key; }
+        r.evt = null;
+      }
+    }
+  } catch (e) {
+    STATE.err = `连不上 observe 服务：${e.message}。它退出了？重新跑 echo-agent observe serve`;
+    parts.push(STATE.err);
+  } finally {
+    refreshing = false;
   }
-  sel.value = STATE.product !== "all" ? `p:${STATE.product}` : STATE.session;
-  const shown = visibleRuns().length;
-  const filtered = STATE.filter !== "all" || STATE.product !== "all" || STATE.session !== "all";
-  // 计数跟着下拉那一行右对齐：放在片子那一行会把最后一枚片子挤到换行（console.md §7：计数是筛后数）
-  box.append(el("div", { class: "selrow" }, sel, el("span", { class: "count", text: filtered ? `${shown}/${STATE.runs.length}` : `${shown} 条` })));
-  // 第二行：来源。几个短词，用片子——可点的东西长得像可点的东西；列表栏放不下一行就折行，不横向溢出。
-  // 无数据只降透明度不移除（console.md §7）
-  const row = el("div", { class: "chiprow", role: "group", "aria-label": "按来源筛选" });
-  const counts = {};
-  for (const r of STATE.runs) counts[r.source.kind] = (counts[r.source.kind] ?? 0) + 1;
-  for (const k of ["all", ...Object.keys(LEX.runSource)]) {
-    const n = k === "all" ? STATE.runs.length : (counts[k] ?? 0);
-    row.append(el("button", {
-      class: `chip${n === 0 && k !== "all" ? " chip--dimmed" : ""}`,
-      "aria-pressed": STATE.filter === k,
-      title: k === "all" ? "" : LEX.runSource[k].hint,
-      onclick: () => { STATE.filter = k; renderFilters(); renderRuns(); },
-    }, `${k === "all" ? "全部" : LEX.runSource[k].zh} ${n}`));
+  const sig = parts.join("\u0000");
+  if (sig !== STATE.sig) { STATE.sig = sig; render(); }
+  $("fresh").textContent = STATE.lastOk ? `刷新于 ${fmtClock(STATE.lastOk)}` : "";
+}
+/** 轮询：没封口的 run 每秒一次（真在跑就能看到新记录；没了也只是多读几次），其余 2.5 秒，封口的 run 5 秒。 */
+function period() {
+  const r = STATE.route;
+  if (r.view === "run") return STATE.vm && STATE.vm.header.endedAt === null ? 1000 : 5000;
+  return 2500;
+}
+setInterval(() => { if (!document.hidden && Date.now() - STATE.lastFetch >= period()) void refresh(); }, 500);
+
+function onRoute() {
+  const prev = STATE.route;
+  STATE.route = parseRoute();
+  const r = STATE.route;
+  STATE.resetScroll = true;
+  STATE.sig = "";
+  if (r.view !== "run" || prev.view !== "run" || prev.runId !== r.runId) {
+    STATE.vm = null; STATE.vmText = ""; STATE.rows = []; STATE.digest = null; STATE.runErr = null;
+    STATE.expanded = null; STATE.dtab = "overview"; STATE.anomCursor = {}; STATE.openDetails = {};
   }
-  box.append(row);
+  if (r.view !== "session" || prev.view !== "session" || prev.sessionId !== r.sessionId) {
+    STATE.runsPage = null; STATE.activity = null; STATE.health = null; STATE.healthDigest = null; STATE.actCat = "all";
+  }
+  if (r.view !== prev.view) { STATE.search = ""; $("search").value = ""; }
+  render();
+  void refresh();
 }
-function visibleRuns() {
-  return STATE.runs.filter((r) =>
-    (STATE.filter === "all" || r.source.kind === STATE.filter) && (STATE.product === "all" || productOf(r) === STATE.product) && (STATE.session === "all" || r.sessionId === STATE.session));
+window.addEventListener("popstate", onRoute);
+$("brand").addEventListener("click", (ev) => { if (ev.metaKey || ev.ctrlKey) return; ev.preventDefault(); go({}); });
+$("search").addEventListener("input", (ev) => { STATE.search = ev.target.value.trim().toLowerCase(); render(); });
+const matches = (...hay) => STATE.search === "" || hay.some((h) => typeof h === "string" && h.toLowerCase().includes(STATE.search));
+
+/* ── 渲染入口 ── */
+function render() {
+  const r = STATE.route;
+  const keepY = window.scrollY;
+  const wfOld = document.querySelector(".wf-scroll");
+  const keepWf = wfOld ? wfOld.scrollTop : 0;
+  renderTop();
+  const view = r.view === "sessions" ? viewSessions() : r.view === "session" ? viewSession() : viewRun();
+  $("root").replaceChildren(view);
+  document.body.classList.toggle("fixed", r.view === "run");
+  $("search").hidden = r.view === "run"; // 瀑布图里的搜索还没设计（交接 §10）
+  if (r.view === "run") {
+    const wf = document.querySelector(".wf-scroll");
+    if (wf) wf.scrollTop = STATE.resetScroll ? 0 : keepWf;
+    if (STATE.scrollTo && wf) {
+      const target = wf.querySelector(`[data-key="${CSS.escape(STATE.scrollTo)}"]`);
+      if (target) {
+        // 让那一行落在表头下面一点：位置按滚动容器自己的坐标算
+        wf.scrollTop = Math.max(0, target.getBoundingClientRect().top - wf.getBoundingClientRect().top + wf.scrollTop - 72);
+        STATE.scrollTo = null;
+      }
+    }
+  } else window.scrollTo(0, STATE.resetScroll ? 0 : keepY);
+  if (STATE.sig !== "") STATE.resetScroll = false;
 }
-function renderRuns() {
-  const list = document.getElementById("runs");
-  list.replaceChildren();
-  const runs = visibleRuns();
-  if (runs.length === 0) {
-    const msg = STATE.runs.length === 0
-      ? el("div", { class: "empty" }, "这里会显示 agent 每一次运行的记录。", el("br"), "跑一轮就会出现：", el("br"), el("code", { text: 'echo-agent "帮我看看这个仓库"' }))
-      : el("div", { class: "empty" }, "这个筛选下没有 run。", el("br"), el("button", { class: "btn", onclick: () => { STATE.filter = "all"; STATE.product = "all"; STATE.session = "all"; renderFilters(); renderRuns(); } }, "清除筛选"));
-    list.append(el("li", {}, msg));
+
+function renderTop() {
+  const r = STATE.route;
+  const crumbs = $("crumbs");
+  const tools = $("tools");
+  crumbs.replaceChildren();
+  tools.replaceChildren();
+  const sep = () => el("span", { class: "sep", text: "/" });
+  if (r.view === "sessions") return;
+  crumbs.append(link({}, { title: LEX.pages.sessions.hint }, LEX.pages.sessions.zh));
+  if (r.view === "session") {
+    crumbs.append(sep(), el("span", { text: sessionName(r.sessionId), title: r.sessionId }));
     return;
   }
-  // 只重复真正区分得开的那几维：一个产品跑 16 条时把产品名写 16 遍，占着位却不告诉你任何事
-  const showProduct = varies(runs, productOf);
-  const showSession = varies(runs, (r) => r.sessionId ?? undefined);
-  const showWorkspace = varies(runs, (r) => sessionOf(r)?.workspace);
-  for (const r of runs) {
-    const dur = r.endedAt === null ? LEX.runStatus.running.zh : fmtMs(r.endedAt - r.acceptedAt);
-    const ws = sessionOf(r)?.workspace ?? "";
-    // 隔离子循环（整理 / 提取 / 子 agent，source 带 parentRunId）：由某个 run 派出，整行调暗，不与对话争扫读
-    const minor = "parentRunId" in r.source;
-    const parts = [];
-    if (showProduct) parts.push(productOf(r));
-    if (showSession && r.sessionId) parts.push(sessionLabel(r.sessionId));
-    if (parts.length === 0) parts.push(LEX.runSource[r.source.kind]?.zh ?? r.source.kind); // 都不区分时，至少说清这是哪一类
-    const open = () => openRun(r.runId);
-    // **每行恒两行**（2026-09-07 用户定）：第一行名称 + 右对齐耗时，第二行时间 · 状态 · 来源。
-    // 子循环 run 走同一副骨架，只把整行调暗——此前整理是一行、对话是三行，两种读法交替，视线一直在切换。
-    const item = el("button", {
-      class: `run${minor ? " run--minor" : ""}`, role: "option", "aria-selected": STATE.selected === r.runId,
-      title: `${r.runId}${ws ? `\n${ws}` : ""}`, onclick: open,
-    },
-      el("div", { class: "l1" },
-        el("span", { class: "name", text: parts.join(" · ") }),
-        el("span", { class: "dur mono", text: dur })),
-      el("div", { class: "l2" },
-        el("span", { class: "mono", text: fmtClock(r.acceptedAt) }),
-        statusMark(LEX.runStatus[r.status], r.status),
-        // 来源只用文字：它是次要属性，不该每行都戴一个色块（用户评审：来源主要靠文字区分）
-        el("span", { class: "src", text: LEX.runSource[r.source.kind]?.zh ?? r.source.kind, title: LEX.runSource[r.source.kind]?.hint ?? "" }),
-        // 只放目录名：列表栏 280px 宽，放不下整条路径——`…/…` 比不放更糟。全路径在行的 title 与详情里
-        showWorkspace ? el("span", { class: "ws mono", text: ws.split("/").filter(Boolean).pop() ?? "", title: ws }) : null));
-    list.append(item);
-  }
-}
-function renderFollow() {
-  document.getElementById("follow").setAttribute("aria-pressed", String(STATE.follow));
+  const sid = STATE.vm?.header.sessionId;
+  if (sid) crumbs.append(sep(), link({ session: sid }, { title: sid }, sessionName(sid)));
+  crumbs.append(sep(), el("span", { class: "mono", text: shortId(r.runId), title: r.runId }));
+  // 上一条 / 下一条：同一段 session 里按受理时刻的先后（上一条 = 更早的那条）
+  const list = (STATE.sessionRuns ?? []).map((x) => x.header).sort((a, b) => a.acceptedAt - b.acceptedAt);
+  const i = list.findIndex((h) => h.runId === r.runId);
+  const prev = i > 0 ? list[i - 1] : null;
+  const next = i >= 0 && i < list.length - 1 ? list[i + 1] : null;
+  tools.append(
+    el("button", { class: "btn", text: "上一条", title: prev ? `更早的一条：${prev.runId}` : "这是这段 session 最早的一条", disabled: prev === null, onclick: () => prev && go({ run: prev.runId }) }),
+    el("button", { class: "btn", text: "下一条", title: next ? `更晚的一条：${next.runId}` : "这是这段 session 最新的一条", disabled: next === null, onclick: () => next && go({ run: next.runId }) }),
+    copyButton("复制 run id", r.runId),
+  );
 }
 
-/* ── 详情 ── */
-/* 工具行的对象位：content 档有 params 时带上第一个字符串参数（≤24 字，agent-behavior §2.3）；metadata 档没有 params，只剩工具名 */
+/* ══════════════════ session 列表 ══════════════════ */
+function viewSessions() {
+  const box = el("div", { class: "page" });
+  if (STATE.err) box.append(el("div", { class: "err", text: STATE.err }));
+  if (STATE.sessionsProblem) box.append(el("div", { class: "notice", text: `会话清单读不出来，名字、产品与工作目录暂缺（run 照看）：${STATE.sessionsProblem}` }));
+  box.append(el("h1", { class: "title", text: LEX.pages.sessions.zh, title: LEX.pages.sessions.hint }));
+  if (STATE.sessions === null) { box.append(el("p", { class: "muted", text: STATE.err ? "" : "正在读…" })); return box; }
+  const all = STATE.sessions;
+  const f = STATE.filters;
+  const distinct = (of) => [...new Set(all.map(of).filter((v) => typeof v === "string" && v !== ""))].sort();
+  const select = (key, label, values) => {
+    const s = el("select", { class: "sel", "aria-label": `按${label}筛选`, onchange: (ev) => { f[key] = ev.target.value; render(); } });
+    s.append(el("option", { value: "all", text: `全部${label}` }));
+    for (const v of values) s.append(el("option", { value: v, text: v }));
+    s.value = values.includes(f[key]) || f[key] === "all" ? f[key] : "all";
+    return s;
+  };
+  const healthSel = el("select", { class: "sel", "aria-label": "按健康筛选", onchange: (ev) => { f.health = ev.target.value; render(); } },
+    el("option", { value: "all", text: "全部健康" }),
+    el("option", { value: "readable", text: LEX.readability.readable.zh }),
+    el("option", { value: "unreadable", text: LEX.readability.unreadable.zh }));
+  healthSel.value = f.health;
+  const closedBox = el("input", { type: "checkbox", onchange: (ev) => { f.closed = ev.target.checked; render(); } });
+  closedBox.checked = f.closed;
+  const rows = all.filter((s) => {
+    const b = s.brief;
+    if (!f.closed && b?.status === "closed") return false;
+    if (f.product !== "all" && b?.product !== f.product) return false;
+    if (f.agent !== "all" && b?.agent !== f.agent) return false;
+    if (f.workspace !== "all" && b?.workspace !== f.workspace) return false;
+    if (f.health !== "all" && (f.health === "readable") !== s.readable) return false;
+    return matches(b?.name, s.sessionId, b?.workspace, b?.product, b?.agent);
+  });
+  box.append(el("div", { class: "filters" },
+    select("product", "产品", distinct((s) => s.brief?.product)),
+    select("agent", " agent", distinct((s) => s.brief?.agent)),
+    select("workspace", "工作目录", distinct((s) => s.brief?.workspace)),
+    healthSel,
+    el("label", { class: "check" }, closedBox, "显示已关闭的"),
+    el("span", { class: "count", text: rows.length === all.length ? `${all.length} 段` : `${rows.length} / ${all.length} 段` })));
+
+  const list = el("div", { class: "panel sessions", role: "table", "aria-label": "session 列表" });
+  list.append(el("div", { class: "lhead", role: "row" },
+    el("span", { text: "session" }), el("span", { text: "最近一条 run" }), el("span", { class: "num", text: "run 数" }),
+    el("span", { class: "num", text: "异常", title: Object.values(LEX.anomaly).map((t) => t.zh).join(" · ") }), el("span", { text: LEX.pages.health.zh })));
+  if (rows.length === 0) {
+    list.append(el("div", { class: "empty" }, all.length === 0
+      ? "会话根下还没有观测记录。跑一轮 agent 就会出现在这里。"
+      : "这个筛选下没有 session。"));
+  }
+  for (const s of rows) list.append(sessionRow(s));
+  box.append(list);
+  return box;
+}
+
+function sessionRow(s) {
+  const b = s.brief;
+  const name = b && b.name && b.name !== s.sessionId ? b.name : "没有名字";
+  const who = b ? [b.agent, b.product].filter(Boolean).join(" · ") : "会话清单里没有这一段";
+  const where = [b?.workspace, s.sessionId].filter(Boolean).join(" · ");
+  const first = el("div", { class: "clip" },
+    el("div", { class: "l1" }, link({ session: s.sessionId }, { class: "sname clip", title: b?.name ?? s.sessionId }, name)),
+    el("div", { class: "l2" }, who, b && b.main === false ? el("span", { class: "muted", text: " · 由 session_create 派出" }) : null),
+    el("div", { class: "l3", title: where, text: where }));
+  if (!s.readable) {
+    return el("div", { class: "lrow", role: "row" }, first,
+      el("div", { class: "reason", text: s.reason }),
+      el("span", { class: "num muted", text: "—" }), el("span", { class: "num muted", text: "—" }),
+      el("span", {}, pill(LEX.readability.unreadable, "unreadable")));
+  }
+  const last = s.last;
+  const st = b ? LEX.sessionStatus[b.status] : undefined;
+  return el("div", { class: "lrow", role: "row" }, first,
+    el("div", {},
+      last ? el("div", { class: "l1" }, statusPill(last.status, null), el("span", { class: "mono muted", text: fmtWhen(last.acceptedAt) })) : el("span", { class: "muted", text: "还没有 run" }),
+      st ? el("div", { class: "l2 muted", title: st.hint, text: st.zh }) : null),
+    el("span", { class: "num mono", text: String(s.runs) }),
+    el("span", { class: `num mono${s.anomalies > 0 ? " anom" : " muted"}`, text: s.anomalies > 0 ? String(s.anomalies) : "—" }),
+    el("span", {}, pill(LEX.readability.readable, "readable")));
+}
+
+/* ══════════════════ 一段 session：run / 活动 / 健康 ══════════════════ */
+const startOfToday = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d.getTime(); };
+function viewSession() {
+  const r = STATE.route;
+  const row = rowOf(r.sessionId);
+  const b = row?.brief ?? null;
+  const box = el("div", { class: "page" });
+  if (STATE.err) box.append(el("div", { class: "err", text: STATE.err }));
+  box.append(el("h1", { class: "title", text: sessionName(r.sessionId), title: b?.name ?? r.sessionId }));
+  const lastAt = row && row.readable && row.last ? row.last.acceptedAt : b?.updatedAt;
+  const info = el("aside", { class: "infocard" }, el("h4", { text: "session 信息" }),
+    el("dl", {},
+      el("dt", { text: "agent" }), el("dd", { text: b?.agent ?? "未上报" }),
+      el("dt", { text: "产品" }), el("dd", { text: b?.product ?? "未上报" }),
+      el("dt", { text: "工作目录" }), el("dd", { class: "mono", text: b?.workspace ?? "未上报" }),
+      el("dt", { text: "状态" }), el("dd", {}, b ? `${LEX.sessionStatus[b.status]?.zh ?? b.status} · ${b.main ? "容器自己开的" : "由 session_create 派出"}` : "未上报"),
+      el("dt", { text: "session id" }), el("dd", {}, el("span", { class: "mono", text: r.sessionId }), copyButton("复制", r.sessionId)),
+      el("dt", { text: "最近活动" }), el("dd", { class: "mono", text: lastAt ? fmtWhen(lastAt) : "—" })));
+  const today = startOfToday();
+  const todayCount = STATE.activity ? STATE.activity.filter((t) => t.occurredAt >= today).length : null;
+  const tab = (key, label) => el("button", {
+    role: "tab", "aria-selected": r.tab === key, title: LEX.pages[key].hint,
+    onclick: () => { history.replaceState(null, "", hrefOf({ session: r.sessionId, tab: key === "runs" ? undefined : key })); onRoute(); },
+  }, label);
+  const tabs = el("div", { class: "tabs", role: "tablist" },
+    tab("runs", `${LEX.pages.runs.zh}${row && row.readable ? ` · ${row.runs} 条` : ""}`),
+    tab("activity", `${LEX.pages.activity.zh}${todayCount === null ? "" : ` · 今天 ${todayCount} 条`}`),
+    tab("health", LEX.pages.health.zh));
+  const body = el("div", {});
+  if (row && !row.readable) body.append(el("div", { class: "err", text: `这段 session 的观测读不了：${row.reason}` }));
+  else if (STATE.tabErr) body.append(el("div", { class: "empty", text: STATE.tabErr }));
+  else body.append(r.tab === "runs" ? runsTab(r.sessionId) : r.tab === "activity" ? activityTab() : healthTab());
+  box.append(el("div", { class: "frame" }, info, el("div", {}, tabs, body)));
+  return box;
+}
+
+function runsTab() {
+  const page = STATE.runsPage;
+  const box = el("div", {});
+  if (page === null) { box.append(el("p", { class: "muted", text: "正在读…" })); return box; }
+  const items = page.items;
+  const ids = new Set(items.map((x) => x.header.runId));
+  const children = new Map();
+  const top = [];
+  for (const x of items) {
+    const parent = x.header.source.parentRunId;
+    if (parent && ids.has(parent)) { if (!children.has(parent)) children.set(parent, []); children.get(parent).push(x); } else top.push(x);
+  }
+  const childBox = el("input", { type: "checkbox", onchange: (ev) => { STATE.showChildren = ev.target.checked; render(); } });
+  childBox.checked = STATE.showChildren;
+  const visible = (x) => matches(runTitle(x.header, x.digest).text, x.header.runId);
+  box.append(el("div", { class: "filters" },
+    el("label", { class: "check", title: "记忆提取 / 整理、子 agent：由某个 run 派出，挂在它下面" }, childBox, "显示子循环"),
+    el("span", { class: "count", text: `${items.length} 条${page.nextCursor ? "（更早的没列出）" : ""}` })));
+  const list = el("div", { class: "panel runs", role: "table", "aria-label": "run 列表" });
+  list.append(el("div", { class: "lhead", role: "row" },
+    el("span", { text: "开始" }), el("span", { text: "任务与步骤" }), el("span", { text: "状态" }),
+    el("span", { class: "num", text: "异常" }), el("span", { class: "num", text: "耗时" }), el("span", { class: "num", text: "Tokens 入 / 出" })));
+  let shown = 0;
+  for (const x of top) {
+    const kids = STATE.showChildren ? (children.get(x.header.runId) ?? []).filter(visible) : [];
+    if (!visible(x) && kids.length === 0) continue;
+    list.append(runRow(x, false));
+    shown += 1;
+    // 子循环按发生顺序挂在下面（列表整体新的在上，挂着的这几条按时间往下读）
+    for (const k of [...kids].reverse()) list.append(runRow(k, true));
+  }
+  if (shown === 0) list.append(el("div", { class: "empty", text: items.length === 0 ? "这段 session 还没有 run。" : "没有匹配的 run。" }));
+  box.append(list);
+  return box;
+}
+
+function runRow(x, child) {
+  const h = x.header;
+  const d = x.digest;
+  const t = runTitle(h, d);
+  const flags = [];
+  flags.push(el("span", { text: LEX.runSource[h.source.kind]?.zh ?? h.source.kind, title: LEX.runSource[h.source.kind]?.hint ?? "" }));
+  if (h.integrity === "partial") flags.push(el("span", { class: "flag", title: LEX.integrity.partial.hint, text: d ? `有缺口 ${d.gaps.dropped} 条` : LEX.integrity.partial.zh }));
+  if (h.capturePolicy !== "content") flags.push(el("span", { class: "flag", text: `${h.capturePolicy} 档`, title: "这条 run 没有记正文，只有形状与计数" }));
+  if (d && statusKey(h.status, d.errorCode) === "truncated") flags.push(el("span", { class: "flag", text: `截停：${d.errorCode}` }));
+  if (h.endedAt === null && d) flags.push(el("span", { class: "flag", text: `最后记录 ${fmtClock(d.lastRecordAt)}`, title: LEX.runStatus.running.hint }));
+  const n = anomalyTotal(d);
+  const anomTitle = d ? Object.entries(d.anomalies).filter(([, v]) => v.length > 0).map(([k, v]) => `${LEX.anomaly[k].zh} ${v.length}`).join(" · ") : "";
+  return el("div", { class: `lrow${child ? " lrow--child" : ""}`, role: "row" },
+    el("span", { class: "mono muted", text: fmtWhen(h.acceptedAt) }),
+    el("div", { class: "task clip" },
+      el("div", { class: "l1" }, link({ run: h.runId }, { class: "ttl clip", title: t.full || h.runId }, t.text)),
+      el("div", { class: "flags" }, ...flags),
+      stepStrip(d)),
+    el("span", {}, statusPill(h.status, d?.errorCode ?? null)),
+    el("span", { class: `num mono${n > 0 ? " anom" : " muted"}`, title: anomTitle, text: n > 0 ? String(n) : "—" }),
+    el("span", { class: "num mono", text: h.endedAt === null ? "—" : fmtMs(h.endedAt - h.acceptedAt) }),
+    el("span", { class: "num mono", text: tokensText(d), title: d && d.tokens === null ? "调过模型，但 provider 没报用量" : "" }));
+}
+
+/* ── 活动：run 之外的记录 ── */
+function categoryOf(name) {
+  for (const [id, t] of Object.entries(LEX.activityCategories)) if (id !== "other" && name.startsWith(t.en)) return id;
+  return "other";
+}
+function activityTab() {
+  const box = el("div", {});
+  if (STATE.activity === null) { box.append(el("p", { class: "muted", text: "正在读…" })); return box; }
+  const items = STATE.activity;
+  const counts = {};
+  for (const t of items) { const c = categoryOf(t.name); counts[c] = (counts[c] ?? 0) + 1; }
+  const seg = el("div", { class: "seg", role: "group", "aria-label": "按类别筛选" });
+  for (const id of ["all", ...Object.keys(LEX.activityCategories).filter((k) => counts[k])]) {
+    const t = LEX.activityCategories[id];
+    seg.append(el("button", { "aria-pressed": STATE.actCat === id, title: t?.hint ?? "", onclick: () => { STATE.actCat = id; render(); } },
+      `${id === "all" ? "全部" : t.zh} ${id === "all" ? items.length : counts[id]}`));
+  }
+  box.append(el("div", { class: "filters" }, seg, el("span", { class: "count", text: items.length >= 500 ? "只列最近 500 条" : `${items.length} 条` })));
+  const list = el("div", { class: "panel acts", role: "table", "aria-label": "活动" });
+  list.append(el("div", { class: "lhead", role: "row" }, el("span", { text: "时间" }), el("span", { text: "类别" }), el("span", { text: "事件" }), el("span", { text: "关联的 run" })));
+  // **连着的同一件事折成一行**：提取跳过、整理判断几乎每个回复后都来一条，逐条列会把收件、闹钟挤出去
+  let prev = null;
+  let shown = 0;
+  for (const t of items) {
+    const cat = categoryOf(t.name);
+    if (STATE.actCat !== "all" && cat !== STATE.actCat) continue;
+    const attrs = t.attributes ?? {};
+    const { verb, obj } = verbFor(t.name, attrs, t.body);
+    if (!matches(t.name, verb, obj)) continue;
+    const key = `${t.name}|${obj}`;
+    if (prev !== null && prev.key === key) { prev.n += 1; prev.badge.textContent = `×${prev.n}`; continue; }
+    const term = LEX.records[t.name];
+    const tone = term?.tone ?? "neutral";
+    const runId = typeof attrs.runId === "string" ? attrs.runId : null;
+    const badge = el("span", { class: "times", text: "" });
+    list.append(el("div", { class: "lrow", role: "row" },
+      el("span", { class: "mono muted", text: fmtWhen(t.occurredAt) }),
+      el("span", { class: "muted", text: LEX.activityCategories[cat].zh }),
+      el("div", { class: "clip" },
+        el("div", { class: "l1" }, el("span", { class: `ename tone--${tone}`, title: term?.hint ?? "", text: term?.zh ?? t.name }), el("span", { class: "raw", text: t.name }), badge),
+        obj ? el("div", { class: "l2 clip", title: obj, text: obj }) : null),
+      runId ? link({ run: runId }, { class: "mono clip", title: runId }, shortId(runId)) : el("span", { class: "muted", text: "—" })));
+    prev = { key, n: 1, badge };
+    shown += 1;
+  }
+  if (shown === 0) list.append(el("div", { class: "empty", text: items.length === 0 ? "还没有 run 之外的事：收件、闹钟投递、记忆后台会出现在这里。" : "这个类别下没有记录。" }));
+  box.append(list);
+  return box;
+}
+
+/* ── 健康：这段 session 的账本读得到什么 ── */
+function healthTab() {
+  const box = el("div", {});
+  const h = STATE.health;
+  if (h === null) { box.append(el("p", { class: "muted", text: "正在读…" })); return box; }
+  const last = h.last;
+  const dg = STATE.healthDigest;
+  const tile = (k, ...v) => el("div", { class: "tile" }, el("div", { class: "k", text: k }), el("div", { class: "v" }, ...v));
+  box.append(el("div", { class: "tiles" },
+    tile("账本", pill(LEX.readability.readable, "readable")),
+    tile("run 数", String(h.counts.runs)),
+    tile("记录数", h.counts.records.toLocaleString()),
+    tile("最近一条 run", ...(last ? [statusPill(last.status, dg?.errorCode ?? null), el("span", { class: "mono", style: "font-size: var(--size-ui); font-weight: 400", text: fmtWhen(last.acceptedAt) })] : ["—"]))));
+  const fields = el("dl", { class: "fields" });
+  const field = (k, ...v) => fields.append(el("dt", { text: k }), el("dd", {}, ...v));
+  if (last) {
+    field("run", link({ run: last.runId }, { class: "mono" }, last.runId));
+    field("采集档", el("span", { class: "mono", text: last.capturePolicy }));
+    const integ = LEX.integrity[last.integrity];
+    field("完整性", pill(integ, last.integrity), last.integrity === "partial" && dg ? ` 缺 ${dg.gaps.dropped} 条，${dg.gaps.count} 处缺口${dg.gaps.reasons.length ? `（${dg.gaps.reasons.join("、")}）` : ""}` : "");
+    field("状态", statusPill(last.status, dg?.errorCode ?? null));
+  } else field("run", el("span", { class: "muted", text: "还没有 run" }));
+  field("观测目录", el("span", { class: "mono", text: h.path }), copyButton("复制", h.path));
+  box.append(el("div", { class: "section" }, el("h3", { text: "最近一条 run 的记录情况" }), fields));
+  const table = el("table", { class: "plain" }, el("thead", {}, el("tr", {}, el("th", { text: "进程（runtimeId）" }), el("th", { text: "已提交到 seq" }))));
+  const tb = el("tbody");
+  for (const head of h.heads) tb.append(el("tr", {}, el("td", { class: "mono", text: head.runtimeId }), el("td", { class: "mono", text: String(head.committedPrefix) })));
+  if (h.heads.length === 0) tb.append(el("tr", {}, el("td", { class: "muted", colspan: 2, text: "还没有进程写过这段 session 的账本" })));
+  table.append(tb);
+  box.append(el("div", { class: "section" }, el("h3", { text: "写入进度 · 每个进程一份" }),
+    el("p", { class: "note", text: "每个写过这段账本的进程一行：它已经连续提交到哪一条记录（seq）。续跑一次就多一个进程。" }), table));
+  box.append(el("p", { class: "footnote", text: "这一页只说明读面读得到什么：只读面板读的是盘上已经提交的账本，写入端有没有封口、进程内存里还有多少没写下去，这里都看不到。" }));
+  return box;
+}
+
+/* ══════════════════ run 详情：拉平的瀑布图 ══════════════════ */
+
+/*
+ * 记录 → 瀑布图的行（交接 §4，决策记录 2026-11-30）：
+ *   run 开始：run.accepted / run.started / run.assembly / prompt.assembled / agent.state（及第一轮之前的回忆）合成一行；
+ *   模型：每轮一行，几次尝试与重试退避画在同一行的时间条上，那一轮的 context.built 并进来；
+ *   工具：一次调用一行，等人审批（permission.wait）按 toolCallId 并进来；被拦的（tool.rejected）没有执行段；
+ *   缺口：observation.gap 一行；run 结束：run.closed 一行；
+ *   有多条回应时每条回应一条分隔行；其余记录（压缩、记忆写入、收件……）各成一条通用行，名字来自术语表，不丢。
+ * 不单独成行的（尝试、重试、等人审批、用量、送模上下文、流式增量、进展、消息入账、压缩判断）并进上面那几种行，
+ * 见 buildRows 的 switch。
+ */
+const START_NAMES = new Set(["run.accepted", "run.started", "run.assembly", "prompt.assembled", "agent.state"]);
+const attrsOf = (t) => t.attributes ?? {};
+
+function buildRows(vm) {
+  const rows = [];
+  const turns = [];
+  const byToolCall = new Map();
+  const start = { kind: "run", sub: "start", items: [], turn: null };
+  rows.push(start);
+  const replyCount = vm.timeline.filter((t) => t.name === "reply.execute" && t.kind === "span_start").length;
+  let reply = null;
+  let replyN = 0;
+  let turn = null;
+  let model = null;
+  let end = null;
+  const hidden = [];
+  const openGeneric = new Map();
+  const ensureModel = (t) => {
+    if (model === null) {
+      model = { kind: "model", items: [], turn, reply, attempts: [], gens: [], retries: [], ctx: [] };
+      rows.push(model);
+      if (turn) turn.rows.push(model);
+    }
+    if (t) model.items.push(t);
+    return model;
+  };
+  const toolRow = (id, name, t) => {
+    let r = id ? byToolCall.get(id) : undefined;
+    if (r === undefined) {
+      r = { kind: "tool", items: [], turn, reply, toolCallId: id ?? null, name: name ?? "?", waits: [], exec: null, isError: false, rejected: null, dropped: null, progress: 0 };
+      if (id) byToolCall.set(id, r);
+      rows.push(r);
+      if (turn) turn.rows.push(r);
+    }
+    if (name && r.name === "?") r.name = name;
+    if (t) r.items.push(t);
+    return r;
+  };
+  for (const t of vm.timeline) {
+    const a = attrsOf(t);
+    if (START_NAMES.has(t.name) || (t.name === "memory.compose" && turns.length === 0)) {
+      start.items.push(t);
+      continue;
+    }
+    switch (t.name) {
+      case "reply.execute":
+        if (t.kind === "span_start") {
+          replyN += 1;
+          reply = { n: replyN, source: a.source, start: t };
+          // 只有一条回应时不占行（它说的就是「整个 run」）；多条时每条一条分隔行
+          if (replyCount > 1) rows.push({ kind: "reply", items: [t], turn: null, reply, start: t, end: null });
+          else hidden.push(t);
+        } else {
+          const r = rows.find((x) => x.kind === "reply" && x.reply === reply);
+          if (r) { r.items.push(t); r.end = t; } else hidden.push(t);
+        }
+        continue;
+      case "turn.execute":
+        if (t.kind === "span_start") {
+          turn = { n: a.iteration ?? turns.length + 1, start: t, end: null, rows: [], reply };
+          turns.push(turn);
+          model = null;
+        } else if (turn) {
+          turn.end = t;
+          turn = null;
+          model = null;
+        }
+        continue;
+      case "attempt.execute": {
+        const m = ensureModel(t);
+        if (t.kind === "span_start") m.attempts.push({ start: t, end: null });
+        else { const at = [...m.attempts].reverse().find((x) => x.end === null); if (at) at.end = t; }
+        continue;
+      }
+      case "model.generate": {
+        const m = ensureModel(t);
+        if (t.kind === "span_start") m.gens.push({ start: t, end: null, deltas: [] });
+        else { const g = [...m.gens].reverse().find((x) => x.end === null); if (g) g.end = t; else m.gens.push({ start: t, end: t, deltas: [] }); }
+        continue;
+      }
+      case "model.generate.delta": {
+        const g = model ? [...model.gens].reverse().find((x) => x.end === null) : undefined;
+        if (g) g.deltas.push(t); else hidden.push(t);
+        continue;
+      }
+      case "model.retry.scheduled":
+        ensureModel(t).retries.push(t);
+        continue;
+      case "model.usage":
+        if (model) model.items.push(t); else hidden.push(t);
+        continue;
+      case "context.built":
+        // 压缩阶段自己的模型调用（purpose: compaction）不是这一轮的送模，跟着压缩那一行
+        if (a.purpose === "compaction") { const c = openGeneric.get("context.compact"); if (c && c.length) c[c.length - 1].items.push(t); else hidden.push(t); continue; }
+        if (turn) ensureModel(t).ctx.push(t); else hidden.push(t);
+        continue;
+      case "tool.execute": {
+        const r = toolRow(a.toolCallId, a.toolName, t);
+        if (t.kind === "span_start") r.exec = { start: t, end: null };
+        else { if (r.exec === null) r.exec = { start: t, end: t }; else r.exec.end = t; r.isError = a.isError === true; }
+        continue;
+      }
+      case "tool.execute.progress":
+        if (a.toolCallId && byToolCall.has(a.toolCallId)) { const r = byToolCall.get(a.toolCallId); r.items.push(t); r.progress += 1; } else hidden.push(t);
+        continue;
+      case "permission.wait": {
+        const r = toolRow(a.toolCallId, a.toolName, t);
+        if (t.kind === "span_start") r.waits.push({ start: t, end: null });
+        else { const w = [...r.waits].reverse().find((x) => x.end === null); if (w) w.end = t; }
+        continue;
+      }
+      case "tool.rejected":
+        toolRow(a.toolCallId, a.toolName, t).rejected = t;
+        continue;
+      case "tool.call.dropped": {
+        const r = { kind: "tool", items: [t], turn, reply, toolCallId: a.toolCallId ?? null, name: a.toolName ?? "?", waits: [], exec: null, isError: false, rejected: null, dropped: t, progress: 0 };
+        rows.push(r);
+        if (turn) turn.rows.push(r);
+        continue;
+      }
+      case "observation.gap":
+        rows.push({ kind: "gap", items: [t], turn, reply });
+        continue;
+      case "run.closed":
+        end = { kind: "run", sub: "end", items: [t], turn: null, reply: null };
+        continue;
+      // 不单独成行：消息入账说的是前后两行的后半句；压缩判断汇总进 run 结束那一行；循环起止与队列只是进度
+      case "agent.message.appended":
+      case "context.compact.evaluated":
+      case "agent.loop.started":
+      case "agent.loop.ended":
+      case "agent.queue.updated":
+        hidden.push(t);
+        continue;
+    }
+    // 通用行：span 的 start / end 配成一行；连着的同名事件折成一行（×N）
+    if (t.kind === "span_end") {
+      const stack = openGeneric.get(t.name);
+      const r = stack?.pop();
+      if (r) { r.items.push(t); r.end = t; continue; }
+    }
+    const prev = rows[rows.length - 1];
+    if (t.kind !== "span_start" && prev && prev.kind === "other" && prev.start.name === t.name && prev.end === null && prev.start.kind !== "span_start") {
+      prev.items.push(t);
+      prev.repeat = (prev.repeat ?? 1) + 1;
+      continue;
+    }
+    const r = { kind: "other", items: [t], turn, reply, start: t, end: null };
+    rows.push(r);
+    if (turn) turn.rows.push(r);
+    if (t.kind === "span_start") { if (!openGeneric.has(t.name)) openGeneric.set(t.name, []); openGeneric.get(t.name).push(r); }
+  }
+  if (end) rows.push(end);
+  for (const r of rows) r.key = `${r.kind}:${r.items[0]?.seq ?? r.sub}`;
+  const ctx = { vm, rows, turns, byToolCall, hidden, replyCount };
+  inferParallel(ctx);
+  inferRetries(ctx);
+  for (const tn of turns) if (tn.rows.length > 0) tn.rows[0].turnFirst = true;
+  for (const r of rows) describe(r, ctx);
+  rows.ctx = ctx;
+  return rows;
+}
+
+/** 推算：同一轮里执行段起止时间重叠的工具调用视为同时在跑（账本没有批次字段）。 */
+function inferParallel(ctx) {
+  for (const tn of ctx.turns) {
+    const tools = tn.rows.filter((r) => r.kind === "tool" && r.exec && r.exec.end && r.exec.end !== r.exec.start)
+      .sort((x, y) => x.exec.start.relativeMs - y.exec.start.relativeMs);
+    let cluster = [];
+    let until = -Infinity;
+    const flush = () => { if (cluster.length > 1) cluster.forEach((r, i) => { r.parallel = { k: i + 1, n: cluster.length }; }); cluster = []; };
+    for (const r of tools) {
+      const s = r.exec.start.relativeMs;
+      const e = r.exec.end.relativeMs;
+      if (cluster.length > 0 && s < until) { cluster.push(r); until = Math.max(until, e); } else { flush(); cluster = [r]; until = e; }
+    }
+    flush();
+  }
+}
+/** 推算：同名工具、上一次出错 → 这次可能是重试（账本没有这个字段）。 */
+function inferRetries(ctx) {
+  const lastByName = new Map();
+  for (const r of ctx.rows) {
+    if (r.kind !== "tool" || r.dropped) continue;
+    const prev = lastByName.get(r.name);
+    if (prev && prev.isError) r.maybeRetryOf = prev;
+    lastByName.set(r.name, r);
+  }
+}
+
+const relOf = (t) => t.relativeMs;
+const spanMs = (s, e) => Math.max(0, relOf(e) - relOf(s));
+const lastRelOf = (vm) => (vm.timeline.length ? vm.timeline[vm.timeline.length - 1].relativeMs : 0);
+const runTotalMs = (vm) => Math.max(1, vm.header.endedAt !== null ? vm.header.endedAt - vm.header.acceptedAt : lastRelOf(vm));
+const landedGen = (r) => [...r.gens].reverse().find((g) => g.end && attrsOf(g.end).hasError !== true) ?? r.gens[r.gens.length - 1] ?? null;
+const ATTEMPT_RESULT = { landed: "落地", failed: "失败", aborted: "中止" };
+/** 这次工具调用在发起它的那次生成里的参数（`toolUseBlocks`，content 档才有）。没有执行段的调用（被拦）只能从这里拿。 */
+function callInputOf(r) {
+  const m = r.turn ? r.turn.rows.find((x) => x.kind === "model") : null;
+  const g = m ? landedGen(m) : null;
+  const blocks = g?.end?.body?.toolUseBlocks;
+  return Array.isArray(blocks) ? blocks.find((c) => c.id === r.toolCallId)?.input : undefined;
+}
+
+/** 每一行要显示的：标签、标题、摘要、行尾标记、耗时、时间条的各段、状态。 */
+function describe(r, ctx) {
+  const vm = ctx.vm;
+  const content = vm.header.capturePolicy === "content";
+  const openEnd = lastRelOf(vm);
+  r.marks = [];
+  r.segs = [];
+  r.points = [];
+  r.tag = r.kind;
+  const seg = (s, e, kind) => r.segs.push({ rel: relOf(s), dur: e ? spanMs(s, e) : Math.max(0, openEnd - relOf(s)), kind, open: !e });
+  if (r.kind === "run" && r.sub === "start") {
+    const prompt = r.items.find((t) => t.name === "prompt.assembled");
+    const started = r.items.find((t) => t.name === "run.started");
+    const state = r.items.find((t) => t.name === "agent.state");
+    const firstTurn = ctx.turns[0];
+    const toolsN = firstTurn ? attrsOf(firstTurn.start).toolCount : state?.body?.state?.agent?.tools?.length;
+    r.rawName = "run.accepted";
+    r.title = `开始：prompt 组装 ${prompt ? attrsOf(prompt).sections ?? "?" : "?"} 段，工具菜单 ${toolsN ?? "?"} 个`;
+    r.rel = 0;
+    r.dur = started ? relOf(started) : 0;
+    r.durText = r.dur > 0 ? fmtMs(r.dur) : "";
+    if (started && r.dur > 0) r.segs.push({ rel: 0, dur: r.dur, kind: "plain" });
+    else r.points.push({ rel: 0 });
+    r.status = "已受理";
+    return;
+  }
+  if (r.kind === "run") {
+    const t = r.items[0];
+    const out = vm.outcome;
+    const sk = statusKey(vm.header.status, out?.error?.code);
+    r.rawName = "run.closed";
+    r.title = `结束：${LEX.runStatus[sk]?.zh ?? sk}，${ctx.turns.length} 轮，${Math.max(1, ctx.replyCount)} 条回应`;
+    r.rel = relOf(t);
+    r.durText = "";
+    r.points.push({ rel: r.rel, tone: sk === "error" ? "critical" : sk === "truncated" ? "caution" : undefined });
+    r.status = LEX.runStatus[sk]?.zh ?? sk;
+    r.bad = sk === "error";
+    return;
+  }
+  if (r.kind === "model") {
+    const g = landedGen(r);
+    const b = g?.end?.body ?? {};
+    r.rawName = "model.generate";
+    // 时间条：每次尝试一段（失败红、落地紫），重试的退避一段斜纹。退避先画、尝试后画：
+    // 失败的那次往往只有几毫秒，紧贴着退避开头，后画才不会被斜纹盖住
+    for (const rt of r.retries) r.segs.push({ rel: relOf(rt), dur: rt.body?.delayMs ?? 0, kind: "wait" });
+    if (r.attempts.length > 0) for (const at of r.attempts) seg(at.start, at.end, at.end && attrsOf(at.end).result === "failed" ? "bad" : "model");
+    else for (const gg of r.gens) seg(gg.start, gg.end, gg.end && attrsOf(gg.end).hasError === true ? "bad" : "model");
+    r.rel = r.segs.length ? Math.min(...r.segs.map((s) => s.rel)) : relOf(r.items[0]);
+    r.dur = r.segs.reduce((n, s) => n + s.dur, 0);
+    const open = r.segs.some((s) => s.open);
+    r.durText = open ? LEX.runStatus.running.zh : fmtMs(r.dur);
+    const failed = g?.end ? attrsOf(g.end).hasError === true : false;
+    const parts = [];
+    if ((b.thinkingBlocks ?? 0) > 0) parts.push("思考");
+    if ((b.textChars ?? 0) > 0) parts.push("回答");
+    if ((b.toolUses ?? 0) > 0) parts.push(`${b.toolUses} 个工具调用`);
+    r.title = failed ? `生成失败${b.errorCode ? `：${b.errorCode}` : ""}` : !g?.end ? "生成中断或未收尾" : parts.length ? parts.join(" + ") : "空回答";
+    if (content) {
+      const s = typeof b.text === "string" && b.text.trim() ? b.text : typeof b.thinking === "string" ? b.thinking : "";
+      r.snippet = s ? firstLine(s, 90) : "";
+    } else if (g?.end) r.snippet = `思考 ${(b.thinkingChars ?? 0).toLocaleString()} 字、回答 ${(b.textChars ?? 0).toLocaleString()} 字`;
+    if (r.retries.length > 0) r.marks.push({ text: `重试 ${r.retries.length} 次`, tone: "caution", title: LEX.anomaly.retry.hint });
+    r.bad = failed;
+    r.status = !g?.end ? LEX.runStatus.running.zh : failed ? "失败" : "落地";
+    if (failed) r.tag = "bad";
+    return;
+  }
+  if (r.kind === "tool") {
+    const verb = LEX.toolVerbs[r.name] ?? LEX.toolVerbFallback;
+    r.rawName = r.dropped ? "tool.call.dropped" : r.rejected ? "tool.rejected" : "tool.execute";
+    for (const w of r.waits) seg(w.start, w.end, "wait");
+    if (r.exec) seg(r.exec.start, r.exec.end, r.isError ? "bad" : "tool");
+    const anchor = r.exec?.start ?? r.waits[0]?.start ?? r.rejected ?? r.dropped ?? r.items[0];
+    r.rel = r.segs.length ? Math.min(...r.segs.map((s) => s.rel)) : relOf(anchor);
+    r.dur = r.segs.reduce((n, s) => n + s.dur, 0);
+    const startBody = r.exec?.start?.body ?? {};
+    const endBody = r.exec?.end?.body ?? {};
+    // 被拦的调用没有执行段：参数在发起它的那次生成里
+    const arg = !content ? "" : r.exec ? argPreview(startBody) : argPreview({ params: callInputOf(r) });
+    r.title = `${verb} ${r.name}${arg ? ` "${arg}"` : ""}`;
+    if (r.dropped) {
+      const da = attrsOf(r.dropped);
+      r.title = `调用被丢掉 ${r.name}`;
+      r.snippet = `${da.code ?? ""} · 参数 ${da.argsChars ?? 0} 字`;
+      r.marks.push({ text: "被丢掉", tone: "critical", title: LEX.anomaly.toolRejected.hint });
+      r.points.push({ rel: r.rel, tone: "critical" });
+      r.durText = "—";
+      r.status = "被丢掉";
+      r.tag = "bad";
+      r.bad = true;
+      return;
+    }
+    if (r.rejected) {
+      const ra = attrsOf(r.rejected);
+      r.snippet = `${ra.stage ?? ""} ${ra.cause ?? ""}`.trim();
+      r.marks.push({ text: `被拦${ra.decidedBy ? ` · ${ra.decidedBy}` : ""}`, tone: "critical", title: LEX.anomaly.toolRejected.hint });
+      if (r.segs.length === 0) r.points.push({ rel: r.rel, tone: "critical" });
+      r.durText = r.dur > 0 ? fmtMs(r.dur) : "—";
+      r.status = "被拦";
+      r.tag = "bad";
+      r.bad = true;
+    } else {
+      const open = r.segs.some((s) => s.open);
+      r.durText = open ? LEX.runStatus.running.zh : fmtMs(r.dur);
+      if (!r.exec?.end || r.exec.end === r.exec.start) r.status = LEX.runStatus.running.zh;
+      else r.status = r.isError ? "出错" : "成功";
+      if (r.isError) { r.tag = "bad"; r.bad = true; }
+      if (content && typeof endBody.content === "string") r.snippet = `${r.isError ? "出错：" : "→ "}${firstLine(endBody.content, 70)}`;
+      else if (!content) r.snippet = `参数 ${(startBody.argsBytes ?? 0).toLocaleString()} B${r.exec?.end ? ` · 结果 ${(endBody.resultChars ?? 0).toLocaleString()} 字` : ""}`;
+      else if (r.isError) r.snippet = "出错";
+    }
+    const waitMs = r.waits.reduce((n, w) => n + (w.end ? spanMs(w.start, w.end) : 0), 0);
+    if (r.waits.length > 0) r.marks.push({ text: `等人 ${fmtMs(waitMs)}`, title: "等人审批的时间（permission.wait）" });
+    if (r.parallel) r.marks.push({ text: `∥ ${r.parallel.k}/${r.parallel.n}`, title: LEX.inferred.parallel.hint });
+    if (r.maybeRetryOf) r.marks.push({ text: LEX.inferred.maybeRetry.zh, tone: "caution", title: LEX.inferred.maybeRetry.hint });
+    return;
+  }
+  if (r.kind === "gap") {
+    const t = r.items[0];
+    const b = t.body ?? {};
+    r.rawName = "observation.gap";
+    r.title = `缺口：${attrsOf(t).reason ?? b.reason ?? "?"}`;
+    r.snippet = `seq ${b.afterSeq ?? "?"}–${b.beforeSeq ?? "?"} · 丢 ${b.dropped ?? "?"} 条`;
+    r.rel = relOf(t);
+    r.points.push({ rel: r.rel, tone: "caution" });
+    r.durText = "—";
+    r.status = "记录缺失";
+    return;
+  }
+  if (r.kind === "reply") {
+    const src = LEX.replySource[r.reply.source];
+    r.rawName = "reply.execute";
+    r.title = `回应 #${r.reply.n} · ${src?.zh ?? r.reply.source ?? ""}`;
+    r.snippet = src?.hint ?? "";
+    r.rel = relOf(r.start);
+    if (r.end) { seg(r.start, r.end, "plain"); r.durText = fmtMs(spanMs(r.start, r.end)); } else r.durText = LEX.runStatus.running.zh;
+    r.status = r.end ? "结束" : LEX.runStatus.running.zh;
+    return;
+  }
+  // 通用行
+  const t = r.start;
+  const a = { ...attrsOf(t), ...(r.end ? attrsOf(r.end) : {}) };
+  const { verb, obj } = verbFor(t.name, a, t.body);
+  const term = LEX.records[t.name];
+  r.rawName = t.name;
+  r.title = verb;
+  r.snippet = obj;
+  r.rel = relOf(t);
+  if (t.kind === "span_start") {
+    seg(t, r.end, "plain");
+    r.durText = r.end ? fmtMs(spanMs(t, r.end)) : LEX.runStatus.running.zh;
+  } else {
+    r.points.push({ rel: r.rel, tone: term?.tone === "critical" || term?.tone === "caution" ? term.tone : undefined });
+    r.durText = "";
+  }
+  if (r.repeat) r.marks.push({ text: `×${r.repeat}`, title: `连续 ${r.repeat} 条同名记录` });
+  if (term?.tone === "critical") { r.bad = true; r.tag = "bad"; }
+  r.status = term?.tone === "critical" ? "失败" : "—";
+}
+
+/* 工具行的对象位：content 档有 params 时带上第一个字符串参数（≤24 字） */
 function argPreview(body) {
   const p = body?.params;
   if (p === null || typeof p !== "object") return "";
@@ -610,180 +1210,592 @@ function argPreview(body) {
   }
   return "";
 }
-function verbFor(name, attrs, body) {
-  if (name === "tool.execute") return { verb: LEX.toolVerbs[attrs.toolName] ?? LEX.toolVerbFallback, obj: attrs.toolName ?? "?", arg: argPreview(body) };
-  if (name === "turn.execute") return { verb: "轮", obj: `#${attrs.iteration ?? "?"}` };
-  // 四层循环里的另外两层（run-loop-layers.md）。只在有分叉时才出现在时间线上，见 foldSingleLayers
-  if (name === "reply.execute") return { verb: "回应", obj: LEX.replySource?.[attrs.source]?.zh ?? attrs.source ?? "" };
-  if (name === "attempt.execute") return { verb: "尝试", obj: `#${attrs.attempt ?? "?"}${attrs.result && attrs.result !== "landed" ? ` · ${attrs.result}` : ""}` };
-  if (name === "model.generate") return { verb: "模型生成", obj: attrs.stopReason ?? "" };
-  if (name.startsWith("memory.mutation.")) {
-    const v = { create: "记住", replace: "修改", insert: "修改", rename: "修改", delete: "删除" }[attrs.operation] ?? attrs.operation;
-    return { verb: v, obj: attrs.partition ? `${attrs.partition}${attrs.reasonCode ? ` · ${attrs.reasonCode}` : ""}` : "" };
+
+/* 刻度：按 run 总时长挑一个间隔，让整条轴上有 4–8 根 */
+function tickPlan(total) {
+  const steps = [100, 200, 500, 1000, 2000, 5000, 10000, 15000, 30000, 60000, 120000, 300000, 600000, 900000, 1800000, 3600000];
+  const interval = steps.find((s) => total / s <= 8) ?? 3600000;
+  return { interval, n: Math.floor(total / interval) };
+}
+const fmtAxis = (ms) => (ms < 1000 ? `${ms}ms` : ms < 60000 ? `${ms / 1000}s` : `${Math.round(ms / 6000) / 10}m`);
+
+function viewRun() {
+  const r = STATE.route;
+  const box = el("div", { class: "rd" });
+  if (STATE.err) box.append(el("div", { class: "err", style: "margin: 12px 32px 0", text: STATE.err }));
+  if (STATE.runErr) { box.append(el("div", { class: "empty", text: STATE.runErr })); return box; }
+  const vm = STATE.vm;
+  if (vm === null) { box.append(el("div", { class: "empty", text: "正在读…" })); return box; }
+  const h = vm.header;
+  const d = STATE.digest;
+  const rows = STATE.rows;
+  const errorCode = d?.errorCode ?? vm.outcome?.error?.code ?? null;
+  const t = runTitle(h, d);
+  const sid = h.sessionId;
+  const brief = sid ? rowOf(sid)?.brief : null;
+
+  // ── 标题栏：左边任务与环境，右边六个「字段名 值」──
+  const env = [
+    LEX.runSource[h.source.kind]?.zh ?? h.source.kind,
+    brief?.product ?? h.agentId,
+    `${vm.modelBinding.providerId}/${vm.modelBinding.modelId}`,
+    `开始 ${fmtWhen(h.acceptedAt)}`,
+    `${h.capturePolicy} 档`,
+  ].join(" · ");
+  const m = vm.summary.model;
+  const toolCalls = vm.summary.tools.reduce((n, x) => n + x.calls, 0);
+  const toolErrors = vm.summary.tools.reduce((n, x) => n + x.errors, 0);
+  const fact = (k, ...v) => el("div", { class: "fact" }, el("span", { class: "k", text: k }), el("span", { class: "v" }, ...v));
+  const durFact = h.endedAt === null
+    ? el("span", { title: LEX.runStatus.running.hint }, "—", el("span", { class: "muted", style: "font-weight: 400", text: ` 最后记录 ${fmtClock(h.acceptedAt + lastRelOf(vm))}` }))
+    : fmtMs(h.endedAt - h.acceptedAt);
+  const recordFact = h.integrity === "complete"
+    ? el("span", { title: LEX.integrity.complete.hint, text: `${LEX.integrity.complete.zh} · ${vm.summary.recordCount}` })
+    : el("span", { class: "tone--caution", title: LEX.integrity.partial.hint, text: `缺 ${d ? d.gaps.dropped : "?"} 条` });
+  box.append(el("div", { class: "rd-title" },
+    el("div", { class: "left" },
+      el("div", { class: "task", title: t.full || t.text, text: t.text }),
+      el("div", { class: "env", title: env }, env,
+        h.source.parentRunId ? el("span", {}, " · ", link({ run: h.source.parentRunId }, { title: h.source.parentRunId }, "派出它的 run")) : null)),
+    el("div", { class: "facts" },
+      fact("状态", statusPill(h.status, errorCode)),
+      fact("耗时", durFact),
+      fact("轮", String(d?.turns ?? rows.ctx.turns.length)),
+      fact("工具", `${toolCalls} 次${toolErrors ? ` · 出错 ${toolErrors}` : ""}`),
+      fact("Tokens", m.calls > 0 && m.inputTokens === 0 && m.outputTokens === 0 ? "未上报" : `${fmtTok(m.inputTokens)} / ${fmtTok(m.outputTokens)}`),
+      fact("记录", recordFact))));
+
+  // ── 异常栏：按类型汇总，点一下定位到该类的下一处；右边图例 ──
+  const anoms = el("div", { class: "rd-anoms" });
+  let any = false;
+  if (d) {
+    for (const k of ["retry", "toolError", "toolRejected", "gap"]) {
+      const seqs = d.anomalies[k];
+      if (seqs.length === 0) continue;
+      any = true;
+      const term = LEX.anomaly[k];
+      anoms.append(el("button", {
+        class: `abtn${term.tone === "critical" ? " abtn--critical" : ""}`, title: `${term.hint}\n点一下跳到下一处`,
+        onclick: () => locateAnomaly(k, seqs),
+      }, `${term.zh} ${seqs.length}`));
+    }
   }
-  if (name === "memory.compose") return { verb: "回忆", obj: attrs.reused === true ? "沿用会话里冻结的那份" : `${attrs.blocks ?? 0}/${attrs.regions ?? 0} 个模块` };
-  // 记忆后台两件事的门（观测白盒化 B）：没跑的原因、整理每层判了什么
-  if (name === "memory.extract.skipped") return { verb: LEX.records[name]?.zh ?? name, obj: `${EXTRACT_SKIP[attrs.reason] ?? attrs.reason ?? ""}${attrs.force ? " · 退出前补跑" : ""}` };
-  if (name === "memory.extract.finished") return { verb: LEX.records[name]?.zh ?? name, obj: `${EXTRACT_OUTCOME[attrs.outcome] ?? attrs.outcome ?? ""} · 写了 ${attrs.written ?? 0} 条${attrs.reasonCode ? ` · ${attrs.reasonCode}` : ""}` };
-  if (name === "memory.dream.evaluated") return { verb: LEX.records[name]?.zh ?? name, obj: `${attrs.layer ?? ""} · ${DREAM_DECISION[attrs.decision] ?? attrs.decision ?? ""}` };
-  if (name === "observation.gap") return { verb: "记录缺口", obj: attrs.reason ?? "" };
-  if (name.startsWith("inbox.")) {
-    // 只有一条时说是谁发的：source 是投递方（session = 另一段会话），ref 是它给的编号；多条只说几条
-    const who = attrs.source ? `${attrs.source}${attrs.ref ? ` ${attrs.ref}` : ""}` : "";
-    const tail = attrs.reason ? ` · ${attrs.reason}` : attrs.deduplicated ? " · 重复" : attrs.via === "refresh" ? " · 别的进程写入" : "";
-    return { verb: LEX.records[name]?.zh ?? name, obj: `${who || `${attrs.count ?? 0} 条`}${tail}` };
+  if (!any) anoms.append(el("span", { class: "muted", text: d ? "没有异常" : "" }));
+  const sw = (cls, label) => el("span", {}, el("i", { class: cls }), label);
+  anoms.append(el("div", { class: "legend", "aria-label": "图例" },
+    sw("segm--model", "模型"), sw("segm--tool", "工具"), sw("segm--bad", "失败"), sw("segm--wait", "等待")));
+  box.append(anoms);
+
+  // ── 瀑布图 ──
+  const total = runTotalMs(vm);
+  const plan = tickPlan(total);
+  const tickPct = (100 * plan.interval) / total;
+  const wf = el("div", { class: "wf", role: "table", "aria-label": "执行过程", style: `--tick: ${tickPct}%` });
+  const axis = el("span", { class: "axis" });
+  for (let i = 0; i <= plan.n; i++) axis.append(el("span", { style: `left: ${i * tickPct}%`, text: i === 0 ? "0" : fmtAxis(i * plan.interval) }));
+  wf.append(el("div", { class: "wf-head", role: "row" }, el("span", { text: "轮" }), el("span", { text: "步骤" }), el("span", { style: "text-align: right", text: "耗时" }), axis));
+  for (const row of rows) {
+    wf.append(rowEl(row, total));
+    if (STATE.expanded === row.key) wf.append(detailEl(row));
   }
-  if (name.startsWith("schedule.")) return { verb: LEX.records[name]?.zh ?? name, obj: attrs.scheduleId ?? "" };
-  if (name === "task.state.committed") return { verb: "任务状态", obj: `${attrs.operation ?? ""} ×${attrs.count ?? 0}` };
-  // extension 装卸：哪一代、几个；失败时哪个 Entry 在哪个阶段
-  if (name === "extension.generation.mounted") return { verb: LEX.records[name]?.zh ?? name, obj: `${attrs.generation ?? ""} · ${attrs.fibers ?? 0} 个` };
-  if (name === "extension.generation.mount_failed") {
-    return { verb: LEX.records[name]?.zh ?? name, obj: `${attrs.generation ?? ""} · ${attrs.stage === "prepare" ? "声明被拒" : `${attrs.failedEntryId ?? "?"} 抛错`}` };
-  }
-  if (name.startsWith("extension.generation.")) return { verb: LEX.records[name]?.zh ?? name, obj: attrs.generation ?? "" };
-  if (name === "agent.phase.changed") return { verb: LEX.records[name]?.zh ?? name, obj: `${attrs.from ?? "?"} → ${attrs.to ?? "?"}${attrs.restoredReason ? `（${attrs.restoredReason}）` : ""}` };
-  if (name === "agent.equipment.changed") return { verb: LEX.records[name]?.zh ?? name, obj: `${attrs.field ?? ""} ${attrs.from ?? "?"} → ${attrs.to ?? "?"}` };
-  if (name === "tool.rejected") return { verb: LEX.records[name]?.zh ?? name, obj: `${attrs.toolName ?? "?"} · ${attrs.stage ?? ""} ${attrs.cause ?? ""}${attrs.decidedBy ? ` · ${attrs.decidedBy}` : ""}` };
-  if (name === "permission.wait") return { verb: LEX.records[name]?.zh ?? name, obj: `${attrs.toolName ?? "?"}${attrs.decision ? ` · ${attrs.decision}` : ""}` };
-  if (name === "agent.state") return { verb: LEX.records[name]?.zh ?? name, obj: attrs.moment === "run_started" ? "run 开头" : (attrs.moment ?? "") };
-  // 送进模型的是什么：一行说出多大，点开右栏看构成与原文
-  if (name === "context.built") return { verb: LEX.records[name]?.zh ?? name, obj: `${attrs.purpose === "compaction" ? "压缩调用 · " : ""}${attrs.messages ?? 0} 条 · ${fmtTok(attrs.tokens ?? 0)} tokens` };
-  if (name === "prompt.assembled") return { verb: LEX.records[name]?.zh ?? name, obj: `${attrs.sections ?? 0} 段 · ${(attrs.chars ?? 0).toLocaleString()} 字${attrs.failed ? ` · ${attrs.failed} 段失败` : ""}` };
-  if (name === "context.compact.evaluated") return { verb: LEX.records[name]?.zh ?? name, obj: COMPACT_DECISION[attrs.decision] ?? attrs.decision ?? "" };
-  // 上层 agent 的领域事件：名字都叫 agent.custom_event，真正是哪件事在 customEventType 上（metadata 档 body 恒空，
-  // 不把它摆出来的话一行里什么都没有——实测一条 run 里四行「自定义事件」谁也分不出）
-  if (name === "agent.custom_event") return { verb: LEX.records[name]?.zh ?? name, obj: attrs.customEventType ?? "" };
-  return { verb: LEX.records[name]?.zh ?? name, obj: "" };
+  box.append(el("div", { class: "wf-scroll" }, wf));
+  return box;
 }
 
-/* content 档才有的逐条流式记录：折进所属的进行中 span（一轮回复几百条 delta，逐行列出来只会淹没时间线），
-   条数记在 entry.folded 上，展开时能看到 */
-const FOLDED_INTO = { "model.generate.delta": "model.generate", "tool.execute.progress": "tool.execute" };
-
-/* 紧跟在某条 span 之后、说的是同一件事的记录：折进那条，不另起一行。
-   `model.usage` 就是刚结束那次生成的 token 数——模型生成行的结果位已经写着 `10611↑ 867↓`，再来一行是同一句话说两遍。 */
-/*
- * `model.usage` 是刚结束那次生成的 token 数——模型生成行的结果位已经写着它。
- * `agent.message.appended` 紧跟在一次工具执行之后时，说的是「这次的工具结果进了 transcript」，
- * 也就是那一行的后半句：单列一行只是把同一件事说两遍，而一条 run 里能有十几条（实测截图）。
- * 折进去的记录不丢：行上写 `+N`，展开右栏能看到计数。
- */
-const FOLDED_INTO_PREVIOUS = { "model.usage": "model.generate", "agent.message.appended": "tool.execute" };
-
-/* span_start / span_end 配对成一行（§2.3：进行中的条目留在列表里，end 只补结果，不另起一行） */
-function buildEntries(vm) {
-  const entries = [];
-  const open = new Map();
-  const keyOf = (t) => `${t.name}|${t.attributes.toolCallId ?? ""}|${t.attributes.iteration ?? ""}|${t.attributes.attempt ?? ""}|${t.depth}`;
-  const findOpen = (name, toolCallId) => {
-    let found = null;
-    for (const stack of open.values()) for (const e of stack) if (e.start.name === name && (toolCallId === undefined || e.start.attributes.toolCallId === toolCallId)) found = e;
-    return found;
-  };
-  for (const t of vm.timeline) {
-    const ownerName = FOLDED_INTO[t.name];
-    if (ownerName !== undefined) {
-      const owner = findOpen(ownerName, t.attributes.toolCallId);
-      if (owner) { owner.folded = (owner.folded ?? 0) + 1; owner.foldedOf = t.name; continue; }
-    }
-    if (t.kind === "span_start") {
-      const e = { start: t, end: null, key: keyOf(t) };
-      entries.push(e);
-      const stack = open.get(e.key) ?? [];
-      stack.push(e);
-      open.set(e.key, stack);
-      continue;
-    }
-    if (t.kind === "span_end") {
-      const stack = open.get(keyOf(t));
-      const e = stack?.pop();
-      if (e) { e.end = t; continue; }
-    }
-    const prev = entries[entries.length - 1];
-    if (FOLDED_INTO_PREVIOUS[t.name] !== undefined && prev !== undefined && prev.start.name === FOLDED_INTO_PREVIOUS[t.name]) {
-      prev.folded = (prev.folded ?? 0) + 1;
-      prev.foldedOf = t.name; // 给 `+N` 一个说得出口的名字，不然那个数字没人知道是什么
-      continue;
-    }
-    // **连着的同名事件折成一行**：一批工具结果回来会连记 4 条 `agent.message.appended`，
-    // 逐条列出来只是把同一句话说四遍，还把真正的动作挤出屏幕（实测一条 run 里十几条）。
-    // 折起的那几条不丢：行上写 `×N`，右栏说清是哪一段 seq。
-    if (prev !== undefined && prev.single && prev.start.name === t.name && prev.start.depth === t.depth) {
-      prev.repeat = (prev.repeat ?? 1) + 1;
-      prev.lastSeq = t.seq;
-      continue;
-    }
-    entries.push({ start: t, end: null, key: null, single: true });
+function locateAnomaly(kind, seqs) {
+  const targets = [];
+  for (const s of seqs) {
+    const row = STATE.rows.find((x) => x.items.some((t) => t.seq === s));
+    if (row && !targets.includes(row)) targets.push(row);
   }
-  return foldSingleLayers(entries);
+  if (targets.length === 0) return;
+  const i = ((STATE.anomCursor[kind] ?? -1) + 1) % targets.length;
+  STATE.anomCursor[kind] = i;
+  openRow(targets[i], true);
+}
+function openRow(row, scroll) {
+  STATE.expanded = row.key;
+  if (scroll) STATE.scrollTo = row.key;
+  history.replaceState(null, "", hrefOf({ run: STATE.route.runId, evt: row.items[0]?.seq, dtab: STATE.dtab === "overview" ? undefined : STATE.dtab }));
+  render();
+}
+function toggleRow(row) {
+  if (STATE.expanded === row.key) {
+    STATE.expanded = null;
+    history.replaceState(null, "", hrefOf({ run: STATE.route.runId }));
+    render();
+  } else openRow(row, false);
+}
+const goRow = (row) => { if (row) openRow(row, true); };
+
+function rowEl(row, total) {
+  const pct = (ms) => `${Math.min(100, Math.max(0, (100 * ms) / total))}%`;
+  const term = LEX.rowKinds[row.kind];
+  const tagCls = row.tag === "bad" ? "tag tag--bad" : row.kind === "model" ? "tag tag--model" : row.kind === "tool" ? "tag tag--tool" : row.kind === "gap" ? "tag tag--gap" : "tag";
+  const bar = el("span", { class: "c-bar", "aria-hidden": "true" });
+  for (const s of row.segs) bar.append(el("span", { class: `segm segm--${s.kind}${s.open ? " segm--open" : ""}`, style: `left: ${pct(s.rel)}; width: max(2px, ${pct(s.dur)})` }));
+  for (const p of row.points) bar.append(el("span", { class: `pt${p.tone ? ` pt--${p.tone}` : ""}`, style: `left: ${pct(p.rel)}` }));
+  const cls = ["wf-row", `wf-row--${row.kind}`];
+  if (row.turnFirst) cls.push("wf-row--turn");
+  if (row.kind === "tool") cls.push("wf-row--sub");
+  const open = STATE.expanded === row.key;
+  return el("div", {
+    class: cls.join(" "), role: "row", tabindex: 0, "aria-expanded": open, "data-key": row.key,
+    onclick: () => toggleRow(row),
+    onkeydown: (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); toggleRow(row); } },
+  },
+    el("span", { class: "c-turn", text: row.turnFirst && row.turn ? `#${row.turn.n}` : "" }),
+    el("span", { class: "c-step" },
+      el("span", { class: tagCls, title: termTitle(term) }, term.zh),
+      el("span", { class: "ttl", title: row.title, text: row.title }),
+      row.snippet ? el("span", { class: "snip", title: row.snippet, text: row.snippet }) : null,
+      ...row.marks.map((mk) => el("span", { class: `mark${mk.tone ? ` mark--${mk.tone}` : ""}`, title: mk.title ?? "", text: mk.text }))),
+    el("span", { class: "c-dur", text: row.durText ?? "" }),
+    bar);
 }
 
-/**
- * 四层里**没有分叉的那层不占一行**：一个 run 只有一条 reply、一个 turn 只跑了一次 attempt 时，
- * 那两行说的都是「就这一个」——不区分任何东西，却各吃掉一行和一级缩进。有分叉时（多条 reply、
- * 重试出的第二个 attempt）照常显示，那正是要看的东西。折起的层不留占位，后代的缩进相应提一级。
- */
-function foldSingleLayers(entries) {
-  const replies = entries.filter((e) => e.start.name === "reply.execute").length;
-  const attemptsOfTurn = {};
-  for (const e of entries) {
-    if (e.start.name !== "attempt.execute") continue;
-    const turnId = e.start.attributes.turnId ?? "";
-    attemptsOfTurn[turnId] = (attemptsOfTurn[turnId] ?? 0) + 1;
+/* ── 就地展开的详情：四个分页 ── */
+function detailEl(row) {
+  const box = el("div", { class: "wf-detail", "aria-label": "这一步的详情" });
+  const tabs = el("div", { class: "tabs", role: "tablist" });
+  for (const k of ["overview", "io", "links", "raw"]) {
+    const t = LEX.detailTabs[k];
+    tabs.append(el("button", {
+      role: "tab", "aria-selected": STATE.dtab === k, title: t.hint,
+      onclick: (ev) => { ev.stopPropagation(); STATE.dtab = k; history.replaceState(null, "", hrefOf({ run: STATE.route.runId, evt: row.items[0]?.seq, dtab: k === "overview" ? undefined : k })); render(); },
+    }, t.zh));
   }
-  const hideReply = replies === 1;
-  const out = [];
-  for (const e of entries) {
-    const name = e.start.name;
-    if (name === "reply.execute" && hideReply) continue;
-    if (name === "attempt.execute" && attemptsOfTurn[e.start.attributes.turnId ?? ""] === 1) continue;
-    // reply 折起后 1 层空出来：turn 及更深的都提一级，agent 级事件（本来就在 1 层）不动
-    e.indent = hideReply && e.start.depth >= 2 ? e.start.depth - 1 : e.start.depth;
-    out.push(e);
+  box.append(tabs);
+  let blocks;
+  try {
+    blocks = STATE.dtab === "io" ? ioBlocks(row) : STATE.dtab === "links" ? linkBlocks(row) : STATE.dtab === "raw" ? rawBlocks(row) : overviewBlocks(row);
+  } catch (e) {
+    blocks = [noteBlk("渲染出错", `这一块没画出来：${e.message}。「原始记录」里有原样的 JSON。`)];
   }
-  // 谁能收起：**只有真正的 span**（轮 / 尝试 / 模型生成 / 工具 / 压缩）。
-  // 只按缩进算父子会把 `run.started` 这种单点事件也变成父节点——它后面恰好跟着更深的行，
-  // 但它不是容器，给它一个箭头是在说谎（实测截图里 `开始执行` 和 `消息入账` 都长出了箭头）。
-  for (let i = 0; i < out.length; i++) {
-    let n = 0;
-    for (let j = i + 1; j < out.length && out[j].indent > out[i].indent; j++) n++;
-    out[i].hasChildren = !out[i].single && out[i].start.kind === "span_start" && n > 0;
-    out[i].hiddenCount = n;
+  if (blocks.length === 0) blocks = [noteBlk("", "这一类记录在这个分页没有内容。")];
+  box.append(el("div", { class: "cols" }, ...blocks));
+  return box;
+}
+
+const NOTEXT = "metadata 档不记正文，这里只有形状与计数。要看原文，起 agent 时加 --observe content。";
+const TEXT_LIMIT = 8000;
+const clip = (s) => (s.length > TEXT_LIMIT ? `${s.slice(0, TEXT_LIMIT)}\n…还有 ${s.length - TEXT_LIMIT} 字符（完整正文：observe show <run-id> --body）` : s);
+function blk(title, ...children) {
+  return el("section", { class: "blk" }, title ? el("h4", {}, ...(Array.isArray(title) ? title : [title])) : null, ...children);
+}
+/** 键值块。pairs: [键, 值（Node / 字符串 / 数组）, title?]，falsy 的项跳过。 */
+function kvBlk(title, pairs) {
+  const dl = el("dl", { class: "kv" });
+  for (const p of pairs) {
+    if (!p) continue;
+    const [k, v, tip] = p;
+    dl.append(el("dt", { text: k }), el("dd", { title: tip ?? "" }, ...(Array.isArray(v) ? v : [v])));
   }
+  return blk(title, dl);
+}
+const textBlk = (title, text, cls = "") => blk(title, el("pre", { class: `txt ${cls}`, text: clip(String(text)) }));
+const noteBlk = (title, text, tone) => blk(title, el("p", { class: `note${tone ? ` note--${tone}` : ""}`, text }));
+const inferredTitle = (term) => [term.zh, el("span", { class: "inferred", title: term.hint, text: "推算" })];
+const jsonText = (v) => JSON.stringify(v, null, 2);
+const absClock = (t) => `${fmtClock(STATE.vm.header.acceptedAt + relOf(t))} · +${fmtMs(relOf(t))}`;
+const rowOfToolCall = (id) => (id ? STATE.rows.ctx.byToolCall.get(id) ?? null : null);
+const modelOfTurn = (turn) => (turn ? turn.rows.find((x) => x.kind === "model") ?? null : null);
+const rowLink = (row, label) => row ? el("button", { class: "linkbtn", onclick: (ev) => { ev.stopPropagation(); goRow(row); } }, label) : el("span", { class: "muted", text: label });
+
+function positionText(row) {
+  const parts = [];
+  const reply = row.reply ?? row.turn?.reply;
+  if (STATE.rows.ctx.replyCount > 1 && reply) parts.push(`回应 #${reply.n}`);
+  if (row.turn) parts.push(`轮 #${row.turn.n}`);
+  return parts.length ? parts.join(" › ") : "run 层（不在任何一轮里）";
+}
+/** 每条记录的概览都以同一个「基本信息」块开头。 */
+function basicBlk(row) {
+  const term = LEX.rowKinds[row.kind];
+  const anchor = row.items[0];
+  return kvBlk("基本信息", [
+    ["类型", `${term.zh} · ${row.rawName}`, term.hint],
+    ["状态", row.status ?? "—"],
+    ["位置", positionText(row)],
+    ["开始", el("span", { class: "mono", text: anchor ? `${fmtClock(STATE.vm.header.acceptedAt + (row.rel ?? relOf(anchor)))} · +${fmtMs(row.rel ?? relOf(anchor))}` : "—" })],
+    ["耗时", el("span", { class: "mono", text: row.durText || "—" })],
+  ]);
+}
+
+function overviewBlocks(row) {
+  const out = [basicBlk(row)];
+  const vm = STATE.vm;
+  const content = vm.header.capturePolicy === "content";
+  if (row.kind === "model") {
+    const g = landedGen(row);
+    const b = g?.end?.body ?? {};
+    // 尝试与重试的经过：按时间排
+    const story = [];
+    for (const at of row.attempts) {
+      const ea = at.end ? attrsOf(at.end) : {};
+      story.push({ rel: relOf(at.start), text: `尝试 #${attrsOf(at.start).attempt ?? "?"} · ${at.end ? ATTEMPT_RESULT[ea.result] ?? ea.result : LEX.runStatus.running.zh} · ${at.end ? fmtMs(spanMs(at.start, at.end)) : "—"}${ea.errorCode ? ` · ${ea.errorCode}` : ""}` });
+    }
+    for (const rt of row.retries) story.push({ rel: relOf(rt), text: `退避 ${fmtMs(rt.body?.delayMs ?? 0)} 后重试（第 ${attrsOf(rt).attempt ?? "?"} / ${attrsOf(rt).maxAttempts ?? "?"} 次）· ${attrsOf(rt).cause ?? ""}` });
+    story.sort((x, y) => x.rel - y.rel);
+    out.push(kvBlk("生成", [
+      ["stopReason", el("span", { class: "mono", text: b.stopReason ?? attrsOf(g?.end ?? {}).stopReason ?? "—" })],
+      ["尝试", `${Math.max(row.attempts.length, row.gens.length)} 次${row.retries.length ? `，重试 ${row.retries.length} 次` : ""}`],
+      b.model ? ["模型", el("span", { class: "mono", text: `${b.model.provider}/${b.model.id}` })] : null,
+      b.errorCode ? ["错误", el("span", { class: "tone--critical", text: b.errorCode })] : null,
+    ]));
+    if (story.length > 1 || row.retries.length > 0) out.push(blk("重试经过", el("ul", { class: "plainlist" }, ...story.map((s) => el("li", { text: s.text })))));
+    out.push(timeSplitBlk(g));
+    if (content) {
+      if (typeof b.thinking === "string" && b.thinking) out.push(textBlk(`思考${b.thinkingTruncated ? "（已按预算截断）" : ""}`, b.thinking, "txt--model"));
+      if (typeof b.text === "string" && b.text) out.push(textBlk(`回答${b.textTruncated ? "（已按预算截断）" : ""}`, b.text));
+      if (b.errorMessage) out.push(textBlk("报错", b.errorMessage, "txt--bad"));
+    } else out.push(noteBlk("思考与回答", `思考 ${(b.thinkingChars ?? 0).toLocaleString()} 字、回答 ${(b.textChars ?? 0).toLocaleString()} 字。${NOTEXT}`));
+    const calls = Array.isArray(b.toolUseBlocks) ? b.toolUseBlocks : null;
+    const sameTurnTools = row.turn ? row.turn.rows.filter((x) => x.kind === "tool") : [];
+    if (calls && calls.length) out.push(blk(`发起的工具调用 · ${calls.length}`, el("ul", { class: "plainlist" }, ...calls.map((c) => el("li", {}, rowLink(rowOfToolCall(c.id), `${c.name}`), el("span", { class: "muted mono", text: ` ${c.id}` }))))));
+    else if (sameTurnTools.length) out.push(blk(`这一轮的工具调用 · ${sameTurnTools.length}`, el("ul", { class: "plainlist" }, ...sameTurnTools.map((x) => el("li", {}, rowLink(x, x.title))))));
+    return out;
+  }
+  if (row.kind === "tool") {
+    const sb = row.exec?.start?.body ?? {};
+    const eb = row.exec?.end?.body ?? {};
+    if (row.dropped) {
+      const a = attrsOf(row.dropped);
+      out.push(kvBlk("被丢掉的调用", [["原因", el("span", { class: "mono", text: a.code ?? "—" })], ["参数", `${a.argsChars ?? 0} 字`], ["toolCallId", el("span", { class: "mono", text: a.toolCallId ?? "—" })]]));
+      out.push(noteBlk("", LEX.records["tool.call.dropped"]?.hint ?? "方言解析不了这次调用，它没有进定稿，也没有执行。"));
+      return out;
+    }
+    const waits = row.waits.map((w) => {
+      const ea = w.end ? attrsOf(w.end) : {};
+      return `${ea.decision ?? LEX.runStatus.running.zh}${ea.decidedBy ? `（${ea.decidedBy}）` : ""} · 等了 ${w.end ? fmtMs(spanMs(w.start, w.end)) : "—"}`;
+    });
+    out.push(kvBlk("工具", [
+      ["工具名", el("span", { class: "mono", text: row.name })],
+      ["审批", waits.length ? waits.join("；") : "不需要等人审批"],
+      row.parallel ? ["同时在跑", [`∥ ${row.parallel.k}/${row.parallel.n} · 由起止时间推出 `, el("span", { class: "inferred", title: LEX.inferred.parallel.hint, text: "推算" })]] : null,
+      row.exec ? ["参数", `${(sb.argsBytes ?? 0).toLocaleString()} B${sb.argsTruncated ? " · 超预算" : ""}${sb.paramsOmitted ? " · 放不进正文预算，没带" : ""}`] : null,
+      row.exec?.end ? ["结果", `${(eb.resultChars ?? 0).toLocaleString()} 字${eb.resultTruncated ? " · 已按预算截断" : ""}${eb.images ? ` · ${eb.images} 张图` : ""}${eb.metadataOmitted ? " · metadata 放不进预算没带" : ""}`] : null,
+      row.progress ? ["进展", `${row.progress} 条`] : null,
+    ]));
+    if (row.rejected) {
+      const a = attrsOf(row.rejected);
+      out.push(kvBlk("被拦", [["阶段", a.stage ?? "—"], ["原因", a.cause ?? "—"], ["谁拦的", a.decidedBy ?? "—"], row.rejected.body?.reason ? ["说明", row.rejected.body.reason] : null]));
+    }
+    if (row.maybeRetryOf) {
+      out.push(blk(inferredTitle(LEX.inferred.maybeRetry),
+        el("p", { class: "note note--caution" }, "依据：同一个工具名，且上一次同名调用出错了（", rowLink(row.maybeRetryOf, "上一次"), "）。账本里没有「这是重试」这个字段。参数对比在「输入与输出」。")));
+    }
+    const kids = (STATE.sessionRuns ?? []).filter((x) => x.header.source.parentRunId === vm.header.runId && x.header.source.parentToolCallId === row.toolCallId);
+    if (kids.length) {
+      out.push(blk(`派出的子 run · ${kids.length}`, el("ul", { class: "plainlist" }, ...kids.map((k) => el("li", {},
+        link({ run: k.header.runId }, { class: "mono" }, shortId(k.header.runId)), " ", statusPill(k.header.status, k.digest?.errorCode ?? null),
+        el("span", { class: "muted", text: ` ${k.header.source.background ? "后台" : "前台"} · ${k.header.endedAt === null ? "—" : fmtMs(k.header.endedAt - k.header.acceptedAt)}` }),
+        stepStrip(k.digest))))));
+    }
+    return out;
+  }
+  if (row.kind === "gap") {
+    const t = row.items[0];
+    const b = t.body ?? {};
+    out.push(kvBlk("缺口", [["原因", el("span", { class: "mono", text: attrsOf(t).reason ?? b.reason ?? "—" })], ["seq 范围", `${b.afterSeq ?? "?"} 之后、${b.beforeSeq ?? "?"} 之前`], ["丢了", `${b.dropped ?? "?"} 条`]]));
+    out.push(noteBlk("影响", "这段 seq 的记录没能进账本，瀑布图在这里可能少了几步。缺的是记录，不是 agent 的产出。"));
+    return out;
+  }
+  if (row.kind === "run" && row.sub === "start") {
+    const prompt = row.items.find((t) => t.name === "prompt.assembled");
+    const memory = row.items.find((t) => t.name === "memory.compose");
+    const state = row.items.find((t) => t.name === "agent.state");
+    const sections = prompt?.body?.sections ?? [];
+    const inSystem = sections.filter((s) => s.carrier !== "messages").length;
+    out.push(kvBlk("prompt", [
+      ["段数", prompt ? `${sections.length} 段：进 system ${inSystem} 段、作为消息 ${sections.length - inSystem} 段` : "没有记下 prompt 组装"],
+      prompt && attrsOf(prompt).failed ? ["失败", el("span", { class: "tone--critical", text: `${attrsOf(prompt).failed} 段` })] : null,
+      ["记忆", memory ? (attrsOf(memory).reused === true ? "沿用会话里冻结的那份" : `重新组了 ${attrsOf(memory).blocks ?? 0}/${attrsOf(memory).regions ?? 0} 个模块`) : "这个 run 开头没有回忆记录"],
+      ["受理", el("span", { class: "mono", text: absClock(row.items[0]) })],
+    ]));
+    const st = state ? stateText(state.body?.state) : undefined;
+    if (st) out.push(textBlk("开头的状态", st));
+    return out;
+  }
+  if (row.kind === "run") {
+    const out2 = vm.outcome;
+    const evals = STATE.rows.ctx.hidden.filter((t) => t.name === "context.compact.evaluated");
+    const byDecision = {};
+    for (const e of evals) { const k = attrsOf(e).decision ?? "?"; byDecision[k] = (byDecision[k] ?? 0) + 1; }
+    out.push(kvBlk("结局", [
+      ["outcome", out2 ? `${out2.status}${out2.finishReason ? ` · ${out2.finishReason}` : ""}` : "—"],
+      out2?.error?.code ? ["错误", el("span", { class: "tone--critical", text: out2.error.code })] : null,
+      ["回应与轮", `${Math.max(1, STATE.rows.ctx.replyCount)} 条回应 · ${STATE.rows.ctx.turns.length} 轮`],
+      ["缺口", `${vm.health.canonicalGaps.length} 处`],
+      ["压缩判断", evals.length ? Object.entries(byDecision).map(([k, n]) => `${COMPACT_DECISION[k] ?? k} ×${n}`).join("；") : "没有记录"],
+    ]));
+    return out;
+  }
+  if (row.kind === "reply") {
+    out.push(kvBlk("回应", [["来源", LEX.replySource[row.reply.source]?.zh ?? row.reply.source ?? "—", LEX.replySource[row.reply.source]?.hint], ["replyId", el("span", { class: "mono", text: attrsOf(row.start).replyId ?? "—" })]]));
+    return out;
+  }
+  // 通用行
+  const t = row.start;
+  const term = LEX.records[t.name];
+  if (term?.hint) out.push(noteBlk("这是什么", term.hint));
+  if (row.repeat) out.push(noteBlk("连续", `${row.repeat} 条同名记录连在一起，折成了这一行（seq ${row.items[0].seq}–${row.items[row.items.length - 1].seq}）。下面显示第一条。`));
+  const { secs } = contentSections(t, row.end);
+  for (const s of secs) out.push(textBlk(s.label, s.text, s.tone === "bad" ? "txt--bad" : ""));
+  if (t.name.startsWith("memory.mutation.")) out.push(...memoryWriteView(vm, t));
   return out;
 }
 
-/**
- * 只是「流水」的事件：它们标记进度，不是这条 run 做过的事。退到 stone + 小一号，让工具与轮站出来。
- * 判据是**这条记录说的是不是一个动作**——`memory.compose` 是回忆、`context.compact` 是压缩，都算动作，不在此列。
- */
-/**
- * 能力事实：不是循环本身，是 agent 的能力（记忆 / 任务 / 闹钟 / 收件）留下的痕迹。
- * 它们与工具、模型一样是「发生过的事」，所以不退到流水那一档，但归成一类、共用 `◇`。
- */
-const CAPABILITY_PREFIXES = ["memory.", "task.", "schedule.", "inbox."];
-
-const TRACE_NAMES = new Set([
-  "agent.loop.started",
-  "agent.loop.ended",
-  "agent.message.appended",
-  "agent.queue.updated",
-  "agent.custom_event",
-  "model.usage",
-  "run.assembly",
-]);
-
-/* 展开区最多摆这么多字符；再长去 `observe show <id> --body` 看 */
-const TEXT_LIMIT = 8000;
-function clip(s) {
-  return s.length > TEXT_LIMIT ? `${s.slice(0, TEXT_LIMIT)}\n…还有 ${s.length - TEXT_LIMIT} 字符（完整正文：observe show <run-id> --body）` : s;
+/** 模型调用的时间拆分：由流式增量的时刻与类型推出（推算，只有 content 档有逐条增量）。 */
+function timeSplitBlk(g) {
+  const title = inferredTitle(LEX.inferred.timeSplit);
+  if (!g) return noteBlk(title, "没有生成记录。");
+  if (STATE.vm.header.capturePolicy !== "content") return noteBlk(title, "metadata 档不逐条记流式增量，拆不出来。");
+  if (g.deltas.length === 0) return noteBlk(title, "这次生成没有记下流式增量（provider 一次性返回），拆不出来。");
+  const base = relOf(g.start);
+  const span = (prefix) => {
+    const ds = g.deltas.filter((t) => String(attrsOf(t).deltaType ?? "").startsWith(prefix));
+    return ds.length ? { from: relOf(ds[0]) - base, to: relOf(ds[ds.length - 1]) - base } : null;
+  };
+  const th = span("thinking");
+  const tx = span("text");
+  const tc = span("toolcall");
+  const fmtSpan = (s) => (s ? `${fmtMs(s.to - s.from)}（+${fmtMs(s.from)} 到 +${fmtMs(s.to)}）` : "没有");
+  return kvBlk(title, [
+    ["首个增量", `+${fmtMs(relOf(g.deltas[0]) - base)}`, "从发出请求到第一段增量"],
+    ["思考", fmtSpan(th)],
+    ["输出", fmtSpan(tx)],
+    tc ? ["工具参数", fmtSpan(tc)] : null,
+    ["增量", `${g.deltas.length} 条`],
+  ]);
 }
-/* 摘要里的思考正文。被预算截断时明说去哪找全的——摘要不是唯一副本，content 档下逐条 delta 里有 */
-function thinkingText(b) {
-  if (typeof b.thinking !== "string" || b.thinking === "") return undefined;
-  return b.thinkingTruncated ? `${b.thinking}\n…（摘要已按预算截断；完整思考在 model.generate.delta 的逐条记录里）` : b.thinking;
+
+function ioBlocks(row) {
+  const vm = STATE.vm;
+  const content = vm.header.capturePolicy === "content";
+  const out = [];
+  if (row.kind === "model") {
+    const cur = row.ctx.filter((t) => attrsOf(t).purpose !== "compaction").pop();
+    if (cur) out.push(blk("送模上下文", ...contextBuiltView(vm, cur)));
+    else out.push(noteBlk("送模上下文", "这一轮没有记下送模上下文（context.built）。"));
+    out.push(viewDeltaBlk(row, cur));
+    const g = landedGen(row);
+    const u = g?.end?.body?.usage;
+    if (u && (u.inputTokens || u.outputTokens)) {
+      const cached = u.cachedInputTokens;
+      out.push(kvBlk("用量", [
+        ["输入", `${u.inputTokens.toLocaleString()} tokens`],
+        ["输出", `${u.outputTokens.toLocaleString()} tokens`],
+        ["缓存命中", cached === undefined ? "provider 没报" : `${cached.toLocaleString()}（${u.inputTokens ? Math.round((100 * cached) / u.inputTokens) : 0}%）`],
+      ]));
+    } else out.push(noteBlk("用量", g?.end ? "未上报：provider 没给用量（不是 0）。" : "还没有落地的生成。"));
+    return out;
+  }
+  if (row.kind === "tool") {
+    if (row.dropped) {
+      const b = row.dropped.body ?? {};
+      out.push(content && typeof b.args === "string" ? textBlk(`参数原文${b.argsTruncated ? "（已截断）" : ""}`, b.args) : noteBlk("参数原文", NOTEXT));
+      return out;
+    }
+    const sb = row.exec?.start?.body ?? {};
+    const eb = row.exec?.end?.body ?? {};
+    let params = sb.params;
+    let paramsFrom = "";
+    if (params === undefined && !row.exec) {
+      params = callInputOf(row);
+      if (params !== undefined) paramsFrom = "（取自发起它的那次生成）";
+    }
+    if (params !== undefined) out.push(blk(["参数", paramsFrom ? el("span", { class: "muted", text: paramsFrom }) : null, copyButton("复制", jsonText(params))], el("pre", { class: "txt", text: clip(jsonText(params)) })));
+    else if (sb.paramsOmitted) out.push(noteBlk("参数", `参数 ${(sb.argsBytes ?? 0).toLocaleString()} B，放不进正文预算，没带。`));
+    else out.push(noteBlk("参数", content ? "这次调用没有记下参数。" : `参数 ${(sb.argsBytes ?? 0).toLocaleString()} B。${NOTEXT}`));
+    if (row.maybeRetryOf) out.push(paramDiffBlk(row, params));
+    if (row.exec?.end) {
+      if (content && typeof eb.content === "string") out.push(blk([`${row.isError ? "报错" : "结果"}${eb.resultTruncated ? "（已按预算截断）" : ""}`, copyButton("复制", eb.content)], el("pre", { class: `txt${row.isError ? " txt--bad" : ""}`, text: clip(eb.content) })));
+      else out.push(noteBlk(row.isError ? "报错" : "结果", content ? "没有记下结果正文。" : `结果 ${(eb.resultChars ?? 0).toLocaleString()} 字。${NOTEXT}`));
+      if (content && eb.metadata !== undefined && eb.metadata !== null) out.push(textBlk("结果 metadata", jsonText(eb.metadata)));
+    }
+    return out;
+  }
+  if (row.kind === "run" && row.sub === "start") {
+    const prompt = row.items.find((t) => t.name === "prompt.assembled");
+    if (prompt) out.push(blk("prompt 各段", ...promptAssembledView(vm, prompt)));
+    return out;
+  }
+  if (row.kind === "run") {
+    const st = stateText(row.items[0].body?.finalSnapshot?.state);
+    out.push(st ? textBlk("结尾的状态", st) : noteBlk("结尾的状态", vm.finalStateAbsence === "not-captured-by-policy" ? "采集档 off：没记结尾状态。" : "没有记下结尾状态。"));
+    return out;
+  }
+  if (row.kind === "gap" || row.kind === "reply") return out;
+  const t = row.start;
+  if (t.name === "context.compact") {
+    for (const c of row.items.filter((x) => x.name === "context.built")) out.push(blk("压缩调用的送模上下文", ...contextBuiltView(vm, c)));
+  }
+  const { strip } = contentSections(t, row.end);
+  const body = strip(t.body, "body");
+  if (body && Object.keys(body).length) out.push(textBlk("body", jsonText(body)));
+  const endBody = strip(row.end?.body, "end");
+  if (endBody && Object.keys(endBody).length) out.push(textBlk("结束时的 body", jsonText(endBody)));
+  return out;
 }
-/* agent 整体状态（run 开头的 agent.state 与 run.closed 里的 finalSnapshot 同形）排成几行人读的字：装备、上下文、能力计数 */
+
+/** 推算：相比上一次送模新增了哪些消息。只在上一次的视图是这次的前缀时给——压缩会改写视图，那时对比会失真。 */
+function viewDeltaBlk(row, cur) {
+  const vm = STATE.vm;
+  const title = inferredTitle(LEX.inferred.viewDelta);
+  if (!cur) return noteBlk(title, "没有送模记录可比。");
+  const all = vm.timeline.filter((t) => t.name === "context.built" && attrsOf(t).purpose !== "compaction");
+  const i = all.findIndex((t) => t.seq === cur.seq);
+  const prev = i > 0 ? all[i - 1] : null;
+  if (!prev) return noteBlk(title, "这是这个 run 第一次送模，没有可比的上一次。");
+  const pa = attrsOf(prev).messages;
+  const ca = attrsOf(cur).messages;
+  if (vm.header.capturePolicy !== "content") return noteBlk(title, `视图原文只在 content 档记。只能比条数：上一次 ${pa ?? "?"} 条，这次 ${ca ?? "?"} 条。`);
+  const a = recordContent(vm.header.runId, prev.seq);
+  const b = recordContent(vm.header.runId, cur.seq);
+  if (a.state === "loading" || b.state === "loading") return noteBlk(title, "正在读两次送模的原文…");
+  if (a.state === "gone" || b.state === "gone") return noteBlk(title, "原文已不在：被过期清扫或手动删掉了。");
+  if (a.state !== "ok" || b.state !== "ok" || !Array.isArray(a.data?.view) || !Array.isArray(b.data?.view)) return noteBlk(title, "这两次送模没有可比的原文。");
+  const pv = a.data.view;
+  const cv = b.data.view;
+  const isPrefix = pv.length <= cv.length && pv.every((m, k) => JSON.stringify(m) === JSON.stringify(cv[k]));
+  if (!isPrefix) return noteBlk(title, `上一次 ${pv.length} 条、这次 ${cv.length} 条，但上一次的视图不是这次的前缀（中间发生了压缩或被 hook 改写）。按前缀对比会失真，这里不给。`, "caution");
+  const added = cv.slice(pv.length);
+  const list = el("div", {});
+  added.forEach((m, k) => list.append(el("div", { class: "msg" }, el("span", { class: "msglabel", text: messageLabel(m, pv.length + k) }), el("pre", { class: "txt", text: clipMsg(messageText(m)) }))));
+  return blk([...title, el("span", { class: "muted", text: ` · ${added.length} 条` })],
+    el("p", { class: "note", text: `依据：上一次送模（seq ${prev.seq}）的 ${pv.length} 条消息原样是这次的前缀，多出来的就是新增。` }),
+    added.length ? list : el("p", { class: "note", text: "没有新增的消息。" }));
+}
+
+/** 推算：与上一次同名调用的参数逐键对比。 */
+function paramDiffBlk(row, params) {
+  const title = ["与上一次同名调用的参数对比", el("span", { class: "inferred", title: LEX.inferred.maybeRetry.hint, text: "推算" })];
+  const prev = row.maybeRetryOf;
+  const pp = prev.exec?.start?.body?.params;
+  if (params === undefined || pp === undefined) return noteBlk(title, "两次调用至少有一次没有记下参数（metadata 档或超预算），对比不了。");
+  if (typeof params !== "object" || typeof pp !== "object" || params === null || pp === null) {
+    return noteBlk(title, JSON.stringify(params) === JSON.stringify(pp) ? "相同" : `上一次 ${JSON.stringify(pp)}，这次 ${JSON.stringify(params)}`);
+  }
+  const keys = [...new Set([...Object.keys(pp), ...Object.keys(params)])];
+  const pairs = keys.map((k) => {
+    const a = JSON.stringify(pp[k]);
+    const b = JSON.stringify(params[k]);
+    return [k, a === b ? el("span", { class: "muted", text: "相同" }) : el("span", {}, el("span", { class: "diff-del", text: a ?? "（没有）" }), " → ", el("span", { class: "diff-add", text: b ?? "（没有）" }))];
+  });
+  return kvBlk(title, pairs);
+}
+
+function linkBlocks(row) {
+  const vm = STATE.vm;
+  const out = [];
+  const turn = row.turn;
+  const turnBlk = () => turn ? kvBlk("所在的轮", [
+    ["轮", rowLink(turn.rows[0], `#${turn.n}`)],
+    ["为什么有这一轮", CAUSE_ZH[attrsOf(turn.start).cause] ?? attrsOf(turn.start).cause ?? "—"],
+    Array.isArray(turn.start.body?.inputs) && turn.start.body.inputs.length ? ["引出它的输入", el("span", { class: "mono", text: turn.start.body.inputs.map((x) => (typeof x === "string" ? x : x.inputId ?? JSON.stringify(x))).join(", ") })] : null,
+    ["位置", positionText(row)],
+  ]) : noteBlk("所在的轮", "不在任何一轮里（run 层的记录）。");
+  if (row.kind === "model") {
+    out.push(turnBlk());
+    const tools = turn ? turn.rows.filter((x) => x.kind === "tool") : [];
+    if (tools.length) out.push(blk(`这一轮的工具调用 · ${tools.length}`, el("ul", { class: "plainlist" }, ...tools.map((x) => el("li", {}, rowLink(x, x.title))))));
+    return out;
+  }
+  if (row.kind === "tool") {
+    const m = modelOfTurn(turn);
+    const i = turn ? STATE.rows.ctx.turns.indexOf(turn) : -1;
+    const nextTurn = i >= 0 ? STATE.rows.ctx.turns[i + 1] : undefined;
+    out.push(kvBlk("关系", [
+      ["发起它的生成", rowLink(m, m ? `轮 #${turn.n} 的模型调用` : "没有找到")],
+      ["toolCallId", el("span", { class: "mono", text: row.toolCallId ?? "—" })],
+      ["结果进入", row.rejected || row.dropped ? "没有执行，结果是拒绝说明" : nextTurn ? rowLink(nextTurn.rows[0], `轮 #${nextTurn.n}`) : "之后没有下一轮"],
+    ]));
+    const g = m ? landedGen(m) : null;
+    const thinking = g?.end?.body?.thinking;
+    if (typeof thinking === "string" && thinking) out.push(textBlk("发起方的思考", thinking, "txt--model"));
+    out.push(turnBlk());
+    return out;
+  }
+  if (row.kind === "gap") { out.push(turnBlk()); return out; }
+  if (row.kind === "run" && row.sub === "start") {
+    const prompt = row.items.find((t) => t.name === "prompt.assembled");
+    const sections = prompt?.body?.sections ?? [];
+    if (sections.length) out.push(blk("各段的注册方", el("ul", { class: "plainlist" }, ...sections.map((s) => el("li", {}, el("span", { class: "mono", text: s.name }), el("span", { class: "muted", text: ` ← ${s.owner ?? "（不经 extension 直接塞进表的段）"}` }))))));
+    const d = STATE.digest;
+    if (d && d.input && typeof d.input === "object") out.push(textBlk("引出这个 run 的输入", d.input.text));
+    if (vm.header.source.parentRunId) out.push(kvBlk("派出它的", [["run", link({ run: vm.header.source.parentRunId }, { class: "mono" }, shortId(vm.header.source.parentRunId))], vm.header.source.parentToolCallId ? ["工具调用", el("span", { class: "mono", text: vm.header.source.parentToolCallId })] : null]));
+    return out;
+  }
+  if (row.kind === "run") {
+    const last = STATE.rows.ctx.turns[STATE.rows.ctx.turns.length - 1];
+    const replies = vm.timeline.filter((t) => t.name === "reply.execute" && t.kind === "span_start");
+    const queue = STATE.rows.ctx.hidden.filter((t) => t.name === "agent.queue.updated").pop();
+    out.push(kvBlk("收尾", [
+      ["最后一轮", last ? rowLink(last.rows[0], `#${last.n}`) : "没有轮"],
+      ["回应", replies.length ? replies.map((t) => LEX.replySource[attrsOf(t).source]?.zh ?? attrsOf(t).source).join(" → ") : "—", "多条回应 = 追加输入或 stop hook 续跑"],
+      queue ? ["队列", Object.entries(attrsOf(queue)).map(([k, v]) => `${k}=${v}`).join(" ")] : null,
+    ]));
+    return out;
+  }
+  if (row.kind === "reply") return out;
+  const a = { ...attrsOf(row.start), ...(row.end ? attrsOf(row.end) : {}) };
+  if (typeof a.runId === "string" && a.runId !== vm.header.runId) out.push(kvBlk("关联", [["run", link({ run: a.runId }, { class: "mono" }, shortId(a.runId))]]));
+  out.push(turnBlk());
+  return out;
+}
+const CAUSE_ZH = { input: "用户输入", tool_use: "上一轮的工具结果", follow_up: "追加输入", stop_hook: "stop hook 续跑", resume: "续跑" };
+
+function rawBlocks(row) {
+  const text = jsonText(row.items.length === 1 ? row.items[0] : row.items);
+  return [blk([`${row.items.length} 条记录`, copyButton("复制", text)], el("pre", { class: "txt", text }))];
+}
+
+/* ══════════════════ 记录 → 人话（通用行与活动页共用）══════════════════ */
+const COMPACT_DECISION = { no_stage: "没有压缩阶段", no_window: "模型没标窗口", below_target: "没到线", cooldown: "上次压完仍在线上，等上下文再涨", hook_blocked: "hook 拦下", run: "开压" };
+const EXTRACT_SKIP = {
+  not_allowed: "收摊中 / 丢了锁", no_scope: "作用域还没绑", no_modules: "没有记忆模块", overlap: "前台这条自己写过记忆",
+  epoch_changed: "对话被清空或换掉", empty_range: "没有新消息", too_short: "话太少", too_few_turns: "轮数没攒满", aborted: "排队时被中止",
+};
+const EXTRACT_OUTCOME = { completed: "正常结束", partial: "部分完成", failed: "失败 · 下次重看", abandoned: "失败后放弃" };
+const DREAM_DECISION = {
+  due: "开整 · 节流全满足", in_progress: "上一次还在整理", too_soon: "距上次太近",
+  few_writes: "写入不够", few_turns: "轮数不够", few_files: "文件不够", locked: "别的会话在整理",
+};
+function verbFor(name, attrs, body) {
+  const zh = LEX.records[name]?.zh ?? name;
+  if (name === "tool.execute") return { verb: LEX.toolVerbs[attrs.toolName] ?? LEX.toolVerbFallback, obj: attrs.toolName ?? "?" };
+  if (name === "model.generate") return { verb: zh, obj: attrs.stopReason ?? "" };
+  if (name.startsWith("memory.mutation.")) {
+    const v = { create: "记住", replace: "修改", insert: "修改", rename: "修改", delete: "删除" }[attrs.operation] ?? attrs.operation ?? zh;
+    return { verb: v, obj: attrs.partition ? `${attrs.partition}${attrs.reasonCode ? ` · ${attrs.reasonCode}` : ""}` : "" };
+  }
+  if (name === "memory.compose") return { verb: zh, obj: attrs.reused === true ? "沿用会话里冻结的那份" : `${attrs.blocks ?? 0}/${attrs.regions ?? 0} 个模块` };
+  if (name === "memory.extract.skipped") return { verb: zh, obj: `${EXTRACT_SKIP[attrs.reason] ?? attrs.reason ?? ""}${attrs.force ? " · 退出前补跑" : ""}` };
+  if (name === "memory.extract.finished") return { verb: zh, obj: `${EXTRACT_OUTCOME[attrs.outcome] ?? attrs.outcome ?? ""} · 写了 ${attrs.written ?? 0} 条${attrs.reasonCode ? ` · ${attrs.reasonCode}` : ""}` };
+  if (name === "memory.dream.evaluated") return { verb: zh, obj: `${attrs.layer ?? ""} · ${DREAM_DECISION[attrs.decision] ?? attrs.decision ?? ""}` };
+  if (name === "observation.gap") return { verb: zh, obj: attrs.reason ?? "" };
+  if (name.startsWith("inbox.")) {
+    const who = attrs.source ? `${attrs.source}${attrs.ref ? ` ${attrs.ref}` : ""}` : "";
+    const tail = attrs.reason ? ` · ${attrs.reason}` : attrs.deduplicated ? " · 重复" : attrs.via === "refresh" ? " · 别的进程写入" : "";
+    return { verb: zh, obj: `${who || `${attrs.count ?? 0} 条`}${tail}` };
+  }
+  if (name.startsWith("schedule.")) return { verb: zh, obj: attrs.scheduleId ?? "" };
+  if (name === "task.state.committed") return { verb: zh, obj: `${attrs.operation ?? ""} ×${attrs.count ?? 0}` };
+  if (name === "extension.generation.mounted") return { verb: zh, obj: `${attrs.generation ?? ""} · ${attrs.fibers ?? 0} 个` };
+  if (name === "extension.generation.mount_failed") return { verb: zh, obj: `${attrs.generation ?? ""} · ${attrs.stage === "prepare" ? "声明被拒" : `${attrs.failedEntryId ?? "?"} 抛错`}` };
+  if (name.startsWith("extension.generation.")) return { verb: zh, obj: attrs.generation ?? "" };
+  if (name === "agent.phase.changed") return { verb: zh, obj: `${attrs.from ?? "?"} → ${attrs.to ?? "?"}${attrs.restoredReason ? `（${attrs.restoredReason}）` : ""}` };
+  if (name === "agent.equipment.changed") return { verb: zh, obj: `${attrs.field ?? ""} ${attrs.from ?? "?"} → ${attrs.to ?? "?"}` };
+  if (name.startsWith("agent.input.")) return { verb: zh, obj: `${attrs.channel ?? ""}${attrs.reason ? ` · ${attrs.reason}` : ""}${attrs.inputId ? ` · ${attrs.inputId}` : ""}` };
+  if (name === "context.compact") return { verb: zh, obj: attrs.stage ?? attrs.trigger ?? "" };
+  if (name === "context.compact.evaluated") return { verb: zh, obj: COMPACT_DECISION[attrs.decision] ?? attrs.decision ?? "" };
+  if (name === "agent.custom_event") return { verb: zh, obj: attrs.customEventType ?? "" };
+  if (name === "agent.resource.changed") return { verb: zh, obj: `${attrs.kind ?? ""} ${attrs.name ?? ""}`.trim() };
+  return { verb: zh, obj: "" };
+}
+
+/* agent 整体状态（run 开头的 agent.state 与 run.closed 里的 finalSnapshot 同形）排成几行人读的字 */
 function stateText(st) {
   if (st === null || typeof st !== "object" || st.agent === undefined) return undefined;
   const a = st.agent;
@@ -803,13 +1815,16 @@ function stateText(st) {
   if (st.omittedCapabilitySummaryCount > 0) lines.push(`（另有 ${st.omittedCapabilitySummaryCount} 个能力摘要超上限未记）`);
   return lines.join("\n");
 }
-/* 一个装上的 extension：谁、提供了什么、依赖的服务实际连到了谁 */
 function fiberText(f) {
   const provides = f.provides?.length > 0 ? ` · 提供 ${f.provides.join(", ")}` : "";
   const injects = f.injects?.length > 0 ? ` · 依赖 ${f.injects.map((i) => `${i.service}←${i.provider ?? "无"}${i.required ? "" : "（可选）"}`).join(", ")}` : "";
   return `${f.name}（${f.entryId}）${provides}${injects}`;
 }
-/* content 档的正文字段拆成段落（参数 / 结果 / 报错 / 思考 / 回复），并从原始 JSON 里拿掉，免得同一段正文出现两遍 */
+function thinkingText(b) {
+  if (typeof b.thinking !== "string" || b.thinking === "") return undefined;
+  return b.thinkingTruncated ? `${b.thinking}\n…（摘要已按预算截断；完整思考在 model.generate.delta 的逐条记录里）` : b.thinking;
+}
+/* 通用行的正文字段拆成段落，并从 body 里拿掉，免得同一段正文出现两遍 */
 function contentSections(t, end) {
   const secs = [];
   const omit = new Set();
@@ -820,19 +1835,9 @@ function contentSections(t, end) {
     secs.push({ label, text: typeof value === "string" ? value : JSON.stringify(value, null, 2), tone });
     omit.add(`${owner}.${key}`);
   };
-  if (t.name === "tool.execute") {
-    add("参数", start.params, "body", "params");
-    add(fin.isError ? "报错" : "结果", fin.content, "end", "content", fin.isError ? "bad" : undefined);
-  } else if (t.name === "model.generate") {
-    add("思考", thinkingText(fin), "end", "thinking"); // 排在回复前面：消息里它就在前面，TUI 也是这个顺序
-    add("回复", fin.text, "end", "text");
-    if (Array.isArray(fin.toolUseBlocks) && fin.toolUseBlocks.length > 0) add("工具调用", fin.toolUseBlocks, "end", "toolUseBlocks");
-    add("报错", fin.errorMessage, "end", "errorMessage", "bad");
-  } else if (t.name === "agent.message.appended") {
+  if (t.name === "agent.message.appended") {
     add("思考", thinkingText(start), "body", "thinking");
     add(start.role === "user" ? "用户" : start.role === "toolResult" ? "工具结果" : "正文", start.text, "body", "text");
-  } else if (t.name === "agent.loop.ended") {
-    add("报错", start.errorMessage, "body", "errorMessage", "bad");
   } else if (t.name.startsWith("inbox.") && Array.isArray(start.records)) {
     const lines = start.records.map((r) => `${r.source ?? r.role}${r.ref ? ` ${r.ref}` : ""}${r.recordId ? ` · ${r.recordId}` : ""}${r.text !== undefined ? `\n${r.text}${r.textTruncated ? "…" : ""}` : ""}`);
     if (lines.length > 0) add("消息", lines.join("\n\n"), "body", "records");
@@ -840,10 +1845,6 @@ function contentSections(t, end) {
   } else if (t.name === "context.compact" && Array.isArray(fin.spans)) {
     const sums = fin.spans.filter((s) => typeof s.summary === "string");
     if (sums.length > 0) add("摘要", sums.map((s) => `[${s.from}–${s.to}]\n${s.summary}`).join("\n\n"), "end", "spans");
-  } else if (t.name === "agent.state") {
-    add("开头状态", stateText(start.state), "body", "state");
-  } else if (t.name === "run.closed") {
-    add("结尾状态", stateText(start.finalSnapshot?.state), "body", "finalSnapshot");
   } else if (t.name === "extension.generation.mounted" && Array.isArray(start.fibers)) {
     add("扩展", start.fibers.map(fiberText).join("\n"), "body", "fibers");
   } else if (t.name === "extension.generation.mount_failed") {
@@ -859,18 +1860,7 @@ function contentSections(t, end) {
   return { secs, strip };
 }
 
-/* ── 送进模型的是什么（观测白盒化 A：context.built / prompt.assembled）── */
-const fmtTok = (n) => (n >= 10000 ? `${(n / 1000).toFixed(1)}k` : n.toLocaleString("en-US"));
-const COMPACT_DECISION = { no_stage: "没有压缩阶段", no_window: "模型没标窗口", below_target: "没到线", cooldown: "上次压完仍在线上，等上下文再涨", hook_blocked: "hook 拦下", run: "开压" };
-const EXTRACT_SKIP = {
-  not_allowed: "收摊中 / 丢了锁", no_scope: "作用域还没绑", no_modules: "没有记忆模块", overlap: "前台这条自己写过记忆",
-  epoch_changed: "对话被清空或换掉", empty_range: "没有新消息", too_short: "话太少", too_few_turns: "轮数没攒满", aborted: "排队时被中止",
-};
-const EXTRACT_OUTCOME = { completed: "正常结束", partial: "部分完成", failed: "失败 · 下次重看", abandoned: "失败后放弃" };
-const DREAM_DECISION = {
-  due: "开整 · 节流全满足", in_progress: "上一次还在整理", too_soon: "距上次太近",
-  few_writes: "写入不够", few_turns: "轮数不够", few_files: "文件不够", locked: "别的会话在整理",
-};
+/* ══════════════════ 送进模型的是什么（context.built / prompt.assembled）══════════════════ */
 const ROLE_ZH = { "user/human": "用户", "user/steer": "用户插话", "user/harness": "系统插话", user: "用户", assistant: "模型", toolResult: "工具结果", environment: "环境" };
 const roleZh = (s) => ROLE_ZH[s] ?? s ?? "";
 function partLabel(p) {
@@ -886,56 +1876,54 @@ function partLabel(p) {
 }
 /** 构成表：一行一块，条长 = 占比，每行直接写数。rows: { label, owner?, count?, value, unit, text?, title?, tone? } */
 function mixTable(rows, total, ariaLabel) {
-  const box = el("div", { class: "mix", role: "table", "aria-label": ariaLabel });
+  const box = el("div", { class: "mixt", role: "table", "aria-label": ariaLabel });
   for (const r of rows) {
     const pct = total > 0 ? (100 * r.value) / total : 0;
-    box.append(el("div", { class: `mixrow${r.tone ? ` mixrow--${r.tone}` : ""}`, role: "row", title: r.title ?? "" },
-      el("span", { class: "mixlabel", role: "cell" }, r.label, r.owner ? el("span", { class: "owner", text: r.owner }) : null),
-      el("span", { class: "mixcount", role: "cell", text: r.count === undefined ? "" : `×${r.count}` }),
-      el("span", { class: "mixbar", role: "cell", "aria-hidden": "true" }, r.value > 0 ? el("span", { style: `width: max(1px, ${pct}%)` }) : null),
-      el("span", { class: "mixnum", role: "cell", text: r.text ?? `${fmtTok(r.value)}${r.unit} · ${pct > 0 && pct < 1 ? "<1" : Math.round(pct)}%` }),
-    ));
+    box.append(el("div", { class: `mixr${r.tone ? ` mixr--${r.tone}` : ""}`, role: "row", title: r.title ?? "" },
+      el("span", { class: "lbl", role: "cell" }, r.label, r.owner ? el("span", { class: "owner", text: r.owner }) : null),
+      el("span", { class: "cnt", role: "cell", text: r.count === undefined ? "" : `×${r.count}` }),
+      el("span", { class: "bar", role: "cell", "aria-hidden": "true" }, r.value > 0 ? el("span", { style: `width: max(1px, ${pct}%)` }) : null),
+      el("span", { class: "n", role: "cell", text: r.text ?? `${fmtTok(r.value)}${r.unit} · ${pct > 0 && pct < 1 ? "<1" : Math.round(pct)}%` })));
   }
   return box;
 }
-/** 展开 / 收起记在 STATE.open 里：详情会重绘，不记的话用户刚展开的原文会被合上。 */
+/** 展开 / 收起记在 STATE.openDetails 里：详情会重绘，不记的话刚展开的原文会被合上。 */
 function keptDetails(key, defaultOpen, summary, ...children) {
-  const open = STATE.open[key] ?? defaultOpen;
-  const d = el("details", open ? { open: true } : {}, el("summary", {}, ...summary), ...children);
-  d.addEventListener("toggle", () => { STATE.open[key] = d.open; });
+  const open = STATE.openDetails[key] ?? defaultOpen;
+  const d = el("details", { class: "orig", ...(open ? { open: true } : {}) }, el("summary", {}, ...summary), ...children);
+  d.addEventListener("toggle", () => { STATE.openDetails[key] = d.open; });
   return d;
 }
-/** 点开才读原文（content 档的 blob），读一次就留着；读完重绘右栏。 */
+/** 点开才读原文（content 档的 blob），读一次就留着；读完重绘。 */
 function recordContent(runId, seq) {
   const key = `${runId}#${seq}`;
   const got = STATE.content.get(key);
   if (got) return got;
   const entry = { state: "loading", data: null };
   STATE.content.set(key, entry);
-  fetch(`/api/runs/${encodeURIComponent(runId)}/records/${seq}/content`, { cache: "no-store" })
+  fetch(`/api/runs/${enc(runId)}/records/${seq}/content`, { cache: "no-store" })
     .then(async (r) => {
       entry.data = await r.json().catch(() => null);
       entry.state = r.status === 410 ? "gone" : r.status === 404 ? "none" : r.ok ? "ok" : "error";
     })
     .catch((e) => { entry.state = "error"; entry.data = { error: e.message }; })
-    .finally(() => { if (STATE.selected === runId && STATE.selectedEvent === seq) renderDetail(); });
+    .finally(() => { if (STATE.route.view === "run" && STATE.route.runId === runId) render(); });
   return entry;
 }
 /** 原文这一块的开头：没记、在读、不在了、读不出来——各说一句人话。返回 null 表示读到了。 */
 function contentStatus(vm, t, hasRef) {
-  if (!hasRef) {
-    return el("p", { class: "markwhy", text: vm.header.capturePolicy === "content" ? "这条没有带原文。" : "原文只在 content 档记：用 --observe content 跑，这里就能看到送进去的每一个字。" });
-  }
+  if (!hasRef) return el("p", { class: "note", text: vm.header.capturePolicy === "content" ? "这条没有带原文。" : "原文只在 content 档记：用 --observe content 跑，这里就能看到送进去的每一个字。" });
   const c = recordContent(vm.header.runId, t.seq);
-  if (c.state === "loading") return el("p", { class: "markwhy", text: "正在读原文…" });
-  if (c.state === "gone") return el("p", { class: "markwhy", text: "原文已不在：被过期清扫或手动删掉了（构成还在上面）。" });
-  if (c.state !== "ok") return el("p", { class: "markwhy tl--bad", text: `读不出原文：${c.data?.error ?? c.state}` });
+  if (c.state === "loading") return el("p", { class: "note", text: "正在读原文…" });
+  if (c.state === "gone") return el("p", { class: "note", text: "原文已不在：被过期清扫或手动删掉了（构成还在上面）。" });
+  if (c.state !== "ok") return el("p", { class: "note tone--critical", text: `读不出原文：${c.data?.error ?? c.state}` });
   return null;
 }
-/** 一条消息排成人读的字：正文、思考、工具调用参数、图片占位。 */
 function messageText(m) {
   if (m.role === "toolResult") return `${m.content}${m.images?.length ? `\n〔${m.images.length} 张图〕` : ""}`;
-  if (!Array.isArray(m.content)) return JSON.stringify(m, null, 2);
+  if (!Array.isArray(m.content)) return typeof m.content === "string" ? m.content : JSON.stringify(m, null, 2);
+  // 失败的那次尝试也进 transcript（2026-09-05），它常常一个块都没有
+  if (m.content.length === 0) return `（没有内容块${m.stopReason ? ` · stopReason ${m.stopReason}` : ""}${m.error?.code ? ` · ${m.error.code}` : ""}）`;
   return m.content.map((b) => {
     if (b.type === "text") return b.text;
     if (b.type === "thinking") return `〔思考〕${b.thinking}`;
@@ -954,7 +1942,7 @@ function messageLabel(m, i) {
 const MSG_LIMIT = 4000;
 const clipMsg = (s) => (s.length > MSG_LIMIT ? `${s.slice(0, MSG_LIMIT)}\n…还有 ${s.length - MSG_LIMIT} 字符（「复制全部」拿完整的）` : s);
 
-/** context.built 的右栏：这次送进模型的构成（条形表）、装备与改动；content 档再加原文。 */
+/** 这次送进模型的构成（条形表）、装备与改动；content 档再加原文。 */
 function contextBuiltView(vm, t) {
   const b = t.body ?? {};
   const out = [];
@@ -964,38 +1952,36 @@ function contextBuiltView(vm, t) {
   for (const p of b.parts ?? []) {
     rows.push({ label: partLabel(p), count: p.count, value: p.tokens, unit: "", title: `${p.chars.toLocaleString()} 字符${p.images ? ` · ${p.images} 张图` : ""}`, tone: p.kind === "cleared_placeholder" || p.kind === "omitted" ? "dim" : undefined });
   }
-  out.push(el("div", { class: "tl-sec" },
-    el("span", { class: "tl-sec-label", text: `构成 · 估算 ${(b.tokens ?? 0).toLocaleString()} tokens（与压缩同一把尺子，未乘校准比）` }),
-    mixTable(rows, b.tokens ?? 0, "这次送进模型的构成")));
-  const dl = el("dl", { class: "fields" });
-  const field = (k, v) => dl.append(el("dt", { text: k }), el("dd", { text: v }));
-  if (b.request) field("模型", `${b.request.model} · 思考 ${b.request.thinkingLevel ?? "未设"} · 输出上限 ${b.request.maxOutputTokens ?? "未标"}`);
-  if (b.purpose === "compaction") field("用途", `压缩阶段 ${b.stage ?? ""} 的模型调用 · 第 ${b.attempt ?? 1} 次`);
-  else if (b.attempt > 1) field("尝试", `第 ${b.attempt} 次（同一轮的重试或压缩之后重跑）`);
+  out.push(el("p", { class: "note", text: `估算 ${(b.tokens ?? 0).toLocaleString()} tokens（与压缩同一把尺子，未乘校准比）· seq ${t.seq}` }));
+  out.push(mixTable(rows, b.tokens ?? 0, "这次送进模型的构成"));
+  const fields = [];
+  if (b.request) fields.push(["模型", `${b.request.model} · 思考 ${b.request.thinkingLevel ?? "未设"} · 输出上限 ${b.request.maxOutputTokens ?? "未标"}`]);
+  if (b.purpose === "compaction") fields.push(["用途", `压缩阶段 ${b.stage ?? ""} 的模型调用 · 第 ${b.attempt ?? 1} 次`]);
+  else if (b.attempt > 1) fields.push(["尝试", `第 ${b.attempt} 次（同一轮的重试或压缩之后重跑）`]);
   const hooks = [];
   if (b.hooks?.transformContext === "replaced") hooks.push("transformContext 换了整份视图");
   if (b.hooks?.contextBeforeBuild === "patched") hooks.push("contextBeforeBuild 改了消息");
-  if (hooks.length > 0) field("hook", hooks.join("；"));
+  if (hooks.length > 0) fields.push(["hook", hooks.join("；")]);
   const cv = b.converter;
-  if (cv) field("投影", cv.kind === "custom" ? "自定义 convertToLlm（增删不记）" : `送出 ${cv.outputMessages} 条${cv.dropped ? ` · 丢 ${cv.dropped} 条` : ""}${cv.healedOrphans ? ` · 补了 ${cv.healedOrphans} 个落单的工具结果` : ""}`);
-  if (b.unresolved) field("缺", `${b.unresolved} 条交接时丢了，没算进构成`);
-  out.push(dl);
-
-  const orig = el("div", { class: "orig" });
+  if (cv) fields.push(["投影", cv.kind === "custom" ? "自定义 convertToLlm（增删不记）" : `送出 ${cv.outputMessages} 条${cv.dropped ? ` · 丢 ${cv.dropped} 条` : ""}${cv.healedOrphans ? ` · 补了 ${cv.healedOrphans} 个落单的工具结果` : ""}`]);
+  if (b.unresolved) fields.push(["缺", `${b.unresolved} 条交接时丢了，没算进构成`]);
+  if (fields.length) {
+    const dl = el("dl", { class: "kv", style: "margin-top: 8px" });
+    for (const [k, v] of fields) dl.append(el("dt", { text: k }), el("dd", { text: v }));
+    out.push(dl);
+  }
   const status = contentStatus(vm, t, b.content !== undefined);
-  if (status !== null) { orig.append(el("span", { class: "tl-sec-label", text: "原文" }), status); out.push(orig); return out; }
+  if (status !== null) { out.push(status); return out; }
   const d = STATE.content.get(`${vm.header.runId}#${t.seq}`).data;
-  orig.append(el("span", { class: "tl-sec-label" }, "原文（送进投影之前的那一份） ", copyButton("复制全部", JSON.stringify({ systemPrompt: d.systemPrompt, messages: d.view, tools: d.tools }, null, 2))));
-  if (d.systemPrompt !== null) orig.append(keptDetails("ctx.system", false, [`system · ${d.systemPrompt.length.toLocaleString()} 字`], el("div", { class: "origbox" }, el("pre", { text: clip(d.systemPrompt) }))));
-  const msgs = el("div", { class: "origbox" });
-  d.view.forEach((m, i) => msgs.append(el("div", { class: "msg" }, el("span", { class: "msglabel", text: messageLabel(m, i) }), el("pre", { text: clipMsg(messageText(m)) }))));
-  orig.append(keptDetails("ctx.messages", true, [`消息 · ${d.view.length} 条`], msgs));
-  orig.append(keptDetails("ctx.tools", false, [`工具 schema · ${d.tools.length} 个`], el("div", { class: "origbox" }, el("pre", { text: clip(JSON.stringify(d.tools, null, 2)) }))));
-  out.push(orig);
+  out.push(el("p", { class: "note", style: "margin-top: 8px" }, "原文（送进投影之前的那一份）", copyButton("复制全部", JSON.stringify({ systemPrompt: d.systemPrompt, messages: d.view, tools: d.tools }, null, 2))));
+  if (d.systemPrompt !== null) out.push(keptDetails(`ctx.${t.seq}.system`, false, [`system · ${d.systemPrompt.length.toLocaleString()} 字`], el("pre", { class: "txt", text: clip(d.systemPrompt) })));
+  const msgs = el("div", {});
+  d.view.forEach((m, i) => msgs.append(el("div", { class: "msg" }, el("span", { class: "msglabel", text: messageLabel(m, i) }), el("pre", { class: "txt", text: clipMsg(messageText(m)) }))));
+  out.push(keptDetails(`ctx.${t.seq}.messages`, false, [`消息 · ${d.view.length} 条`], msgs));
+  out.push(keptDetails(`ctx.${t.seq}.tools`, false, [`工具 schema · ${d.tools.length} 个`], el("pre", { class: "txt", text: clip(JSON.stringify(d.tools, null, 2)) })));
   return out;
 }
-
-/** 拼好的 system 按段切开：段之间一个空行（装配器的拼法），空段与失败段不占字，messages 载体的段不在 system 里。对不上就不切，整段给。 */
+/** 拼好的 system 按段切开：段之间一个空行（装配器的拼法），空段与失败段不占字，messages 载体的段不在 system 里。对不上就不切。 */
 function splitPrompt(text, sections) {
   const rendered = sections.filter((s) => s.status === "rendered" && s.carrier !== "messages");
   const sum = rendered.reduce((n, s) => n + s.chars, 0) + Math.max(0, rendered.length - 1) * 2;
@@ -1003,41 +1989,37 @@ function splitPrompt(text, sections) {
   let at = 0;
   return rendered.map((s) => { const part = text.slice(at, at + s.chars); at += s.chars + 2; return { s, part }; });
 }
-/** prompt.assembled 的右栏：每段谁注册的、成没成、多大；content 档再按段给原文。 */
+/** prompt.assembled：每段谁注册的、成没成、多大；content 档再按段给原文。 */
 function promptAssembledView(vm, t) {
   const b = t.body ?? {};
   const sections = b.sections ?? [];
   const out = [];
   const statusZh = { rendered: "", empty: "空", failed: "失败" };
   const rows = sections.map((s) => ({
-    // messages 载体的段不在 system 里：它是对话最前面的一条消息，名字后面标出来
     label: s.carrier === "messages" ? `${s.name} → 消息` : s.name, owner: s.owner ?? "（未登记）", value: s.chars, unit: " 字",
     text: s.status === "rendered" ? undefined : statusZh[s.status],
     tone: s.status === "failed" ? "bad" : s.status === "empty" ? "dim" : undefined,
     title: `order ${s.order} · ${s.carrier === "messages" ? "不进 system，作为对话最前面的一条消息" : "进 system"} · ${s.owner ?? "不经 extension 直接塞进表的段"}${s.status === "rendered" ? ` · ${s.chars.toLocaleString()} 字` : ` · ${s.status}`}`,
   }));
-  out.push(el("div", { class: "tl-sec" },
-    el("span", { class: "tl-sec-label", text: `${sections.length} 段 · system 共 ${(b.chars ?? 0).toLocaleString()} 字 · 按 order 从上到下` }),
-    mixTable(rows, b.chars ?? 0, "prompt 由哪些段拼成")));
-  if (Array.isArray(b.variables) && b.variables.length > 0) out.push(el("p", { class: "markwhy", text: `用到的变量：${b.variables.map((v) => `{{${v}}}`).join(" ")}` }));
-  const orig = el("div", { class: "orig" });
+  out.push(el("p", { class: "note", text: `${sections.length} 段 · system 共 ${(b.chars ?? 0).toLocaleString()} 字 · 按 order 从上到下` }));
+  out.push(mixTable(rows, b.chars ?? 0, "prompt 由哪些段拼成"));
+  if (Array.isArray(b.variables) && b.variables.length > 0) out.push(el("p", { class: "note", text: `用到的变量：${b.variables.map((v) => `{{${v}}}`).join(" ")}` }));
   const status = contentStatus(vm, t, b.text !== undefined);
-  if (status !== null) { orig.append(el("span", { class: "tl-sec-label", text: "原文" }), status); out.push(orig); return out; }
+  if (status !== null) { out.push(status); return out; }
   const text = STATE.content.get(`${vm.header.runId}#${t.seq}`).data?.texts?.text;
-  if (typeof text !== "string") { orig.append(el("p", { class: "markwhy", text: "原文已不在。" })); out.push(orig); return out; }
-  orig.append(el("span", { class: "tl-sec-label" }, "原文 ", copyButton("复制全部", text)));
+  if (typeof text !== "string") { out.push(el("p", { class: "note", text: "原文已不在。" })); return out; }
+  out.push(el("p", { class: "note", style: "margin-top: 8px" }, "原文", copyButton("复制全部", text)));
   const parts = splitPrompt(text, sections);
-  if (parts === null) orig.append(el("div", { class: "origbox" }, el("pre", { text: clip(text) })));
-  else for (const { s, part } of parts) orig.append(keptDetails(`prompt.${s.name}`, false, [`${s.name} · ${s.chars.toLocaleString()} 字`], el("div", { class: "origbox" }, el("pre", { text: clip(part) }))));
-  out.push(orig);
+  if (parts === null) out.push(el("pre", { class: "txt", text: clip(text) }));
+  else for (const { s, part } of parts) out.push(keptDetails(`prompt.${s.name}`, false, [`${s.name} · ${s.chars.toLocaleString()} 字`], el("pre", { class: "txt", text: clip(part) })));
   return out;
 }
 
-/** 两份文本的逐行差异（LCS）：只列改动的行，`+` 新增、`-` 删掉。记忆文件有预算，几百行以内。 */
+/** 两份文本的逐行差异（LCS）：只列改动的行，`+` 新增、`-` 删掉。 */
 function lineDiff(before, after) {
   const a = before.split("\n");
   const b = after.split("\n");
-  if (a.length * b.length > 250000) return null; // 太长不算：直接看两份全文
+  if (a.length * b.length > 250000) return null;
   const dp = Array.from({ length: a.length + 1 }, () => new Array(b.length + 1).fill(0));
   for (let i = a.length - 1; i >= 0; i--) for (let j = b.length - 1; j >= 0; j--) dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
   const out = [];
@@ -1050,504 +2032,34 @@ function lineDiff(before, after) {
   }
   return out;
 }
-/** 记忆写入的右栏：content 档给改动（逐行）、写成的整份、写之前的那份；别的档说正文在哪一档才有。 */
+/** 记忆写入：content 档给改动（逐行）、写成的整份、写之前的那份；别的档说正文在哪一档才有。 */
 function memoryWriteView(vm, t) {
   const b = t.body ?? {};
   if (b.content === undefined && b.before === undefined) {
     if (t.name !== "memory.mutation.committed" || vm.header.capturePolicy === "content") return [];
-    return [el("p", { class: "markwhy", text: "写进去的正文只在 content 档记：用 --observe content 跑，这里就能看到写成了什么、改了哪几行。" })];
+    return [noteBlk("正文", "写进去的正文只在 content 档记：用 --observe content 跑，这里就能看到写成了什么、改了哪几行。")];
   }
-  const orig = el("div", { class: "orig" });
   const status = contentStatus(vm, t, true);
-  if (status !== null) { orig.append(el("span", { class: "tl-sec-label", text: "正文" }), status); return [orig]; }
+  if (status !== null) return [blk("正文", status)];
   const texts = STATE.content.get(`${vm.header.runId}#${t.seq}`).data?.texts ?? {};
   const after = typeof texts.content === "string" ? texts.content : null;
   const before = typeof texts.before === "string" ? texts.before : null;
-  orig.append(el("span", { class: "tl-sec-label", text: before === null ? "正文（新建）" : "正文" }));
+  const out = [];
   const diff = before !== null && after !== null ? lineDiff(before, after) : null;
   if (diff !== null) {
-    const pre = el("pre", {});
+    const pre = el("pre", { class: "txt" });
     for (const d of diff) pre.append(el("span", { class: d.op === "+" ? "diff-add" : "diff-del", text: `${d.op} ${d.line}\n` }));
     if (diff.length === 0) pre.append("（两份一样）");
-    orig.append(keptDetails("mem.diff", true, [`改动 · ${diff.filter((d) => d.op === "+").length} 行新增 · ${diff.filter((d) => d.op === "-").length} 行删掉`], el("div", { class: "origbox" }, pre)));
+    out.push(blk(`改动 · ${diff.filter((d) => d.op === "+").length} 行新增 · ${diff.filter((d) => d.op === "-").length} 行删掉`, pre));
   }
-  if (after !== null) orig.append(keptDetails("mem.after", diff === null, [`写成 · ${after.length.toLocaleString()} 字`], el("div", { class: "origbox" }, el("pre", { text: clip(after) }))));
-  if (before !== null) orig.append(keptDetails("mem.before", false, [`之前 · ${before.length.toLocaleString()} 字`], el("div", { class: "origbox" }, el("pre", { text: clip(before) }))));
-  return [orig];
-}
-
-function renderEntry(e, gaps, runMs = 0) {
-  const t = e.start;
-  const end = e.end;
-  const attrs = { ...t.attributes, ...(end?.attributes ?? {}) };
-  const { verb, obj, arg } = verbFor(t.name, attrs, t.body);
-  const term = LEX.records[t.name];
-  const isTool = t.name === "tool.execute";
-  const failed = (isTool && attrs.isError === true) || t.name.endsWith(".failed") || t.name.endsWith(".partial") || t.name === "inbox.sealed" || (t.name === "agent.loop.ended" && attrs.status === "error");
-  const warn = t.name === "observation.gap" || t.name.endsWith(".rejected") || t.name.endsWith(".missed") || t.name.endsWith(".released") || t.name === "model.retry.scheduled";
-  const isOpen = !e.single && end === null && t.kind === "span_start";
-  // 类别记号来自术语表（`recordMark`，最长前缀优先），不在这里散着写 if。失败一律 `✕`（agent-behavior.md §2.3）
-  const prefix = failed ? "✕" : recordMark(t.name);
-  // 耗时与用量分两列：它们是两种量，混在一格里就只能靠 `·` 分辨，也没法上下对齐（用户评审第 1 条）
-  let res = "";
-  if (end && end.durationMs !== undefined) res = fmtMs(end.durationMs);
-  else if (isOpen) res = LEX.runStatus.running.zh; // 没有 span_end：账本不知道它是还在跑还是没了，不替进程说话
-  if (isTool && failed) res = res || "出错";
-  if (t.name === "observation.gap") res = `丢 ${t.body?.dropped ?? "?"} 条`;
-  let usage = "";
-  const u = end?.body?.usage;
-  if (t.name === "model.generate" && u && (u.inputTokens || u.outputTokens)) usage = `${u.inputTokens ?? 0}↑ ${u.outputTokens ?? 0}↓`;
-  const cls = ["tl"];
-  if (t.name.startsWith("run.")) cls.push("tl--boundary");
-  if (t.name === "turn.execute") cls.push("tl--turn");
-  // 三类需要不同视觉重量：工具执行（用户点名要一眼认出）、模型生成、以及只是流水的那些事件
-  if (isTool) cls.push("tl--tool");
-  else if (t.name === "model.generate") cls.push("tl--model");
-  else if (CAPABILITY_PREFIXES.some((p) => t.name.startsWith(p))) cls.push("tl--cap");
-  else if (TRACE_NAMES.has(t.name)) cls.push("tl--trace");
-  if (warn && !failed) cls.push("tl--warn");
-  if (isOpen) cls.push("tl--open");
-  if (failed) cls.push("tl--bad");
-  const seq = t.seq;
-  const selected = STATE.selectedEvent === seq;
-  const collapsed = STATE.collapsed.has(seq);
-  // **一行一件事**（2026-09-07 用户评审第 2 条）：箭头收放子事件，行本身选中并把内容送去右栏。
-  // 原来点一行会就地展开一大块 JSON 把后面的行推走，连着看两条就找不回位置。
-  const row = el("div", {
-    class: cls.join(" "), role: "option", tabindex: 0, "aria-selected": selected,
-    onclick: () => selectEvent(seq),
-    onkeydown: (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); selectEvent(seq); } },
-  },
-    el("button", {
-      class: "caret", "data-empty": e.hasChildren ? "0" : "1", tabindex: e.hasChildren ? 0 : -1,
-      "aria-label": collapsed ? "展开子事件" : "收起子事件", "aria-expanded": e.hasChildren ? !collapsed : undefined,
-      text: e.hasChildren ? (collapsed ? "▸" : "▾") : "",
-      onclick: (ev) => { ev.stopPropagation(); if (!e.hasChildren) return; if (collapsed) STATE.collapsed.delete(seq); else STATE.collapsed.add(seq); renderDetail(); },
-    }),
-    el("span", { class: "t", text: `+${fmtMs(t.relativeMs)}` }),
-    el("span", { class: "what" },
-      // 每层一条导轨：子行明确挂在父行下面，六轮 run 一眼看出谁包着谁
-      ...Array.from({ length: e.indent ?? t.depth }, () => el("span", { class: "rail", "aria-hidden": "true" })),
-      el("span", { class: "prefix", text: prefix }),
-      el("span", { class: "verb", text: verb }),
-      obj ? el("span", { class: "obj", text: obj }) : null,
-      arg ? el("span", { class: "arg", text: `"${arg}"` }) : null,
-      el("span", { class: "en", text: t.name }),
-      e.folded ? el("span", { class: "folded", text: `+${e.folded}`, title: `折起 ${e.folded} 条紧随其后的 ${e.foldedOf ?? "同源记录"}` }) : null,
-      e.repeat ? el("span", { class: "folded", text: `×${e.repeat}`, title: `连续 ${e.repeat} 条同名记录（seq ${t.seq}–${e.lastSeq}）` }) : null,
-      collapsed && e.hiddenCount ? el("span", { class: "folded", text: `⋯${e.hiddenCount}` }) : null,
-    ),
-    el("span", { class: "usage", text: usage }),
-    el("span", { class: "res", text: res }),
-    // 条形轨占最后一列：数字要逐行读，条形一眼就看出「12 秒里 9 秒花在第一轮」。刻度在时间线顶部
-    el("span", { class: "track" },
-      runMs > 0 && end?.durationMs !== undefined
-        ? el("span", { class: "tl-bar", style: `left: ${(100 * t.relativeMs) / runMs}%; width: max(2px, ${(100 * end.durationMs) / runMs}%)` })
-        : null),
-  );
-  return row;
-}
-
-/** 选中一条事件：只换右栏，时间线不动（评审第 2、3 条的核心）。地址栏跟着走，现场可分享、回得来。 */
-function selectEvent(seq) {
-  STATE.selectedEvent = seq;
-  if (STATE.selected !== null) history.replaceState(null, "", `?run=${encodeURIComponent(STATE.selected)}&evt=${seq}`);
-  renderDetail();
-}
-
-/** 收起的行把它的整棵子树藏起来；被藏的行不参与「上一条 / 下一条」。 */
-function visibleEntries(entries) {
-  const out = [];
-  let hideDeeperThan = null;
-  for (const e of entries) {
-    if (hideDeeperThan !== null && e.indent > hideDeeperThan) continue;
-    hideDeeperThan = null;
-    out.push(e);
-    if (e.hasChildren && STATE.collapsed.has(e.start.seq)) hideDeeperThan = e.indent;
-  }
+  if (after !== null) out.push(blk(before === null ? "正文（新建）" : "写成", keptDetails(`mem.${t.seq}.after`, diff === null, [`${after.length.toLocaleString()} 字`], el("pre", { class: "txt", text: clip(after) }))));
+  if (before !== null) out.push(blk("之前", keptDetails(`mem.${t.seq}.before`, false, [`${before.length.toLocaleString()} 字`], el("pre", { class: "txt", text: clip(before) }))));
   return out;
 }
 
-/** 复制并给回执——不然用户不知道点没点成。 */
-function copyButton(label, text) {
-  const b = el("button", { class: "copy", text: label, title: "复制" });
-  b.addEventListener("click", (ev) => {
-    ev.stopPropagation();
-    void navigator.clipboard?.writeText(text);
-    b.textContent = "已复制";
-    b.dataset.done = "1";
-    setTimeout(() => { b.textContent = label; delete b.dataset.done; }, 1200);
-  });
-  return b;
-}
-
-/**
- * 右栏：选中那条事件的详情。**先给人话摘要，再给原始 JSON**（默认收起）——
- * 评审第 2 条：不要让用户每次都从 name、seq 开始找重点。
- */
-function renderEventDetail(entries, vm) {
-  const list = visibleEntries(entries);
-  const idx = list.findIndex((e) => e.start.seq === STATE.selectedEvent);
-  const box = el("aside", { class: "evt", "aria-label": "事件详情" });
-  if (idx < 0) {
-    // 空着不如给个入口：把最耗时的几步摆出来，点一下就跳过去——「为什么花了这么久」的第二层
-    // （第一层是顶部指标行的「其余」）。只算叶子：轮 / 回应本来就是容器，列出来等于把总时长重复一遍。
-    const CONTAINERS = new Set(["reply.execute", "turn.execute", "attempt.execute"]);
-    const slow = list
-      .filter((x) => x.end?.durationMs !== undefined && !CONTAINERS.has(x.start.name))
-      .sort((a, b) => b.end.durationMs - a.end.durationMs)
-      .slice(0, 5);
-    box.append(el("div", { class: "evthead" }, el("span", { class: "verb", text: "最耗时的几步" })));
-    if (slow.length === 0) {
-      box.append(el("p", { class: "markwhy", text: "这条 run 里没有带耗时的步骤。选时间线里的一行看它的记录。" }));
-      return box;
-    }
-    const ul = el("ul", { class: "slow" });
-    for (const x of slow) {
-      const a = { ...x.start.attributes, ...(x.end?.attributes ?? {}) };
-      const { verb, obj } = verbFor(x.start.name, a, x.start.body);
-      ul.append(el("li", {}, el("button", { class: "slowrow", onclick: () => selectEvent(x.start.seq) },
-        el("span", { class: "verb", text: verb }),
-        obj ? el("span", { class: "obj", text: obj }) : null,
-        el("span", { class: "res", text: fmtMs(x.end.durationMs) }))));
-    }
-    box.append(ul);
-    box.append(el("p", { class: "markwhy", text: "点一行跳到时间线里那一步；或直接在左边选任意一行。" }));
-    return box;
-  }
-  const e = list[idx];
-  const t = e.start;
-  const end = e.end;
-  const attrs = { ...t.attributes, ...(end?.attributes ?? {}) };
-  const { verb, obj } = verbFor(t.name, attrs, t.body);
-  const go = (delta) => { const n = list[idx + delta]; if (n) selectEvent(n.start.seq); };
-  box.append(el("div", { class: "evthead" },
-    el("span", { class: "verb", text: verb }),
-    obj ? el("span", { class: "obj", text: obj }) : null,
-    el("span", { class: "nav" },
-      el("button", { class: "navbtn", text: "↑", title: "上一条事件", disabled: idx === 0, onclick: () => go(-1) }),
-      el("button", { class: "navbtn", text: "↓", title: "下一条事件", disabled: idx === list.length - 1, onclick: () => go(1) })),
-  ));
-  const term = LEX.records[t.name];
-  if (term?.hint) box.append(el("p", { class: "markwhy", text: term.hint }));
-
-  const dl = el("dl", { class: "fields" });
-  const field = (k, ...v) => { dl.append(el("dt", { text: k }), el("dd", {}, ...v)); };
-  // ViewModel 的时间线只带相对时间（`relativeMs`），绝对时刻由 run 的受理时刻加上去——**不要读 `occurredAt`**，
-  // `RunObservationTimelineItem` 上没有这个字段（读到的是 undefined，`fmtClock` 会给出 Invalid Date）
-  const absAt = (item) => vm.header.acceptedAt + item.relativeMs;
-  field("起", el("span", { class: "mono", text: `${fmtClock(absAt(t))} · +${fmtMs(t.relativeMs)}` }));
-  if (end?.durationMs !== undefined) {
-    field("止", el("span", { class: "mono", text: `${fmtClock(absAt(end))} · +${fmtMs(end.relativeMs)}` }));
-    field("耗时", el("span", { class: "mono", text: fmtMs(end.durationMs) }));
-  }
-  field("记录", el("span", { class: "mono", text: t.name }), copyButton("复制", t.name));
-  // 折起的那几条要交代清楚：行上写了 ×N，这里说是哪一段 seq、下面的正文是其中第一条
-  if (e.repeat) field("连续", el("span", { text: `${e.repeat} 条同名记录（seq ${t.seq}–${e.lastSeq}），下面显示第一条` }));
-  if (e.folded) field("折起", el("span", { text: `${e.folded} 条 ${e.foldedOf ?? "同源记录"}——它说的是这一行的后半句，不另占一行` }));
-  // 关联运行：收件消费这类事实带着来源 run，能直接跳过去（多 agent 排查要顺着线索走）
-  const linked = typeof attrs.runId === "string" && attrs.runId !== vm.header.runId ? attrs.runId : null;
-  if (linked) field("关联", el("button", { class: "navbtn", text: "打开那条 run", onclick: () => openRun(linked) }));
-  // 这次工具调用派出的子循环（子 agent 在账本里是自己的 run，source 链回这次调用）。只在列表已加载的那几十条里找
-  const spawned = typeof attrs.toolCallId === "string"
-    ? STATE.runs.find((r) => r.source.parentRunId === vm.header.runId && r.source.parentToolCallId === attrs.toolCallId)
-    : undefined;
-  if (spawned) field("子循环", el("button", { class: "navbtn", text: "打开那条 run", onclick: () => openRun(spawned.runId) }));
-  box.append(dl);
-  if (t.name === "context.built") box.append(...contextBuiltView(vm, t));
-  if (t.name === "prompt.assembled") box.append(...promptAssembledView(vm, t));
-  if (t.name.startsWith("memory.mutation.")) box.append(...memoryWriteView(vm, t));
-
-  const { secs, strip } = contentSections(t, end);
-  for (const s of secs) box.append(el("div", { class: `tl-sec${s.tone === "bad" ? " tl-sec--bad" : ""}` }, el("span", { class: "tl-sec-label", text: s.label }), el("pre", { class: "tl-text", text: clip(s.text) })));
-
-  const raw = { name: t.name, seq: t.seq, attributes: attrs, body: strip(t.body, "body"), endBody: strip(end?.body, "end") };
-  if (e.folded) raw.folded = e.folded;
-  const rawText = JSON.stringify(raw, null, 2);
-  const det = el("details", { class: "raw", ...(STATE.rawOpen ? { open: true } : {}) },
-    el("summary", { text: "原始 JSON" }),
-    el("div", { class: "rawbox" }, el("pre", { text: rawText })));
-  det.addEventListener("toggle", () => { STATE.rawOpen = det.open; });
-  det.querySelector("summary").append(" ", copyButton("复制", rawText));
-  box.append(det);
-  return box;
-}
-
-function renderDetail() {
-  const box = document.getElementById("detail");
-  box.replaceChildren();
-  const vm = STATE.vm;
-  if (vm === null) {
-    box.append(el("div", { class: "empty" }, STATE.runs.length === 0 ? "还没有 run 可看。" : "选一条 run。"));
-    return;
-  }
-  const h = vm.header;
-  const sk = statusKey(h, vm.outcome);
-  // 没封口的 run 只说事实：最后一条记录是什么时候。「已跑 N 秒」是在替进程说它还活着，离线读者说不了这句话。
-  // 绝对时刻 = 受理时刻 + 相对毫秒；ViewModel 的时间线项上没有 `occurredAt`
-  const lastRel = vm.timeline.length > 0 ? vm.timeline[vm.timeline.length - 1].relativeMs : 0;
-  const duration = h.endedAt === null ? `${LEX.runStatus.running.zh} · 最后记录 ${fmtClock(h.acceptedAt + lastRel)}` : fmtMs(h.endedAt - h.acceptedAt);
-  const sess = h.sessionId ? STATE.sessions[h.sessionId] : undefined;
-  // 标题是这段对话（用户扫读的锚点），不是 runId——那串 uuid 原来是全页最大的字，却谁也不读
-  const title = sess?.name && sess.name !== h.sessionId ? sess.name : h.sessionId ? shortId(h.sessionId) : "临时对话";
-  // ── 第一段：运行概览。滚动时钉在顶上，答「这次到底怎么样」（评审第 3 条）──
-  const ov = el("div", { class: "overview" });
-  ov.append(el("div", { class: "head" },
-    el("span", { class: "title", text: title, title: h.sessionId ?? "" }),
-    el("span", { class: "muted mono dur", text: duration }),
-    el("span", { class: "marks" },
-      markButton(LEX.runStatus[sk], sk),
-      markButton(LEX.integrity[h.integrity], h.integrity)),
-  ));
-  // 状态的解释不藏在 title 里：点圆点，下面出一行人话（评审：「完整」「已落盘」要可查看的解释）
-  if (STATE.markWhy) ov.append(el("p", { class: "markwhy", text: STATE.markWhy }));
-  ov.append(el("div", { class: "sub" },
-    el("span", { text: LEX.runSource[h.source.kind]?.zh ?? h.source.kind, title: LEX.runSource[h.source.kind]?.hint ?? "" }),
-    h.source.parentRunId ? el("button", { class: "navbtn", text: "派出它的 run", title: h.source.parentRunId, onclick: () => openRun(h.source.parentRunId) }) : null,
-    el("span", { class: "mono", text: fmtClock(h.acceptedAt) }),
-    sess ? el("span", { text: sess.agent }) : el("span", { class: "muted", text: h.sessionId ? "产品未上报" : "无会话" }),
-    el("span", { class: "mono", text: `${vm.modelBinding.providerId}/${vm.modelBinding.modelId}`, title: `目录版本 ${vm.modelBinding.catalogRevision}` }),
-  ));
-  if (sk === "truncated") ov.append(el("p", { class: "markwhy", text: LEX.runStatus.truncated.hint }));
-  if (vm.outcome && vm.outcome.status === "error" && sk !== "truncated") ov.append(el("p", { class: "tl--bad markwhy", text: `出了点问题：${vm.outcome.error?.code ?? "unknown"}。看时间线里标红的那一行` }));
-
-  // 指标行：答「为什么花了这么久」的第一层。总时长拆成 模型 / 工具 / 其余，口径写在 title 里
-  const m = vm.summary.model;
-  const toolCalls = vm.summary.tools.reduce((n, t) => n + t.calls, 0);
-  const toolErrors = vm.summary.tools.reduce((n, t) => n + t.errors, 0);
-  const toolMs = vm.summary.tools.reduce((n, t) => n + t.totalDurationMs, 0);
-  const totalMs = h.endedAt === null ? null : h.endedAt - h.acceptedAt;
-  const tokens = m.calls > 0 && m.inputTokens === 0 && m.outputTokens === 0 ? "未上报" : `${m.inputTokens}↑ ${m.outputTokens}↓`;
-  const metrics = el("div", { class: "metrics" });
-  const metric = (k, v, opts = {}) => metrics.append(el("div", { class: "metric", title: opts.hint ?? "" }, el("span", { class: "k", text: k }), el("span", { class: `v${opts.bad ? " bad" : ""}`, text: v })));
-  metric("模型", `${m.calls} 次 · ${fmtMs(m.totalDurationMs)}`, { hint: "落地的模型生成次数与它们的耗时合计" });
-  metric("token", tokens, { hint: "provider 回报的用量；没给就说没给，不写 0" });
-  metric("工具", `${toolCalls} 次 · ${fmtMs(toolMs)}`, { hint: "工具调用次数与耗时合计" });
-  if (toolErrors > 0) metric("工具出错", `${toolErrors}`, { bad: true });
-  if (totalMs !== null) {
-    const rest = Math.max(0, totalMs - m.totalDurationMs - toolMs);
-    metric("其余", fmtMs(rest), { hint: "总时长减去模型与工具：上下文构建、记忆整理、排队与落盘都在这里" });
-  }
-  metric("记录", `${vm.summary.recordCount}`, { hint: "这条 run 落进账本的记录条数" });
-  ov.append(metrics);
-
-  // 采集档只在「看不到正文」时出现，做成低强度信息条——它是一句能照做的提示，不是正文段落
-  if (h.capturePolicy !== "content") {
-    const note = h.capturePolicy === "off" ? "这条 run 只记了边界：起 agent 时给了 --observe off。" : "只有形状与计数，没有正文。要看模型回复与工具参数 / 结果，起 agent 时加 --observe content。";
-    ov.append(el("div", { class: "infobar" }, el("span", { text: "采集档" }), el("span", { text: note })));
-  }
-  box.append(ov);
-
-  const dl = el("dl", { class: "fields" });
-  const field = (label, ...value) => { dl.append(el("dt", { text: label }), el("dd", {}, ...value)); };
-  field("agent", el("span", { class: "mono", text: `${h.agentId} · ${h.agentInstanceId}` }));
-  field("会话", el("span", { class: "mono", text: h.sessionId ?? "无（临时对话）" }));
-  field("工作目录", el("span", { class: "mono", text: sess ? sess.workspace : "—" }));
-  // 完整 runId 收进这里（评审：路径和完整 ID 收进环境详情），要用的时候一键复制
-  field("run", el("span", { class: "mono", text: h.runId }), copyButton("复制", h.runId));
-  field("模型", el("span", { class: "mono", text: `${vm.modelBinding.providerId} / ${vm.modelBinding.modelId} · ${vm.modelBinding.catalogRevision}` }));
-  const chips = el("div", { class: "chips" });
-  if (vm.assembly.slots.length === 0) chips.append(el("span", { class: "muted", text: vm.assembly.digest === "not-captured" ? "未上报" : "无" }));
-  for (const s of vm.assembly.slots) chips.append(el("span", { class: "chip", title: `${s.entryId}@${s.entryGeneration}` }, s.slot));
-  field("装配", chips);
-  field("采集档", el("span", { class: "mono", text: h.capturePolicy }));
-  field("runtime", el("span", { class: "mono", text: `${h.runtimeId} · ${h.runtimeGeneration}` }));
-  // 展开状态存进 STATE：详情每 2s 重绘一次，不存的话展开会被下一次轮询合上
-  const env = el("details", { class: "env", ...(STATE.envOpen ? { open: true } : {}) }, el("summary", { text: "运行环境" }), dl);
-  env.addEventListener("toggle", () => { STATE.envOpen = env.open; });
-  box.append(env);
-
-  // ── 第二段：执行过程（时间线）+ 第三段的一半（事件详情）并排 ──
-  box.append(el("h3", { text: "执行过程" }));
-  const runMs = h.endedAt === null ? 0 : h.endedAt - h.acceptedAt;
-  const entries = buildEntries(vm);
-  const exec = el("div", { class: "exec" });
-  const left = el("div", {});
-  // 时间刻度：给那几根条一个坐标系。没有它，灰线看着像滚动条或分隔线（评审第 1 条）
-  if (runMs > 0) {
-    // 只标起止两点：轨道 100 出头的像素放不下第三个数字（实测中点会和右端叠在一起）
-    const ticks = el("div", { class: "ticks" });
-    ticks.append(el("span", { class: "tick", style: "left: 0", text: "0" }));
-    ticks.append(el("span", { class: "tick tick--end", style: "left: 100%", text: fmtMs(runMs) }));
-    left.append(el("div", { class: "scale" }, el("span", { class: "scalelabel", text: "耗时占比" }), ticks));
-  }
-  const tl = el("ul", { class: "timeline", role: "listbox", "aria-label": "执行过程" });
-  for (const e of visibleEntries(entries)) {
-    tl.append(el("li", {}, renderEntry(e, vm.health.canonicalGaps, runMs)));
-  }
-  left.append(tl);
-  exec.append(left, renderEventDetail(entries, vm));
-  box.append(exec);
-
-  box.append(el("h3", { text: "工具与用量" }));
-  if (vm.summary.tools.length === 0) {
-    box.append(el("p", { class: "muted", text: h.capturePolicy === "off" ? "未采集（capture policy off）" : "这次没有调用工具" }));
-  } else {
-    const table = el("table", {}, el("thead", {}, el("tr", {},
-      el("th", { text: "工具" }), el("th", { class: "num", text: "调用" }), el("th", { class: "num", text: "成功" }), el("th", { class: "num", text: "出错" }), el("th", { class: "num", text: "耗时" }), el("th", { class: "num", text: "结果字符" }))));
-    const tb = el("tbody");
-    for (const t of vm.summary.tools) tb.append(el("tr", {},
-      // 表格里只放工具名：动词是时间线上给动作用的，摆进「工具」列只是把同一个词写两遍
-      el("td", { class: "mono", text: t.toolId }), el("td", { class: "num", text: t.calls }), el("td", { class: "num", text: t.successes }),
-      el("td", { class: "num", text: t.errors }), el("td", { class: "num", text: fmtMs(t.totalDurationMs) }), el("td", { class: "num", text: t.resultBytes })));
-    table.append(tb);
-    box.append(table);
-  }
-  // 模型用量不在这里重复：它已经在顶部的指标行里（评审第 3 条：顶部就能读到调用次数与耗时）
-
-  const gaps = vm.health.canonicalGaps;
-  box.append(el("div", { class: "health" },
-    statusMark(LEX.integrity[h.integrity], h.integrity),
-    gaps.length === 0 ? null : el("span", { text: `缺口 ${gaps.length}：${gaps.map((g) => `${g.reason}（丢 ${g.dropped}）`).join("、")}` }),
-    el("span", { text: vm.health.redacted ? "不含正文" : "含正文" }),
-    el("span", { class: "mono", text: `记录 ${vm.summary.recordCount}` }),
-  ));
-}
-
-/* ── 数据 ── */
-async function getJson(url) {
-  const r = await fetch(url, { cache: "no-store" });
-  if (!r.ok) throw new Error(`${url} → ${r.status}`);
-  return r.json();
-}
-let lastOk = 0;
-/* run 之外的记录：收件 / ack / 闹钟……每 2s 一次（它们不像 run 那样秒级变化） */
-async function loadActivity() {
-  try {
-    const res = await getJson("/api/activity?limit=30");
-    STATE.activity = res.items;
-    for (const [id, s] of Object.entries(res.sessions ?? {})) if (!STATE.sessions[id]) STATE.sessions[id] = s;
-    renderActivity();
-  } catch {}
-}
-function renderActivity() {
-  const list = document.getElementById("acts");
-  list.replaceChildren();
-  document.getElementById("activity-hint").textContent = STATE.activity.length ? `${STATE.activity.length} 条` : "";
-  if (STATE.activity.length === 0) {
-    list.append(el("li", { class: "muted", text: "还没有 run 之外的事：收件、整批 ack、闹钟投递会出现在这里。" }));
-    return;
-  }
-  const multi = new Set(STATE.activity.map((a) => a.sessionId)).size > 1;
-  // **连着的同一件事折成一行**：提取跳过、整理判断几乎每个回复后都来一条，逐条列会把收件、闹钟挤出去。行上写 ×N
-  let prev = null;
-  for (const { sessionId, record: t } of STATE.activity) {
-    const attrs = t.attributes ?? {};
-    const { verb, obj } = verbFor(t.name, attrs, t.body);
-    const sameKey = `${sessionId}|${t.name}|${verb}|${obj}`;
-    if (prev !== null && prev.key === sameKey) {
-      prev.count += 1;
-      prev.badge.textContent = `×${prev.count}`;
-      prev.badge.hidden = false;
-      continue;
-    }
-    const term = LEX.records[t.name];
-    const bad = t.name === "inbox.sealed" || t.name.endsWith(".failed") || t.name.endsWith("-failed") || t.name.endsWith("_failed");
-    const warn = !bad && (t.name.endsWith(".rejected") || t.name.endsWith(".released") || t.name.endsWith(".missed") || t.name.endsWith("_refused"));
-    const runId = typeof attrs.runId === "string" ? attrs.runId : null;
-    // 活动区一行一条不展开：装上的 extension 清单（谁、提供什么、依赖连到谁）放进悬停说明里
-    const fibers = t.name === "extension.generation.mounted" && Array.isArray(t.body?.fibers) ? `\n\n${t.body.fibers.map(fiberText).join("\n")}` : "";
-    const row = el("div", {
-      class: `act${bad ? " tl--bad" : warn ? " tl--warn" : ""}`,
-      title: `${term?.hint ?? t.name}${fibers}${runId ? `\n点开对应的 run：${runId}` : ""}`,
-    },
-      el("span", { class: "t", text: fmtClock(t.occurredAt) }),
-      el("span", { class: "what" }, el("span", { class: "verb", text: verb }), obj ? el("span", { class: "obj", text: obj }) : null),
-      el("span", { class: "who", text: multi ? clipLabel(sessionLabel(sessionId), 10) : "", title: multi ? sessionLabel(sessionId) : "" }),
-    );
-    const badge = el("span", { class: "folded", text: "", hidden: true, title: "连着的同一件事，折成一行（点开的是最近那一条的 run）" });
-    row.querySelector(".what").append(badge);
-    prev = { key: sameKey, count: 1, badge };
-    if (runId) {
-      row.setAttribute("role", "button");
-      row.setAttribute("tabindex", "0");
-      row.addEventListener("click", () => openRun(runId));
-    }
-    list.append(el("li", {}, row));
-  }
-}
-async function loadRuns() {
-  try {
-    const page = await getJson("/api/runs?limit=50");
-    STATE.runs = page.items;
-    STATE.sessions = page.sessions ?? {};
-    lastOk = Date.now();
-    if (STATE.follow) {
-      // 跟随：最新的顶层 run > 最新的。子循环（source 带 parentRunId）是某个 run 派出来的，不抢焦点。
-      // 列表按 acceptedAt 倒序，活着的 agent 的新 run 自然排最前；不优先「running」——那只是没封口，
-      // 可能是早就死了的进程留下的，跟着它会被钉住
-      const target = STATE.runs.find((r) => !("parentRunId" in r.source)) ?? STATE.runs[0] ?? null;
-      const next = target ? target.runId : null;
-      // 换了 run 就清掉上一条的事件选择与折叠，否则 seq 会串到另一条 run 的记录上
-      if (next !== STATE.selected) { STATE.selected = next; STATE.selectedEvent = null; STATE.collapsed.clear(); STATE.markWhy = ""; await loadRun(); }
-    } else if (STATE.selected !== null && !STATE.runs.some((r) => r.runId === STATE.selected)) {
-      STATE.selected = STATE.runs[0]?.runId ?? null;
-      STATE.selectedEvent = null;
-      STATE.collapsed.clear();
-      await loadRun();
-    }
-    renderFilters();
-    renderRuns();
-    const sessions = new Set(STATE.runs.map((r) => r.sessionId).filter(Boolean)).size;
-    // 副标题只放会变的两个数；会话根与「只读」那句是常量，进 title（页头一行装不下就会换行，把标题挤下去）
-    const desc = document.getElementById("desc");
-    desc.textContent = `${STATE.runs.length} 条 run · ${sessions} 段会话`;
-    desc.title = `${STATE.root}\n只读轮询观测文档，agent 跑着也能看`;
-  } catch (e) {
-    document.getElementById("desc").textContent = `连不上 observe 服务：${e.message}。它退出了？重新跑 echo-agent observe serve`;
-  }
-  document.getElementById("freshness").textContent = lastOk ? `刷新于 ${fmtClock(lastOk)}` : "";
-}
-async function loadRun() {
-  if (STATE.selected === null) { STATE.vm = null; renderDetail(); return; }
-  try {
-    const res = await fetch(`/api/runs/${encodeURIComponent(STATE.selected)}`, { cache: "no-store" });
-    if (!res.ok) throw new Error(`/api/runs/${STATE.selected} → ${res.status}`);
-    const text = await res.text();
-    // 没变就不重绘：封口的 run 每 2s 读一次，重绘会把正在读的长原文滚回顶上
-    if (text === STATE.vmText && STATE.vm !== null) return;
-    STATE.vmText = text;
-    STATE.vm = JSON.parse(text);
-    renderDetail();
-  } catch (e) {
-    STATE.vm = null;
-    renderDetail();
-    document.getElementById("detail").append(el("p", { class: "tl--bad", text: `取不到这条 run：${e.message}` }));
-  }
-}
-
-document.getElementById("follow").addEventListener("click", () => { STATE.follow = !STATE.follow; renderFollow(); if (STATE.follow) { history.replaceState(null, "", location.pathname); loadRuns(); } });
-document.addEventListener("visibilitychange", () => { STATE.hidden = document.hidden; });
-
-(async () => {
-  // `?run=<id>`：直接打开某条（可分享、刷新不丢），这时不跟随
-  const params = new URLSearchParams(location.search);
-  const wanted = params.get("run");
-  // `?evt=<seq>` 让「某一步发生了什么」这个现场可以直接发给别人，回来也还在原处
-  const wantedEvt = Number(params.get("evt"));
-  if (Number.isInteger(wantedEvt) && wantedEvt > 0) STATE.selectedEvent = wantedEvt;
-  if (wanted) { STATE.selected = wanted; STATE.follow = false; renderFollow(); }
-  try {
-    const h = await getJson("/api/health");
-    STATE.root = h.sessionId ? `会话 ${h.sessionId}` : h.sessionsRoot;
-    // 会话清单读不出来（坏 / 旧 meta）：run 照看，但没有产品名与工作目录——把原因摆在页头，别让人以为是面板坏了
-    if (h.sessionsProblem) {
-      const bar = document.getElementById("problem");
-      bar.textContent = `会话清单读不出来，产品名与工作目录暂缺（run 不受影响）：${h.sessionsProblem}`;
-      bar.hidden = false;
-    }
-  } catch {}
-  await loadRuns();
-  await loadActivity();
-  setInterval(() => { if (!STATE.hidden) loadRuns(); }, 500);
-  setInterval(() => { if (!STATE.hidden) loadActivity(); }, 2000);
-  setInterval(() => {
-    if (STATE.hidden || STATE.selected === null) return;
-    const cur = STATE.runs.find((r) => r.runId === STATE.selected);
-    if (cur && cur.status === "running") loadRun(); // 没封口的就快刷：真在跑就能看到新记录；没了也只是多读几次
-  }, 300);
-  setInterval(() => { if (!STATE.hidden && STATE.selected !== null) loadRun(); }, 2000);
-})();
+/* ── 起步 ── */
+render();
+void refresh();
 </script>
 </body>
 </html>
