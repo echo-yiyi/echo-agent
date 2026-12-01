@@ -1,0 +1,257 @@
+# 决定点交同一种 `Decision`，观测只用一个投影
+
+> 状态:proposed → **拍板 2026-11-30,未实现** · 提出 2026-11-30 · 来源:用户 2026-11-30「这些切点的提交，有问题了或者说正常或者什么，都是一套标准的对象状态提交，然后我们在观测处理那里做统一化处理，这样可扩展就能解决这个问题，我们得代码应该面向对象，而不应该面向过程」；同日「一起并进来，旧数据不迁移，先写设计文档」<br>
+> 与 [观测白盒化](2026-11-03-observation-white-box.md) 的关系:那份 §5 给每一族决定点各起一个记录名;本条改成「所有决定点同一种记录」。§5 的清单(哪些切点、各自的原因集)仍是盘点依据。形态的家是 [观测](../../design/observability.md),实现合入时 §7 的记录目录跟着改。
+
+## 导读
+
+**给谁看。** 要拍板的人,与实现它的 agent。假设已读 [观测](../../design/observability.md) §2–§5、§7,与 [观测不进主流程](../implemented/2026-09-14-observation-off-main-loop.md)。
+
+**解决什么。** 今天每个决定点各造一种记录,共六种,字段名也各不相同(`cause` / `reason` / `decision` / `code`)。读的一侧只能逐个认:面板的异常定义 [`digestRun`](../../../packages/base/src/observe/digest.ts#symbol=digestRun) 按记录名列了四种,面板页面又按记录名各写一套展示。每加一个决定点,观测这边就要改好几处。产生的一侧也有问题:有的决定本来是结构化的结果,却被拍扁成一句话才往下传,于是原因码只能从文字里猜(§1)。
+
+**最终形态。** 每个决定点产出同一种值 `Decision`:哪个点、走了哪一支、封闭集里的原因码、谁做的决定、链向谁(§2)。探针把它交给观测;观测只有一个投影函数,写成名为 `decision` 的记录(§3)。读的一侧按 `outcome` 统一判异常,按 `point` 查术语表展示(§5)。以后新增一个决定点只需三步:声明一个 `DecisionPoint`、在节点上交出 `Decision`、在术语表里加词;观测和面板的代码都不用动。本条实现两件事:这套机制本身,以及把现有六种记录换过来(§4)。白盒化 §5 其余各族之后按同一机制逐族补(§7)。
+
+**Non-Goals(已决,不做)。**
+- 不改给壳的事件(`AgentEvent` / `LifecycleEvent`)、hook 通知和给模型的那句话:它们照旧在节点上各自发出,文字一个字不变。观测是插桩,不订阅事件,也不从事件派生记录([观测](../../design/observability.md) §7)。
+- 不迁移旧数据:已经落盘的六种旧记录不改写,面板把它们显示成通用行(§6)。
+- 这一步不补白盒化 §5 其余各族、§6 因果、§7 诊断入账,只为它们把机制准备好(§7)。
+- 不改 `ObservationRecordKind`、envelope、`schemaVersion`。
+- 不改 `permission.wait`:它是一段 span,表达的是等人花了多久,不是一次决定。人拒绝的结果由 `tool.permission` 的决定记录表达。
+- 执行的结果(`tool.execute` 出错、`memory.extract.finished`、`context.compact.failed`)和账本状态的变化(`inbox.*`、`task.*`、`memory.mutation.*`、`schedule.*`、`agent.phase.changed`)不是决定点,不在本条范围内(§2.1 的判据)。
+- 不给 extension 开决定点(拍板 1)。
+
+**拍板(2026-11-30,用户「按推荐」)。** 提出时列为待拍板的三条,都按推荐定了:
+1. **决定点先不开放给 extension**,只能在 core 里声明。理由:extension 今天本来就没有观测发口([观测的公开线](2026-09-07-observation-public-face.md) 已经拍板要公开发口,但还没实现)。等发口落地时,再决定发口要不要带一个交 `Decision` 的方法。
+2. **`tool.start`(工具一直没启动:run 停了、被中断、插话改了方向)记成 `skip`,不再算异常。** 改之前它是 `tool.rejected` 的一种,计入面板的「工具被拦」。理由:没有谁拒绝这次调用,只是情况变了、系统没去跑;run 被中断这件事在 run 的终态里已经有了。
+3. **`context.compact.evaluated`(压缩判断)也一并换掉。** 用户先前拍的是四种:工具被拦(含方言丢调用)、提取跳过、整理判断、重试。压缩判断同样是带封闭原因集的决定点,一起换,免得同一类东西留下两种形状。
+
+**验收判据。** 详见 §8。主条可以机器判定:`packages/*/src` 里不再出现六个旧记录名;一次全部放行的工具调用,主线程交给观测线程的 `tool.*` 决定是 0 次;术语表覆盖每个声明了的点和原因;读旧账本不报错;typecheck、全仓测试、docs-lint、API 快照退出码都是 0,CI 两个 runner 都绿。
+
+## 1. 现状
+
+六种记录,各在哪里产生:
+
+| 记录 | 产生在 | 字段 | 读它的 |
+|---|---|---|---|
+| `tool.rejected` | [run-turn.ts](../../../packages/core/src/loop/run-turn.ts#symbol=skipTool) 等 11 个拦截分支 | `stage` `cause` `decidedBy`,content 档 `reason` | `digestRun`(工具被拦)、页面瀑布图 |
+| `tool.call.dropped` | 循环收到方言的 warning 时 | `code` `toolName` `toolCallId` `argsChars`,content 档 `args` | `digestRun`(工具被拦)、页面 |
+| `model.retry.scheduled` | 循环的重试分支 | `attempt` `maxAttempts` `delayMs` `cause` | `digestRun`(模型重试)、页面 |
+| `memory.extract.skipped` | [`Agent.enqueueExtract`](../../../packages/core/src/agent.ts#symbol=Agent.enqueueExtract) | `reason` `force`,链接 `runId` | 页面活动列表 |
+| `memory.dream.evaluated` | [`Agent.runDreamPass`](../../../packages/core/src/agent.ts#symbol=Agent.runDreamPass) | `layer` `decision`,链接 `runId` | 页面活动列表 |
+| `context.compact.evaluated` | [`runCompaction`](../../../packages/core/src/compaction/pipeline.ts#symbol=runCompaction) | `reason`(压缩的起因)、`decision`、各项数 | 页面上下文行 |
+
+投影各写在三个 descriptor 里:[loop](../../../packages/core/src/loop/observe.ts#symbol=loopFactDescriptor)、[memory](../../../packages/core/src/memory/observe.ts#symbol=memoryFactDescriptor)、[compaction](../../../packages/core/src/compaction/observe.ts#symbol=compactionFactDescriptor)。读的一侧,[术语表](../../../packages/base/src/observe/lexicon.ts#symbol=lexicon) 给每个名字一条,页面另有 `EXTRACT_SKIP` / `DREAM_DECISION` / `COMPACT_DECISION` 三张原因映射。
+
+产生的一侧,两处把结构化的决定拍扁了:
+
+- **找不到工具。** `resolveTool` 返回的是 `{ ok, reason, message }`,[`explainMissingTool`](../../../packages/core/src/loop/run-turn.ts#symbol=explainMissingTool) 把它拼成一句英文就丢了结构,探针只能记 `not_found`。
+- **方言丢调用。** 「到最后都没有名字」和「参数 JSON 不可解析」用的是同一个 `code: "tool_call_dropped"`,两者只在 message 文字里有区别;无主片段是另一个 code `tool_call_fragment_dropped`。
+
+已经是对象形状的有两处,只是名字各起各的:[`dreamGate`](../../../packages/core/src/memory/harness.ts#symbol=dreamGate) 返回 `{ run, decision }`;`runCompaction` 里的 `evaluated(decision, numbers)`。
+
+每个拦截节点今天并排做三件事:交探针、发通知(hook / 壳事件)、拼一条给模型的工具结果。本条只改第一件。
+
+## 2. 形状
+
+下面一个块前半是 core 的新文件 `observability/decision.ts`(纯 Web-standard),后半是节点上的用法;最后四行是反证,写错会编译不过。
+
+```ts
+// ── observability/decision.ts ──
+
+/** 决定点走了哪一支。封闭集,改它要改本条记录。 */
+export type DecisionOutcome =
+  | "pass"     // 放行:按常规路径往下走
+  | "reject"   // 拒绝:一个请求(模型的工具调用、外来的输入、投递)不被接受,请求方会收到拒绝
+  | "skip"     // 跳过:系统自己的一件事这次不做(提取、整理、压缩、没启动的工具)
+  | "rewrite"  // 改写:放行,但内容被改了(开压、hook 改参数 / 改上下文)
+  | "retry"    // 重试:失败后再来一次
+  | "give_up"  // 放弃:失败后不再试
+  | "degrade"; // 降级:决定本身出了错,按缺省继续(hook fail-open 这类)
+
+/** 算异常的结局。面板的异常只看它,不看点名。 */
+export const ANOMALOUS_OUTCOMES: ReadonlySet<DecisionOutcome> = new Set<DecisionOutcome>(["reject", "retry", "give_up", "degrade"]);
+
+/** 一个决定点的声明,与产生它的模块放在一起(loop 的在 loop/observe.ts,记忆的在 memory/observe.ts……)。 */
+export type DecisionPoint<R extends string = string> = Readonly<{
+  /** `<领域>.<切点>`,沿用该领域已有的记录名前缀:`tool.lookup`、`model.retry`、`memory.extract`、`context.compact`。 */
+  id: string;
+  /** 偏离常规那几支的原因,封闭集。放行没有原因。 */
+  reasons: readonly R[];
+  /** 放行要不要成记录。后面已经有记录能证明放行的填 `"drop"`(放行的工具调用会有 `tool.execute`)。 */
+  pass: "record" | "drop";
+}>;
+
+/** 谁做的决定。即今天的 `ToolDecidedBy`,搬到这里,loop 改为引用它。 */
+export type DecidedBy = "hook" | "policy" | "human" | "timeout";
+
+/** 投影写进 attributes 的固定键,点自己的 attrs 不许重名。 */
+type ReservedKey = "point" | "outcome" | "reason" | "by" | "toolCallId" | "triggeredBy" | "startedRunId";
+
+type DecisionCommon<R extends string> = Readonly<{
+  point: DecisionPoint<R>;
+  by?: DecidedBy;
+  /** 这个点自己的标识与数(attempt、delayMs、layer、used / target……)。只放标量,metadata 档就记。 */
+  attrs?: Readonly<Record<string, string | number | boolean>> & Readonly<Partial<Record<ReservedKey, never>>>;
+  /** 链向谁:白盒化「因为谁」落在决定点上的那一段。 */
+  links?: Readonly<{ toolCallId?: string; triggeredBy?: string; startedRunId?: string }>;
+  /** 自由文本:hook / 人给的理由、被丢调用的参数原文。只在 content 档投影,按正文预算截断。 */
+  note?: string;
+}>;
+
+/** 放行不带原因;其余几支必须带一个,且取自 `point.reasons`(`NoInfer` 让原因只从点推断,不反过来放宽)。 */
+export type Decision<R extends string = string> = DecisionCommon<R> &
+  (Readonly<{ outcome: "pass"; reason?: never }> | Readonly<{ outcome: Exclude<DecisionOutcome, "pass">; reason: NoInfer<R> }>);
+
+/** 节点上造决定都经它:按点推断原因集,做类型检查;运行时原样返回,不拷贝。 */
+export function decide<R extends string>(d: Decision<R>): Decision {
+  return d;
+}
+
+// ── 用法:以「找不到工具」为例 ──
+declare function probe(fact: { kind: "decision"; decision: Decision }, turnId: string): void; // 循环的探针(loopProbeFor)
+declare const use: { id: string; name: string };
+declare const turnId: string;
+declare const textForModel: string; // explainMissingTool 的返回值,给模型的话照旧
+
+// loop/observe.ts:点与产生它的模块放在一起
+export const TOOL_LOOKUP = { id: "tool.lookup", reasons: ["not_found", "not_visible"], pass: "drop" } as const satisfies DecisionPoint;
+
+// run-turn.ts:找不到时交拒绝(notify 与 toolResultMessage 不变);找到了也交一次放行,记不记由投影按 point.pass 决定
+probe({ kind: "decision", decision: decide({ point: TOOL_LOOKUP, outcome: "reject", reason: "not_found", attrs: { toolName: use.name }, links: { toolCallId: use.id }, note: textForModel }) }, turnId);
+probe({ kind: "decision", decision: decide({ point: TOOL_LOOKUP, outcome: "pass", links: { toolCallId: use.id } }) }, turnId);
+
+// @ts-expect-error 原因不在这个点的原因集里
+decide({ point: TOOL_LOOKUP, outcome: "reject", reason: "typo" });
+// @ts-expect-error 偏离常规的那几支必须带原因
+decide({ point: TOOL_LOOKUP, outcome: "reject" });
+// @ts-expect-error 放行不带原因
+decide({ point: TOOL_LOOKUP, outcome: "pass", reason: "not_found" });
+// @ts-expect-error attrs 不许用投影保留的键
+decide({ point: TOOL_LOOKUP, outcome: "pass", attrs: { point: "x" } });
+```
+
+### 2.1 什么算决定点
+
+**判据:** 决定点是节点上一次「常规路径走不走、怎么走」的判断,结局在判断的那一刻就定下了。以下三类不是决定点:
+
+- **执行的结果**:事情做了,结果是成或败(`tool.execute` 的 `isError`、`memory.extract.finished`、`context.compact.failed`、`memory.mutation.*`)。
+- **账本或状态的变化**:`inbox.*`、`task.*`、`schedule.*`、`agent.phase.changed`、`agent.equipment.changed`。
+- **时长**:`permission.wait` 这类 span。
+
+只有一个边界情况:`agent.input.blocked`(hook 拦下一条输入)是决定点,但它属于 [输入的生命周期](../implemented/2026-11-05-input-lifecycle.md) 那组记录,跟 hook 那一族一起换(§7)。
+
+## 3. 投影与记录
+
+**挂接。** 每个 owner 的事实 union 加一个成员 `{ kind: "decision"; decision: Decision }`,它的 descriptor 遇到这个成员就交给同一个函数(下面是已有文件里的片段,不单独编译):
+
+```ts ignore-check
+// observability/decision.ts
+export function projectDecision(
+  d: Decision,
+  at: Readonly<{ occurredAt: number; scope: ObservationFactScope }>,
+  policy: ObservationCapturePolicy,
+): ObservationFactProjection | null;
+
+// loop/observe.ts 的 projectLoopFact 里多一个分支(memory、compaction 同样)
+case "decision": {
+  const call = fact.decision.links?.toolCallId;
+  return projectDecision(fact.decision, { occurredAt: fact.at, scope: scopeOf(fact, call === undefined ? {} : { toolCallId: call }) }, policy);
+}
+```
+
+身份(scope)仍由各 owner 给:循环和压缩里的决定挂在发出它的循环实例的 run / turn 下,带 `toolCallId` 的再挂到这次调用上。记忆的决定和今天一样是 **run 之外的活动**(scope 为空),通过 `triggeredBy` / `startedRunId` 链回 run。
+
+**`projectDecision` 的规则(唯一一份):**
+
+1. `policy` 是 `off` 时返回 `null`。
+2. `outcome === "pass"` 且 `point.pass === "drop"` 时返回 `null`。返回 `null` 就不会交给观测线程,所以放行的节点在主线程上只多一次函数调用。
+3. 其余情况:`kind: "event"`、`name: "decision"`;`attributes` 是 `{ point: point.id, outcome, reason?, by?, ...attrs, toolCallId?, triggeredBy?, startedRunId? }`;`body` 与 `attributes` 相同,content 档再加 `note`(按 `MAX_PROJECTED_TEXT_BYTES` 截断,截断了带 `noteTruncated: true`)。
+4. 三个 owner 的 instrumentation `version` 从 `"1"` 升到 `"2"`:body 的形状变了。
+
+**公开读面新增**(`@echo-agent/core/observability`,与 `RUN_BOUNDARY_NAMES` 同一处;API 快照要更新):
+
+- 常量 `DECISION_RECORD`,值是 `"decision"`;
+- 类型 `DecisionOutcome` 与常量 `ANOMALOUS_OUTCOMES`(§2 那一份);
+- 常量 `DECISION_POINTS`,类型 `readonly Readonly<{ id: string; reasons: readonly string[] }>[]`:core 声明的全部决定点,读的一侧据此认点、检查术语表覆盖。
+
+`DECISION_POINTS` 在 `public.ts` 里汇总各模块的点常量(`observability/` 不反过来 import loop / memory / compaction)。`Decision`、`DecisionPoint`、`projectDecision` 不公开:写面在内部([观测的公开线](2026-09-07-observation-public-face.md))。
+
+### 3.1 承重约束
+
+**DO**
+- 节点上的 `Decision` 一律经 `decide()` 造,原因集由类型检查(§2 末尾四条反证)。
+- 节点上交的 `Decision` 只含手上已有的值:模块里的点常量、原因码、标量、id。`note` 引用的是已经存在的字符串(给模型的那句话、hook 给的理由),不新拼。
+- 放行也交。记不记由 `point.pass` 决定,决定发生在投影里,节点不管。
+- 原因必须从结构化的值来。方言丢调用的原因按 `code` 加上「有没有名字」来分(§4),不解析 message 文字。
+- 给模型的话、壳事件、hook 通知照旧各自发,文字一个字不变。
+
+**DON'T**
+- 在节点上按点名写分支去决定记不记(那是投影的事)。
+- 往 `attrs` / `note` 里放上下文、工具参数或结果的正文。正文仍然走上下文镜像 / blob(白盒化 §2)。
+- 交决定时 `await`,或在主线程上哈希、`JSON.stringify`、深拷贝。
+- 在读的一侧按点名硬编码异常。
+
+## 4. 六种记录怎么换过来
+
+| 旧记录(条件) | point | outcome | reason(封闭集) | by | attrs | links | pass |
+|---|---|---|---|---|---|---|---|
+| `tool.rejected` stage `lookup` | `tool.lookup` | reject | `not_found` `not_visible` | — | `toolName` | `toolCallId` | drop |
+| `tool.rejected` stage `arguments` | `tool.arguments` | reject | `bad_params` | — | `toolName` | `toolCallId` | drop |
+| `tool.rejected` stage `preToolUse` | `tool.preToolUse` | reject | `blocked` `bad_params`(hook 改坏了参数) | hook | `toolName` | `toolCallId` | drop |
+| `tool.rejected` stage `permission` | `tool.permission` | reject | `denied` `cancelled` `aborted` | `denied` 带 policy / human / timeout;`cancelled` `aborted` 不带 | `toolName` | `toolCallId` | drop |
+| `tool.rejected` stage `start` | `tool.start` | skip(拍板 2) | `aborted` `interrupted` `superseded` | — | `toolName` | `toolCallId` | drop |
+| `tool.rejected` stage `postToolUse` | `tool.postToolUse` | reject | `blocked` | hook | `toolName` | `toolCallId` | drop |
+| `tool.call.dropped` | `tool.parse` | reject | `no_name` `bad_json` `orphan_fragment` | — | `code` `toolName?` `argsChars` | `toolCallId?` | drop |
+| `model.retry.scheduled` | `model.retry` | retry | 可重试的 `ErrorCode`(`errors.ts` 的 `RETRYABLE`) | — | `attempt` `maxAttempts` `delayMs` | — | drop |
+| `memory.extract.skipped` | `memory.extract` | skip | `ExtractSkipReason` 九种 | — | `force` | `triggeredBy` | drop |
+| `memory.dream.evaluated` | `memory.dream` | pass(`due`)/ skip | `in_progress` `too_soon` `few_writes` `few_turns` `few_files` `locked` | — | `layer` | `triggeredBy` `startedRunId` | record |
+| `context.compact.evaluated` | `context.compact` | pass(`below_target`)/ skip / rewrite(`run`) | skip:`no_stage` `no_window` `cooldown` `hook_blocked`;rewrite:`run` | `hook_blocked` 时为 hook | `compactionReason`(`auto` `overflow` `manual` `idle`)及 `used` `window` `target` `goal` `calibration` `overhead`(有算才带) | — | record |
+
+逐条说明:
+
+- **`tool.start`。** 原因直接用 [`skipCauseOf`](../../../packages/core/src/loop/run-turn.ts#symbol=skipCauseOf) 的三个值。今天的探针把 `interrupted` 并进了 `aborted`,这次分开记,不再拍扁。
+- **`tool.parse`。** 原因在循环收到 warning 的地方按结构化字段分:`code === "tool_call_fragment_dropped"` 记成 `orphan_fragment`;否则没有名字的记成 `no_name`,其余记成 `bad_json`。这个优先级与 openai 方言一致:没有名字的调用不解析参数,直接丢。`ProviderEvent` 不改。
+- **`model.retry`。** 只在失败之后才会判,所以没有放行。没排重试的几种出口(到次数上限、不可重试、撞窗应急、被中止)是白盒化 §5 的「为什么不再重试」,放在 §7 的第二步。
+- **`memory.extract`。** 放行这一支由提取子循环的 run 和 `memory.extract.finished` 来证明,所以填 `drop`。
+- **`memory.dream`。** 开整(`due`)今天就记,继续记成放行,用 `startedRunId` 链到那次整理。
+- **`context.compact`。** 今天每次判断都记(白盒化 §5 写明这是「放行不记」的例外),继续 `record`。`hook_blocked` 记成 `skip` 而不是 `reject`:压缩是系统自己的事,不是谁发来的请求。今天的属性名 `reason`(压缩的起因)改叫 `compactionReason`,把 `reason` 留给决定的原因。
+
+## 5. 读的一侧
+
+- **`digestRun`。** 异常分三类:`decision`(所有 `outcome ∈ ANOMALOUS_OUTCOMES` 的决定记录,带 point,页面按 point 分组显示)、`toolError`(`tool.execute` 出错)、`gap`(记录缺口)。原来的 `retry` / `toolRejected` 两类并进 `decision`。步骤序列:`model.retry` 的 retry 算等待,`tool.*` 的 reject 算失败,其余决定不进步骤序列。
+- **术语表。** 删掉六个旧记录名的条目,加一条 `decision`,再加三张表:七种结局各一个词;每个点一个词;每个点的每个原因一个词。页面里的 `EXTRACT_SKIP` / `DREAM_DECISION` / `COMPACT_DECISION` 三张映射删掉,统一从术语表取。新词照 [面板重做](../implemented/2026-11-30-observe-panel-redesign.md) 的 DO 登记,四个字段齐全。
+- **页面。** 瀑布图和活动列表里,决定记录按 point 归位,画面与今天保持一致:`tool.*` 的拒绝是一行没有执行段的工具行;`model.retry` 是模型行上的退避;`context.compact` 进上下文行;`memory.*` 进活动列表,点开能回到链向的 run。不认识的点(比如将来新加、术语表还没登记的)显示成通用行,标签就是点名原文。
+- **`observe show`。** renderer 本来就不按记录名特殊处理,不用改;快照测试随新记录名更新。
+
+## 6. 旧数据
+
+不迁移。已经落盘的 `tool.rejected` 等六种记录照原样保留,读面不报错,页面显示成通用行(名字来自术语表;删掉之后就是原文),它们不再计入异常。产品的过期规则(各 30 天)照常清理。
+
+## 7. 之后:白盒化 §5 其余各族
+
+机制落地后,白盒化 §5 的每一族都只是「声明点 + 节点交 `Decision` + 术语表加词」,§5 表里给每族起的那些记录名(`agent.input.refused`、`admission.rejected`、`hook.decided`、`model.retry.stopped`、`inbox.skipped`、`schedule.rejected` …)不再使用。按以下顺序逐族开工,每族单独拍板:
+
+1. `model.retry` 补齐放弃的那几支(`give_up`:`max_attempts` `not_retryable` `aborted`;撞窗应急记成 `rewrite`)。
+2. hook 一族:`tool.preToolUse` / `tool.postToolUse` 的改写(`rewrite`)、fail-open(`degrade`);`agent.input.blocked` 换成 `input.userPromptSubmit` 的拒绝。
+3. 受理与 admission、收件闸门、定时、工具 lookup 的细分原因(`unloaded` `disabled` `deferred` `not_yet_available`,要让 `explainMissingTool` 返回原因码,给模型的话从原因码派生)。
+
+§6 因果、§7 诊断入账不走这套机制,另行处理。
+
+## 8. 验收
+
+1. `grep -rnE '"(tool\.rejected|tool\.call\.dropped|model\.retry\.scheduled|memory\.extract\.skipped|memory\.dream\.evaluated|context\.compact\.evaluated)"' packages/*/src` 没有输出。
+2. 原来那些决定点测试(`observability-decisions`、`observability-memory`、`loop-layers` 里相关的部分)改成断言 `decision` 记录,每条的 point / outcome / reason / by / links 与 §4 表一致;`tool.start` 分开了 `interrupted` 和 `aborted`;`tool.parse` 的三种原因各有一条测试。
+3. **放行不过线程。** 一次全部放行的工具调用,交给观测线程的 `tool.*` 决定是 0 次(在 handoff 上计数断言)。反证:把 `TOOL_LOOKUP.pass` 改成 `"record"`,这条测试变红。
+4. **别的输出不变。** 断言给模型的工具结果文字、`AgentEvent`、hook 通知的现有测试,断言一行都不改,照样通过。
+5. **术语表覆盖。** `DECISION_POINTS` 的每个 id 和每个原因在术语表里都有条目(base 的测试)。反证:声明里删掉一个原因的词,测试变红。
+6. **旧账本。** 用一个含六种旧记录的账本 fixture,session / run / 摘要几个路由都返回 200,页面加载不抛错,这六种记录不计入异常。
+7. **异常只按结局判。** `digestRun` 的异常计数来自 `ANOMALOUS_OUTCOMES`,文件里不出现任何点名;`tool.start` 的 skip 不计入异常(拍板 2)。
+8. **门禁。** `bun run typecheck`、`bun test`、`bun scripts/docs-lint.ts`、API 快照、分发门的退出码都是 0;推上去以后 CI 两个 runner 都绿。
+9. **画面。** 用无头 Chrome 截图演示 run:被拦的工具行、模型行上的重试退避、压缩判断、活动列表里的提取和整理,与改之前的截图逐项对得上。
+
+## 9. 涉及的文件
+
+- core:新增 `observability/decision.ts`;改 `loop/observe.ts`、`loop/run-turn.ts`、`compaction/observe.ts`、`compaction/pipeline.ts`、`memory/observe.ts`、`agent.ts`(两处记忆的门)、`observability/public.ts`。
+- base:`observe/digest.ts`、`observe/lexicon.ts`、`observe/page.html`、`observe/sessions.ts`(如果用到了异常的类别名)。
+- 测试:`packages/core/test/` 下的 `observability-decisions`、`observability-memory`、`observability-render`(及其快照)、`observability-projection`、`observability-runtime`、`observability-context`、`loop-layers`、`invariants`、`openai`;`packages/base/test/observe-serve.test.ts`。
+- 文档:[观测](../../design/observability.md) §7 的记录目录与「决定点」「记忆后台的门」两段;[观测白盒化](2026-11-03-observation-white-box.md) §5 表头注明记录名改由本条决定;本条实现后移进 `implemented/`。

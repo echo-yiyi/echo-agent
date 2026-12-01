@@ -21,10 +21,11 @@
 - **语义层的 canonical store 不是用户可换的端口**，只开字节面：`observation.store?: StorageDir` 决定文档放在哪（内存 / 别处），格式与提交语义仍是 core 的（§5）。in-memory 的 `CanonicalObservationStore` 只供参考一致性测试。「换成另一种数据库」的注入等真有使用方再拍（[记录](../decisions/implemented/2026-09-14-observation-document-store.md)决定 4）。
 - 面板长什么样归 UI，本文只说它读什么。
 
-**待拍板 / 实施中。** 两条，本文只指过去、不复述：
+**待拍板 / 实施中。** 三条，本文只指过去、不复述：
 
 - [观测的公开线](../decisions/proposed/2026-09-07-observation-public-face.md)——B 已于 2026-09-07 拍板（读面与 extension 发口公开、写面内部），**未实现**；本文按实现前的现状写。**本文是那条记录说的「形态的家」**：接口形状在这里，取舍留在记录里。
 - [观测白盒化](../decisions/proposed/2026-11-03-observation-white-box.md)——2026-11-08 拍板、分期实施中。**已落地**：上下文的构成（§7「用了什么」：`prompt.assembled`、`context.built` 的 metadata 档、压缩判断）；正文存储（`content` 档下送进模型的 system / 视图 / 工具 schema 存成 blob，可逐字节还原，§4、§5）；面板与 `observe show --context` 里看得到这些（§6）；记忆后台的门与写进去的正文（§7）。**还没有**：其余决定点的原因码、因果链、诊断入账。
+- [决定点交同一种 Decision](../decisions/proposed/2026-11-30-decision-points-one-record.md)——2026-11-30 拍板，**未实现**：所有决定点记成同一种 `decision` 记录，替换 §7 里的 `tool.rejected`、`tool.call.dropped`、`model.retry.scheduled`、`memory.extract.skipped`、`memory.dream.evaluated`、`context.compact.evaluated`；本文按实现前的现状写。
 
 **验收判据（机器可判）。** 现有门，全部已绿，改这一层时它们必须仍绿：
 
