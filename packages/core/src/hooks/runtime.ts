@@ -78,6 +78,12 @@ export type Interception<E extends LifecycleEventType> = {
   decision: "continue" | "block";
   reason?: string;
   event: LifecycleEventOf<E>;
+  /**
+   * 这次拦截里抛错 / 超时的 hook（2026-12-01）。fail-closed 的点（`preToolUse`）一出错就 block，这一项就是它；
+   * fail-open 的点出错当它没说话、接着跑后面的。没出错就没有这一项。调用方据此把「hook 出错」记成决定点的一支，
+   * 不必另接 `onHookFailure`。`error` 是异常原文，可能带路径，只该进 content 档。
+   */
+  failures?: readonly Readonly<{ hookId: string; error: string }>[];
 };
 
 /* ───────────────── HookContext ───────────────── */
@@ -380,25 +386,30 @@ async function runIntercept<E extends InterceptableType>(
     return { decision: "continue", event: current };
   }
 
+  // 出错的 hook 跟着结果交回调用方（决定点据此记「hook 出错」那一支）；没出错就不带这一项
+  const failures: { hookId: string; error: string }[] = [];
+  const withFailures = (r: Interception<E>): Interception<E> => (failures.length > 0 ? { ...r, failures } : r);
   for (const entry of list) {
     let result: HookResult | void;
     try {
       result = await withTimeout(entry.run(current as LifecycleEvent, { ...ctx, hookId: entry.id }), opts);
     } catch (e) {
       const failClosed = FAIL_CLOSED.has(eventType);
+      const error = errText(e);
+      failures.push({ hookId: entry.id, error });
       opts.onHookFailure?.({
         hookId: entry.id,
         event: eventType,
-        error: errText(e),
+        error,
         failClosed,
       });
       if (failClosed) {
-        // 模型可见的理由是固定短句：entry id、脚本路径、异常原文只走上面的 onHookFailure（review 2026-09-07）
-        return {
+        // 模型可见的理由是固定短句：entry id、脚本路径、异常原文只走 failures 与 onHookFailure（review 2026-09-07）
+        return withFailures({
           decision: "block",
           reason: "Blocked: a fail-closed hook failed to run",
           event: current,
-        };
+        });
       }
       continue; // fail-open：当它没说话
     }
@@ -408,11 +419,21 @@ async function runIntercept<E extends InterceptableType>(
       current = { ...current, ...(result.patch as object) } as LifecycleEventOf<E>;
     }
     if (result.decision === "block") {
-      return { decision: "block", reason: result.reason, event: current };
+      return withFailures({ decision: "block", reason: result.reason, event: current });
     }
   }
 
-  return { decision: "continue", event: current };
+  return withFailures({ decision: "continue", event: current });
+}
+
+/**
+ * 一次拦截里出错的 hook，拆成决定点要的两块：hookId 是标识，逗号连起来进 attrs 的 `failedHooks`；
+ * 异常原文可能带路径，进 note（只在 content 档）。没有 hook 出错是 null。
+ */
+export function hookFailuresOf(i: Readonly<{ failures?: Interception<LifecycleEventType>["failures"] }>): Readonly<{ attrs: { failedHooks: string }; note: string }> | null {
+  const failures = i.failures ?? [];
+  if (failures.length === 0) return null;
+  return { attrs: { failedHooks: failures.map((f) => f.hookId).join(",") }, note: failures.map((f) => `${f.hookId}: ${f.error}`).join("\n") };
 }
 
 function withTimeout<T>(p: Promise<T>, opts: HookRuntimeOptions): Promise<T> {

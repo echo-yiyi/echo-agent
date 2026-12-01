@@ -237,7 +237,10 @@ case "decision": {
    - 撞窗、应急压缩压成了:改写 · `recover`(换了上下文再来,不算重试;压缩自己的判断另有 `context.compact`);压不动或这一轮已应急过:放弃 · `recover_failed`;
    - 失败那一刻、或退避等着的时候 run 被停:跳过 · `aborted`——是谁停的,不是这道门放弃,不算异常。
    面板:模型行上「重试 N 次」与退避只数重试那几条,其余几支各标一个「结局 · 原因」;放弃算异常但不在步骤条上占格(§5)。验收:[失败之后的每个出口](../../../packages/core/test/observability-decisions.test.ts#test=模型调用失败之后每个出口各交一个-modelretry-决定重试-次数到顶-不可重试-应急压缩后再来-压不动-run-被停)。
-2. hook 一族:`tool.preToolUse` / `tool.postToolUse` 的改写(`rewrite`)、fail-open(`degrade`);`agent.input.blocked` 换成 `input.userPromptSubmit` 的拒绝。
+2. **已做(2026-12-01,用户拍板「按推荐」)** hook 一族,范围是 `preToolUse` / `postToolUse` / `userPromptSubmit` 三种。拍板的两条:
+   - **决定点经拦截结果知道 hook 出错**:公开类型 [`Interception`](../../../packages/core/src/hooks/runtime.ts#symbol=Interception) 加可选字段 `failures`(`{ hookId, error }[]`),运行时把抛错 / 超时的 hook 写进结果;此前出错只走一个没人接的 `onHookFailure` 回调,账本里一点痕迹都没有。没选「把 `onHookFailure` 接到一条单独的记录」:那样不知道出错发生在哪个点、哪次调用。
+   - **`agent.input.blocked` 删掉**,换成 `input.userPromptSubmit` 决定点(声明在 `agent-observe.ts`)的拒绝;给宿主的诊断 `user_prompt_blocked` 不动。旧数据不迁移。
+   各点的出口:`tool.preToolUse` 加改写 · `patched`(改了参数且合法)与拒绝 · `hook_failed`(这个点 fail-closed,出错按拦下处理,此前与 hook 主动拦下混在一起);`tool.postToolUse` 加改写 · `patched`、降级 · `bad_patch`(改出来的结果写坏、退回工具自己那份)与降级 · `hook_failed`(出错当它没说话);`input.userPromptSubmit` 是拒绝 · `blocked`、改写 · `patched`、降级 · `hook_failed`,放行不记。出错的 hookId 进 attrs 的 `failedHooks`,异常原文只进 content 档的 `note`;改动前后的参数 / 结果 / 话是正文,不进决定。面板:工具行上只有拒绝与跳过算「被拦 / 没启动」,改写与降级在行上另标、调用照常。不在这一步:`contextBeforeBuild`、`stop`、`preCompact` 三种 hook 的改写与出错,以及只通知不拦截的 hook 出错。验收:[拦截结果带上出错的 hook](../../../packages/core/test/observability-decisions.test.ts#test=拦截结果带上出错的-hookfail-open-出错当它没说话接着跑后面的fail-closed-出错即拦下没出错就没有-failures)、[工具的两道 hook](../../../packages/core/test/observability-decisions.test.ts#test=工具的两道-hook改了参数-结果是改写pretooluse-出错是拒绝hookfailedposttooluse-改坏或出错是降级出错原文只在-content-档)、[userPromptSubmit](../../../packages/core/test/observability-decisions.test.ts#test=userpromptsubmit拦下是-inputuserpromptsubmit-的拒绝不再有-agentinputblocked改了这句话是改写出错是降级原话照进-transcript)。
 3. 受理与 admission、收件闸门、定时、工具 lookup 的细分原因(`unloaded` `disabled` `deferred` `not_yet_available`,要让 `explainMissingTool` 返回原因码,给模型的话从原因码派生)。
 
 §6 因果、§7 诊断入账不走这套机制,另行处理。

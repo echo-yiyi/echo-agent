@@ -4,7 +4,7 @@ import { MAX_PROJECTED_THINKING_BYTES, MODEL_RETRY, TOOL_PARSE, loopFactDescript
 import { decide } from "../src/observability/decision.ts";
 import { MAX_PROJECTED_TEXT_BYTES, estimatePayloadBytes } from "../src/observability/projection.ts";
 import { projectCompactionFact } from "../src/compaction/observe.ts";
-import { projectAgentFact } from "../src/agent-observe.ts";
+import { INPUT_USER_PROMPT_SUBMIT, projectAgentFact } from "../src/agent-observe.ts";
 import { factSinkToThread, noopFactSink, type CapabilityFactDescriptor, type CapabilityFactSink, type ObservationFactScope } from "../src/observability/fact-sink.ts";
 import { freezeSinkIdentity, ingestFact, ingestFactFailure } from "../src/observability/thread-host.ts";
 import { InMemoryCanonicalObservationStore } from "../src/observability/store.ts";
@@ -158,7 +158,9 @@ describe("循环事实逐 kind 固定投影（metadata 档）", () => {
     const accepted = projectAgentFact({ kind: "input_accepted", inputId: "in-a", channel: "steer", runId: "run:t", turnId: "r/1#1", at: 1 }, "metadata")!;
     expect([accepted.name, accepted.attributes]).toEqual(["agent.input.accepted", { inputId: "in-a", channel: "steer", runId: "run:t", turnId: "r/1#1" }]);
     expect(projectAgentFact({ kind: "input_returned", inputId: "in-b", channel: "followUp", reason: "run 结束", at: 1 }, "metadata")!.name).toBe("agent.input.returned");
-    expect(projectAgentFact({ kind: "input_blocked", inputId: "in-c", channel: "human", at: 1 }, "metadata")!.name).toBe("agent.input.blocked");
+    // 被 userPromptSubmit 拦下的输入：input.userPromptSubmit 决定点的拒绝（2026-12-01 起取代 agent.input.blocked）
+    const blocked = projectAgentFact({ kind: "decision", decision: decide({ point: INPUT_USER_PROMPT_SUBMIT, outcome: "reject", reason: "blocked", by: "hook", attrs: { channel: "human", inputId: "in-c" } }), at: 1 }, "metadata")!;
+    expect([blocked.name, blocked.attributes]).toEqual(["decision", { channel: "human", inputId: "in-c", point: "input.userPromptSubmit", outcome: "reject", reason: "blocked", by: "hook" }]);
   });
 
   test("压缩失败：阶段名是标识 metadata 档就记，第三方阶段的错误消息只在 content 档进 body", () => {

@@ -40,14 +40,20 @@ export const LOOP_INSTRUMENTATION = { name: "echo.loop", version: "2" } as const
 export const TOOL_LOOKUP = { id: "tool.lookup", reasons: ["not_found", "not_visible"], pass: "drop" } as const satisfies DecisionPoint;
 /** 修参归一并冻结：模型给的参数不合法。 */
 export const TOOL_ARGUMENTS = { id: "tool.arguments", reasons: ["bad_params"], pass: "drop" } as const satisfies DecisionPoint;
-/** preToolUse hook：拦下，或改出来的参数不合法。 */
-export const TOOL_PRE_TOOL_USE = { id: "tool.preToolUse", reasons: ["blocked", "bad_params"], pass: "drop" } as const satisfies DecisionPoint;
+/**
+ * preToolUse hook（fail-closed）：拒绝 · `blocked`（hook 拦下）/ `bad_params`（改出来的参数不合法）/ `hook_failed`（hook 出错，
+ * 按拦下处理）；改写 · `patched`（改了参数且合法，2026-12-01）。改动前后的参数是正文，不进决定。
+ */
+export const TOOL_PRE_TOOL_USE = { id: "tool.preToolUse", reasons: ["blocked", "bad_params", "hook_failed", "patched"], pass: "drop" } as const satisfies DecisionPoint;
 /** 授权：拒绝（策略 / 人 / 超时）、等人时被撤掉、等授权时 run 被中止。 */
 export const TOOL_PERMISSION = { id: "tool.permission", reasons: ["denied", "cancelled", "aborted"], pass: "drop" } as const satisfies DecisionPoint;
 /** 启动前：run 停了、被中断、插话改了方向——系统没去跑它，记 `skip`。 */
 export const TOOL_START = { id: "tool.start", reasons: ["aborted", "interrupted", "superseded"], pass: "drop" } as const satisfies DecisionPoint;
-/** postToolUse hook：工具跑过了，结果被拦下换成拦截原因。 */
-export const TOOL_POST_TOOL_USE = { id: "tool.postToolUse", reasons: ["blocked"], pass: "drop" } as const satisfies DecisionPoint;
+/**
+ * postToolUse hook（fail-open），工具已经跑过：拒绝 · `blocked`（结果被拦下换成拦截原因）；改写 · `patched`（改了结果）；
+ * 降级 · `bad_patch`（改出来的结果写坏了，退回工具自己的那份）/ `hook_failed`（hook 出错，当它没说话，2026-12-01）。
+ */
+export const TOOL_POST_TOOL_USE = { id: "tool.postToolUse", reasons: ["blocked", "patched", "bad_patch", "hook_failed"], pass: "drop" } as const satisfies DecisionPoint;
 /** 方言把模型要的一个调用丢了：参数 JSON 不可解析、到最后都没有名字、无主的片段。它不进定稿、也就不进 transcript。 */
 export const TOOL_PARSE = { id: "tool.parse", reasons: ["bad_json", "no_name", "orphan_fragment"], pass: "drop" } as const satisfies DecisionPoint;
 

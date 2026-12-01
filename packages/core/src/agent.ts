@@ -22,7 +22,7 @@ import {
   type MemoryFact,
   type MemorySettleResult,
 } from "./memory/observe.ts";
-import { decide } from "./observability/decision.ts";
+import { decide, type Decision } from "./observability/decision.ts";
 import type { CapabilityFactSink } from "./observability/fact-sink.ts";
 import { memoryHostOf } from "./memory/host-wiring.ts";
 import { MemoryChannel } from "./memory/channel.ts";
@@ -42,7 +42,8 @@ import { attachTaskObserver, taskFactDescriptor } from "./task/observe.ts";
 import { scheduleFactDescriptor } from "./schedule/observe.ts";
 import { loopFactDescriptor, loopProbeFor } from "./loop/observe.ts";
 import { compactionFactDescriptor } from "./compaction/observe.ts";
-import { agentFactDescriptor, probeAgent, type AgentProbe } from "./agent-observe.ts";
+import { agentFactDescriptor, INPUT_USER_PROMPT_SUBMIT, probeAgent, type AgentProbe } from "./agent-observe.ts";
+import { hookFailuresOf } from "./hooks/runtime.ts";
 import type { ObservationValue, RuntimePhase, SubloopRunSource } from "./observability/types.ts";
 import type { ObservableStateInput } from "./observability/worker-protocol.ts";
 import { HookRuntime, type HookContext, type HookOrigin, type LifecycleEventListener } from "./hooks/runtime.ts";
@@ -2835,16 +2836,24 @@ export class Agent {
       }
       const text = textOf(m);
       const r = await this.hooks.intercept({ type: "userPromptSubmit", text, source }, this.hookContext("user"));
+      // 这道门（`INPUT_USER_PROMPT_SUBMIT`）每条输入交一个决定：拦下 / 改了这句话 / hook 出错当它没说话 / 放行（不记）。
+      // 输入是哪条、走哪个口是标识进 attrs；hook 给的理由与出错原文进 note（只在 content 档）；改动前后的话是正文，不进决定
+      const inputId = inputIdOf(m);
+      const failed = hookFailuresOf(r);
+      const attrs = { channel: source, ...(inputId !== undefined ? { inputId } : {}), ...failed?.attrs };
+      const decided = (decision: Decision): void => probeAgent(this.agentProbeNow(), { kind: "decision", decision });
       if (r.decision === "block") {
         blocked += 1;
-        const inputId = inputIdOf(m);
-        probeAgent(this.agentProbeNow(), { kind: "input_blocked", channel: source, ...(inputId !== undefined ? { inputId } : {}) });
+        decided(decide({ point: INPUT_USER_PROMPT_SUBMIT, outcome: "reject", reason: "blocked", by: "hook", attrs, ...(r.reason !== undefined ? { note: r.reason } : {}) }));
         this.reportDiagnostic({
           code: "user_prompt_blocked",
           message: `userPromptSubmit（${source}）被 hook 拦下，未进 transcript：${r.reason ?? "无理由"}`,
         });
         continue;
       }
+      if (r.event.text !== text) decided(decide({ point: INPUT_USER_PROMPT_SUBMIT, outcome: "rewrite", reason: "patched", by: "hook", attrs, ...(failed !== null ? { note: failed.note } : {}) }));
+      else if (failed !== null) decided(decide({ point: INPUT_USER_PROMPT_SUBMIT, outcome: "degrade", reason: "hook_failed", by: "hook", attrs, note: failed.note }));
+      else decided(decide({ point: INPUT_USER_PROMPT_SUBMIT, outcome: "pass", attrs }));
       admitted.push(r.event.text === text ? m : withUserText(m, r.event.text));
     }
     return { admitted, blocked };

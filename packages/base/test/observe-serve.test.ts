@@ -452,7 +452,7 @@ const EMITTED_RECORD_NAMES = [
   "agent.loop.started", "agent.loop.ended", "agent.message.appended", "agent.queue.updated", "agent.phase.changed", "agent.equipment.changed", "agent.state",
   "decision", "permission.wait", "context.compact.failed",
   "context.built", "prompt.assembled",
-  "agent.input.accepted", "agent.input.returned", "agent.input.blocked",
+  "agent.input.accepted", "agent.input.returned",
   "agent.resource.changed",
   "reply.execute", "turn.execute", "attempt.execute", "context.compact",
   "model.generate", "model.generate.delta", "model.usage",

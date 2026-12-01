@@ -24,7 +24,7 @@
 
 import { agentError, errText, type AgentError } from "../errors.ts";
 import type { createCompactor } from "../compaction/pipeline.ts";
-import type { HookWorkset } from "../hooks/runtime.ts";
+import { hookFailuresOf, type HookWorkset } from "../hooks/runtime.ts";
 import { deepFreezePlain, normalizeVerdict } from "../permission/ledger.ts";
 import type { PermissionVerdict } from "../permission/types.ts";
 import type { AgentMessage, AssistantMessage, ToolResultMessage, ToolUseBlock } from "../messages.ts";
@@ -562,9 +562,14 @@ async function runOneTool(
     { type: "preToolUse", toolCallId: use.id, toolName: use.name, params },
     config.hookContext,
   );
+  const preFailed = hookFailuresOf(pre);
+  const preAttrs = { ...subject.attrs, ...preFailed?.attrs };
   if (pre.decision === "block") {
     const reason = pre.reason ?? "Blocked by a hook";
-    probe({ kind: "decision", decision: decide({ point: TOOL_PRE_TOOL_USE, outcome: "reject", reason: "blocked", by: "hook", ...subject, note: reason }) }, turnId);
+    // fail-closed：hook 出错也走到这里（运行时按拦下处理）。有 failures 就记 hook_failed，与 hook 主动拦下分开；
+    // 给模型的话不变（固定短句），出错原文只进 note
+    const why = preFailed === null ? "blocked" : "hook_failed";
+    probe({ kind: "decision", decision: decide({ point: TOOL_PRE_TOOL_USE, outcome: "reject", reason: why, by: "hook", attrs: preAttrs, links: subject.links, note: preFailed?.note ?? reason }) }, turnId);
     await notify(hooks, config, { type: "toolUseDenied", toolCallId: use.id, toolName: use.name, by: "hook", reason });
     return toolResultMessage(use.id, use.name, reason, true);
   }
@@ -578,8 +583,9 @@ async function runOneTool(
       await notify(hooks, config, { type: "toolUseFailed", toolCallId: use.id, toolName: use.name, cause: "bad_params", message });
       return toolResultMessage(use.id, use.name, message, true);
     }
+    // hook 改了参数、改出来的合法：改写（改动前后的参数是正文，不进决定）
+    probe({ kind: "decision", decision: decide({ point: TOOL_PRE_TOOL_USE, outcome: "rewrite", reason: "patched", by: "hook", ...subject }) }, turnId);
   } else {
-    // hook 改了参数（合法）是改写，归 hook 一族、还没记（决策记录 §7）；没改才是放行
     probe({ kind: "decision", decision: decide({ point: TOOL_PRE_TOOL_USE, outcome: "pass", ...subject }) }, turnId);
   }
 
@@ -742,10 +748,13 @@ async function runOneTool(
   // 照样入账送模，按 ABI 写 block 的 hook 一个字都不生效。patch 在 block 之前已经合并（runtime.ts 先合 patch 再判
   // block），所以同时返回 patch + block 的 hook 脱敏那半仍生效，但入账的只有 block 的 reason。
   // 工具已经跑过（tool_execution_start 发过了），所以这里要补 tool_execution_end 把事件配对收口。
+  const postFailed = hookFailuresOf(post);
+  const postAttrs = { ...subject.attrs, ...postFailed?.attrs };
   if (post.decision === "block") {
     const reason = post.reason ?? "Blocked by a hook";
-    // 工具已经跑过：这条拦截发生在 tool_started 之后、tool_ended 之前，结果被换成了拦截原因
-    probe({ kind: "decision", decision: decide({ point: TOOL_POST_TOOL_USE, outcome: "reject", reason: "blocked", by: "hook", ...subject, note: reason }) }, turnId);
+    // 工具已经跑过：这条拦截发生在 tool_started 之后、tool_ended 之前，结果被换成了拦截原因。
+    // 之前有 hook 出错（fail-open 当它没说话）的，出错的 id 记在 attrs
+    probe({ kind: "decision", decision: decide({ point: TOOL_POST_TOOL_USE, outcome: "reject", reason: "blocked", by: "hook", attrs: postAttrs, links: subject.links, note: reason }) }, turnId);
     await notify(hooks, config, { type: "toolUseDenied", toolCallId: use.id, toolName: use.name, by: "hook", reason });
     const denied: AgentToolResult = { content: reason, isError: true, metadata: null };
     probe({ kind: "tool_ended", toolCallId: use.id, toolName: use.name, result: denied }, turnId);
@@ -755,8 +764,16 @@ async function runOneTool(
   // hook 改写出来的结果同样验形。写坏的（null、content 不是字符串）当这条 hook 没说话、用工具自己的那份：
   // postToolUse 是 fail-open，一条写坏的 patch 不能打死这个 run，更不能进 transcript
   const finalResult = toolResultProblem(post.event.result) === null ? post.event.result : result;
-  // 改写结果、写坏了退回工具自己的那份，归 hook 一族、还没记（决策记录 §7）；原样过的才是放行
-  if (post.event.result === result) probe({ kind: "decision", decision: decide({ point: TOOL_POST_TOOL_USE, outcome: "pass", ...subject }) }, turnId);
+  // 每次调用只交一个决定，先看结果怎么样了：改了且合法是改写；改了但写坏、退回工具自己那份是降级；
+  // 没改但有 hook 出错（当它没说话）也是降级；都没有才是放行。出错的 hook 在 attrs / note 里
+  if (post.event.result !== result) {
+    const patched = finalResult !== result;
+    probe({ kind: "decision", decision: decide({ point: TOOL_POST_TOOL_USE, outcome: patched ? "rewrite" : "degrade", reason: patched ? "patched" : "bad_patch", by: "hook", attrs: postAttrs, links: subject.links, ...(postFailed !== null ? { note: postFailed.note } : {}) }) }, turnId);
+  } else if (postFailed !== null) {
+    probe({ kind: "decision", decision: decide({ point: TOOL_POST_TOOL_USE, outcome: "degrade", reason: "hook_failed", by: "hook", attrs: postAttrs, links: subject.links, note: postFailed.note }) }, turnId);
+  } else {
+    probe({ kind: "decision", decision: decide({ point: TOOL_POST_TOOL_USE, outcome: "pass", ...subject }) }, turnId);
+  }
 
   probe({ kind: "tool_ended", toolCallId: use.id, toolName: use.name, result: finalResult }, turnId);
   await emit({ type: "tool_execution_end", toolCallId: use.id, toolName: use.name, result: finalResult });

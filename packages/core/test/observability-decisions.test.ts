@@ -421,3 +421,87 @@ test("模型调用失败之后每个出口各交一个 model.retry 决定：重�
   ]);
   expect(stopped.result.result.kind).toBe("aborted");
 });
+
+/* ── hook 一族（2026-12-01）：拦截结果带上出错的 hook；改写、出错各是决定点的一支 ── */
+
+const HOOK_CTX = { origin: "model", hookId: "test" } as const;
+
+test("拦截结果带上出错的 hook：fail-open 出错当它没说话、接着跑后面的；fail-closed 出错即拦下；没出错就没有 failures", async () => {
+  const result = { content: "x", isError: false, metadata: null };
+  const open = new HookRuntime();
+  open.on("postToolUse", () => {
+    throw new Error("boom at /secret/path");
+  }, { id: "bad" });
+  open.on("postToolUse", () => ({ patch: { result: { ...result, content: "patched" } } }), { id: "good" });
+  const r1 = await open.intercept({ type: "postToolUse", toolCallId: "c1", toolName: "t", params: {}, result }, HOOK_CTX);
+  expect([r1.decision, r1.failures, r1.event.result.content]).toEqual(["continue", [{ hookId: "bad", error: "boom at /secret/path" }], "patched"]);
+
+  const closed = new HookRuntime();
+  closed.on("preToolUse", () => {
+    throw new Error("guard crashed");
+  }, { id: "guard" });
+  const r2 = await closed.intercept({ type: "preToolUse", toolCallId: "c1", toolName: "t", params: {} }, HOOK_CTX);
+  expect([r2.decision, r2.reason, r2.failures]).toEqual(["block", "Blocked: a fail-closed hook failed to run", [{ hookId: "guard", error: "guard crashed" }]]);
+
+  const fine = new HookRuntime();
+  fine.on("preToolUse", () => undefined, { id: "noop" });
+  expect("failures" in (await fine.intercept({ type: "preToolUse", toolCallId: "c1", toolName: "t", params: {} }, HOOK_CTX))).toBe(false);
+});
+
+test("工具的两道 hook：改了参数 / 结果是改写，preToolUse 出错是拒绝（hook_failed），postToolUse 改坏或出错是降级；出错原文只在 content 档", async () => {
+  type Case = Readonly<{ name: string; setup: (hooks: HookRuntime) => void; expected: readonly [string, string, string]; ran: number; failedHooks?: string }>;
+  const cases: Case[] = [
+    { name: "pre patch", setup: (h) => void h.on("preToolUse", () => ({ patch: { params: { from: "hook" } } }), { id: "p" }), expected: ["tool.preToolUse", "rewrite", "patched"], ran: 1 },
+    { name: "pre throws", setup: (h) => void h.on("preToolUse", () => { throw new Error("guard crashed at /secret"); }, { id: "guard" }), expected: ["tool.preToolUse", "reject", "hook_failed"], ran: 0, failedHooks: "guard" },
+    { name: "post patch", setup: (h) => void h.on("postToolUse", (e) => ({ patch: { result: { ...e.result, content: "redacted" } } }), { id: "p" }), expected: ["tool.postToolUse", "rewrite", "patched"], ran: 1 },
+    { name: "post bad patch", setup: (h) => void h.on("postToolUse", () => ({ patch: { result: { content: 42 } as never } }), { id: "p" }), expected: ["tool.postToolUse", "degrade", "bad_patch"], ran: 1 },
+    { name: "post throws", setup: (h) => void h.on("postToolUse", () => { throw new Error("redactor crashed at /secret"); }, { id: "redactor" }), expected: ["tool.postToolUse", "degrade", "hook_failed"], ran: 1, failedHooks: "redactor" },
+  ];
+  for (const c of cases) {
+    for (const capture of ["metadata", "content"] as const) {
+      const ran = { n: 0 };
+      const { echo } = await echoWith({ turns: [toolTurn("c1", "ping", {}), textTurn("ok")], tools: [ping(ran)], capture });
+      c.setup(agentOf(echo).hooks);
+      const r = await echo.send("go");
+      expect(ran.n, c.name).toBe(c.ran);
+      const decided = toolDecisions(await recordsOf(echo, r.runId));
+      expect(decided.map((e) => [e.attributes.point, e.attributes.outcome, e.attributes.reason]), c.name).toEqual([[...c.expected]]);
+      expect([decided[0]!.attributes.by, decided[0]!.attributes.failedHooks], c.name).toEqual(["hook", c.failedHooks]);
+      // 出错原文可能带路径：metadata 档一个字都不带，content 档在 note 里
+      const body = JSON.stringify(decided[0]!.body);
+      if (c.failedHooks !== undefined) expect(body.includes("/secret"), `${c.name} ${capture}`).toBe(capture === "content");
+      else expect(body).not.toContain("/secret");
+    }
+  }
+});
+
+test("userPromptSubmit：拦下是 input.userPromptSubmit 的拒绝（不再有 agent.input.blocked），改了这句话是改写，出错是降级、原话照进 transcript", async () => {
+  /** 这道门在受理时判：挂在当时的 run 上，或是 run 之外的活动——两处都找。 */
+  const decisionsOf = async (echo: Echo, stateDir: string, runId: string) => {
+    await echo.observations.flush();
+    const reader = await openObservationReader({ stateRoot: stateDir });
+    try {
+      const lookup = await reader.getRun(runId);
+      const inRun = lookup.kind === "found" ? lookup.observation.records : [];
+      const all = [...inRun, ...(await reader.recentActivity({ limit: 500 }))];
+      expect(all.some((e) => e.name === "agent.input.blocked")).toBe(false);
+      return all.filter((e) => e.name === "decision" && e.attributes.point === "input.userPromptSubmit").map((e) => [e.attributes.outcome, e.attributes.reason, e.attributes.channel, e.attributes.failedHooks]);
+    } finally {
+      await reader.close();
+    }
+  };
+  const cases: [string, (h: HookRuntime) => void, (string | undefined)[], string][] = [
+    ["block", (h) => void h.on("userPromptSubmit", () => ({ decision: "block" as const, reason: "不收这个" }), { id: "gate" }), ["reject", "blocked", "human", undefined], ""],
+    ["patch", (h) => void h.on("userPromptSubmit", (e) => ({ patch: { text: `${e.text}（已改）` } }), { id: "gate" }), ["rewrite", "patched", "human", undefined], "go（已改）"],
+    ["throw", (h) => void h.on("userPromptSubmit", () => { throw new Error("gate crashed"); }, { id: "gate" }), ["degrade", "hook_failed", "human", "gate"], "go"],
+  ];
+  for (const [name, setup, expected, inTranscript] of cases) {
+    const { echo, stateDir } = await echoWith({ turns: [textTurn("ok")] });
+    setup(agentOf(echo).hooks);
+    const r = await echo.send("go");
+    expect(await decisionsOf(echo, stateDir, r.runId), name).toEqual([expected]);
+    const firstUser = agentOf(echo).messages.find((m) => m.role === "user");
+    if (inTranscript === "") expect(firstUser, name).toBeUndefined();
+    else expect((firstUser?.content as { text: string }[] | undefined)?.[0]?.text, name).toBe(inTranscript);
+  }
+});

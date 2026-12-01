@@ -13,8 +13,19 @@ import type { AgentLifecyclePhase, RestoredReason } from "./agent.ts";
 import type { ResourceChange } from "./events.ts";
 import type { CapabilityFactDescriptor, CapabilityFactSink, ObservationFactProjection } from "./observability/fact-sink.ts";
 import type { ObservationCapturePolicy } from "./observability/types.ts";
+import { projectDecision, type Decision, type DecisionPoint } from "./observability/decision.ts";
 
-export const AGENT_INSTRUMENTATION = { name: "echo.agent", version: "1" } as const;
+export const AGENT_INSTRUMENTATION = { name: "echo.agent", version: "2" } as const;
+
+/**
+ * userPromptSubmit hook（fail-open）对一条用户输入判了什么（决定点，2026-12-01）：拒绝 · `blocked`（拦下，没进 transcript）；
+ * 改写 · `patched`（改了这句话，改后的进 transcript）；降级 · `hook_failed`（hook 出错，当它没说话）。放行不记——
+ * 进了 transcript 的输入有 `agent.message.appended`。取代此前的 `agent.input.blocked`。
+ */
+export const INPUT_USER_PROMPT_SUBMIT = { id: "input.userPromptSubmit", reasons: ["blocked", "patched", "hook_failed"], pass: "drop" } as const satisfies DecisionPoint;
+
+/** Agent 自身声明的决定点（公开读面 `DECISION_POINTS` 从这里汇总）。 */
+export const AGENT_DECISION_POINTS: readonly DecisionPoint[] = [INPUT_USER_PROMPT_SUBMIT];
 
 export type AgentFactBody =
   /**
@@ -31,12 +42,13 @@ export type AgentFactBody =
   /**
    * 一条输入的终态之外的两拍（2026-11-05，docs/decisions/implemented/2026-11-05-input-lifecycle.md）。每条收下的输入恰好落在三处之一：
    * **进 transcript**（`agent.message.appended` 带 inputId，引出的那一轮的 `turn_started.inputs` 里有它）、
-   * **交还**（`input_returned`：run 收尾时还在队列里，正文交回给壳）、**被拦下**（`input_blocked`：userPromptSubmit hook 说不）。
+   * **交还**（`input_returned`：run 收尾时还在队列里，正文交回给壳）、**被拦下**（`INPUT_USER_PROMPT_SUBMIT` 的拒绝：userPromptSubmit hook 说不）。
    * `input_accepted` 只给排队的两种（steer / followUp）：prompt 的输入当场就进 transcript。`turnId` 是收下时开着的那个 turn。
    */
   | { kind: "input_accepted"; inputId: string; channel: "steer" | "followUp"; runId: string; turnId?: string }
   | { kind: "input_returned"; inputId?: string; channel: "steer" | "followUp"; reason: string }
-  | { kind: "input_blocked"; inputId?: string; channel: "human" | "steer" | "followUp" }
+  /** Agent 上的决定点（`INPUT_USER_PROMPT_SUBMIT`）。投影是观测的唯一一份（`projectDecision`）。 */
+  | { kind: "decision"; decision: Decision }
   /**
    * 这个 run 的 prompt 是怎么拼成的（2026-11-08，观测白盒化 §3.2）：每一段的名字、order、载体、谁注册的、
    * 渲染出来有字 / 空 / 抛错、送出去的字符数，插值用到的变量名，system 拼起来的总长。每个 run 组装一次就记一次。
@@ -88,11 +100,8 @@ export function projectAgentFact(fact: AgentFact, policy: ObservationCapturePoli
       if (fact.inputId !== undefined) attrs.inputId = fact.inputId;
       return { ...base, kind: "event", name: "agent.input.returned", scope: {}, attributes: attrs, body: { ...attrs } };
     }
-    case "input_blocked": {
-      const attrs: Record<string, string> = { channel: fact.channel };
-      if (fact.inputId !== undefined) attrs.inputId = fact.inputId;
-      return { ...base, kind: "event", name: "agent.input.blocked", scope: {}, attributes: attrs, body: { ...attrs } };
-    }
+    case "decision":
+      return projectDecision(fact.decision, { occurredAt: fact.at, scope: {} }, policy);
     case "prompt_assembled": {
       const failed = fact.sections.filter((s) => s.status === "failed").length;
       const attributes = { sections: fact.sections.length, chars: fact.chars, failed };

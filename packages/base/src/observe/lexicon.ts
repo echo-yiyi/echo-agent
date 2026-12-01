@@ -150,7 +150,6 @@ export const RECORD_TERMS: Readonly<Record<string, Term>> = {
   "agent.queue.updated": { zh: "队列变化", en: "agent.queue.updated", tone: "neutral", hint: "steering / followUp / inbox 队列长度" },
   "agent.input.accepted": { zh: "收下输入", en: "agent.input.accepted", tone: "neutral", hint: "跑的中途收下一条 steer / followUp；它引出的那一轮的 turn.execute 里 inputs 有同一个 inputId" },
   "agent.input.returned": { zh: "输入交还", en: "agent.input.returned", tone: "caution", hint: "收下了但 run 收尾时还没来得及处理：正文交还给壳，不带进下一个 run" },
-  "agent.input.blocked": { zh: "输入被拦", en: "agent.input.blocked", tone: "caution", hint: "userPromptSubmit hook 拦下，没进 transcript" },
   "agent.resource.changed": { zh: "资源变化", en: "agent.resource.changed", tone: "neutral", hint: "工具 / skill / MCP 注册或卸载" },
   "agent.custom_event": { zh: "自定义事件", en: "agent.custom_event", tone: "neutral", hint: "上层 agent 的领域事件，metadata 档 body 恒空" },
   "observation.gap": { zh: "记录缺口", en: "observation.gap", tone: "caution", hint: "这段 seq 的记录没能进账本；reason 说为什么" },
@@ -207,15 +206,16 @@ export const DECISION_OUTCOMES: Readonly<Record<string, Term>> = {
 export const DECISION_POINTS: Readonly<Record<string, Term>> = {
   "tool.lookup": { zh: "找工具", en: "tool.lookup", tone: "neutral", hint: "在本轮的工具快照里找模型点的名字：不存在，或存在但模型不该点" },
   "tool.arguments": { zh: "工具参数", en: "tool.arguments", tone: "neutral", hint: "把模型给的参数修参归一并冻结：过不了这个工具的校验就拒绝" },
-  "tool.preToolUse": { zh: "preToolUse 钩子", en: "tool.preToolUse", tone: "neutral", hint: "执行前的 hook：拦下这次调用，或改出来的参数不合法" },
+  "tool.preToolUse": { zh: "preToolUse 钩子", en: "tool.preToolUse", tone: "neutral", hint: "执行前的 hook：拦下这次调用、改了参数，或 hook 自己出错（这个点出错按拦下处理）" },
   "tool.permission": { zh: "工具授权", en: "tool.permission", tone: "neutral", hint: "授权这一步：策略、人或超时拒绝，等人时被撤掉，等授权时 run 被中止；by 是谁做的决定" },
   "tool.start": { zh: "工具启动", en: "tool.start", tone: "neutral", hint: "启动前的最后一刻：run 停了、被中断、插话改了方向，系统没去跑它（跳过，不算异常）" },
-  "tool.postToolUse": { zh: "postToolUse 钩子", en: "tool.postToolUse", tone: "neutral", hint: "工具跑过之后的 hook：拦下结果，换成拦截原因交回模型" },
+  "tool.postToolUse": { zh: "postToolUse 钩子", en: "tool.postToolUse", tone: "neutral", hint: "工具跑过之后的 hook：拦下结果、改了结果，或改坏了 / 自己出错而被当作没说话" },
   "tool.parse": { zh: "解析工具调用", en: "tool.parse", tone: "neutral", hint: "方言把模型要的调用丢了：它不进定稿、不执行；参数原文只在 content 档" },
   "model.retry": { zh: "模型重试", en: "model.retry", tone: "neutral", hint: "一次模型调用失败后怎么办：重试、撞窗后应急压缩再来、放弃，或 run 已被停；失败那次的错误码在 errorCode，退避画在同一个模型行上" },
   "context.compact": { zh: "压缩判断", en: "context.compact", tone: "neutral", hint: "判一次要不要压：没到线就放行，几种跳过，或开压；带当时的占用、触发线与目标" },
   "memory.extract": { zh: "记忆提取", en: "memory.extract", tone: "neutral", hint: "回复收尾后要不要起一次记忆提取：只记没起的原因，起了的提取自己是一个 run" },
   "memory.dream": { zh: "记忆整理", en: "memory.dream", tone: "neutral", hint: "回到空闲后对每一层判要不要整理：开整（链到那次整理的 run）或跳过的原因" },
+  "input.userPromptSubmit": { zh: "userPromptSubmit 钩子", en: "input.userPromptSubmit", tone: "neutral", hint: "一条用户输入进 transcript 之前的 hook：拦下、改了这句话，或 hook 自己出错而被当作没说话" },
 };
 
 export const DECISION_REASONS: Readonly<Record<string, Readonly<Record<string, Term>>>> = {
@@ -229,6 +229,8 @@ export const DECISION_REASONS: Readonly<Record<string, Readonly<Record<string, T
   "tool.preToolUse": {
     blocked: { zh: "hook 拦下", en: "blocked", tone: "caution", hint: "preToolUse hook 返回 block，拦截原因交回模型" },
     bad_params: { zh: "hook 改坏了参数", en: "bad_params", tone: "caution", hint: "hook 改出来的参数过不了校验；参数是 hook 改坏的，不是模型给坏的" },
+    hook_failed: { zh: "hook 出错", en: "hook_failed", tone: "critical", hint: "preToolUse hook 抛错或超时；这个点是 fail-closed，出错按拦下处理，出错的 hook 在 failedHooks" },
+    patched: { zh: "hook 改了参数", en: "patched", tone: "info", hint: "preToolUse hook 改了参数、改出来的合法，按改后的执行；改动前后的参数不进这条记录" },
   },
   "tool.permission": {
     denied: { zh: "不予授权", en: "denied", tone: "caution", hint: "策略、人或超时拒绝了这次调用；谁拒的看 by，理由在说明里" },
@@ -242,6 +244,14 @@ export const DECISION_REASONS: Readonly<Record<string, Readonly<Record<string, T
   },
   "tool.postToolUse": {
     blocked: { zh: "hook 拦下结果", en: "blocked", tone: "caution", hint: "postToolUse hook 返回 block：工具已经跑过，结果换成拦截原因" },
+    patched: { zh: "hook 改了结果", en: "patched", tone: "info", hint: "postToolUse hook 改了工具结果，送进对话的是改后的那份" },
+    bad_patch: { zh: "hook 改坏了结果", en: "bad_patch", tone: "caution", hint: "hook 改出来的结果形状不对，当它没说话，送进对话的是工具自己的那份" },
+    hook_failed: { zh: "hook 出错", en: "hook_failed", tone: "caution", hint: "postToolUse hook 抛错或超时；这个点是 fail-open，当它没说话，出错的 hook 在 failedHooks" },
+  },
+  "input.userPromptSubmit": {
+    blocked: { zh: "hook 拦下", en: "blocked", tone: "caution", hint: "userPromptSubmit hook 拦下了这句话，它没进 transcript；给宿主另有诊断 user_prompt_blocked" },
+    patched: { zh: "hook 改了这句话", en: "patched", tone: "info", hint: "userPromptSubmit hook 改了这句话，进 transcript 的是改后的；改动前后的话不进这条记录" },
+    hook_failed: { zh: "hook 出错", en: "hook_failed", tone: "caution", hint: "userPromptSubmit hook 抛错或超时；这个点是 fail-open，当它没说话，原话照进 transcript" },
   },
   "tool.parse": {
     bad_json: { zh: "参数不可解析", en: "bad_json", tone: "caution", hint: "参数的 JSON 解析不了，这个调用被丢掉" },

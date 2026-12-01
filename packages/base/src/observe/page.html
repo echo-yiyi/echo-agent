@@ -917,7 +917,7 @@ function buildRows(vm) {
   const toolRow = (id, name, t) => {
     let r = id ? byToolCall.get(id) : undefined;
     if (r === undefined) {
-      r = { kind: "tool", items: [], turn, reply, toolCallId: id ?? null, name: name ?? "?", waits: [], exec: null, isError: false, rejected: null, dropped: null, progress: 0 };
+      r = { kind: "tool", items: [], turn, reply, toolCallId: id ?? null, name: name ?? "?", waits: [], exec: null, isError: false, rejected: null, dropped: null, hookNotes: [], progress: 0 };
       if (id) byToolCall.set(id, r);
       rows.push(r);
       if (turn) turn.rows.push(r);
@@ -980,12 +980,18 @@ function buildRows(vm) {
         if (p === "model.retry") { ensureModel(t).retries.push(t); continue; }
         if (p === "context.compact") { hidden.push(t); continue; }
         if (p === "tool.parse") {
-          const r = { kind: "tool", items: [t], turn, reply, toolCallId: a.toolCallId ?? null, name: a.toolName ?? "?", waits: [], exec: null, isError: false, rejected: null, dropped: t, progress: 0 };
+          const r = { kind: "tool", items: [t], turn, reply, toolCallId: a.toolCallId ?? null, name: a.toolName ?? "?", waits: [], exec: null, isError: false, rejected: null, dropped: t, hookNotes: [], progress: 0 };
           rows.push(r);
           if (turn) turn.rows.push(r);
           continue;
         }
-        if (typeof p === "string" && p.startsWith("tool.")) { toolRow(a.toolCallId, a.toolName, t).rejected = t; continue; }
+        if (typeof p === "string" && p.startsWith("tool.")) {
+          // 拒绝与跳过：这次调用被拦 / 没启动（没有执行段）；改写与降级：hook 改了参数或结果、或出错被当作没说话，调用照常执行
+          const r = toolRow(a.toolCallId, a.toolName, t);
+          if (a.outcome === "reject" || a.outcome === "skip") r.rejected = t;
+          else r.hookNotes.push(t);
+          continue;
+        }
         break;
       }
       case "model.usage":
@@ -1218,6 +1224,12 @@ function describe(r, ctx) {
       if (content && typeof endBody.content === "string") r.snippet = `${r.isError ? "出错：" : "→ "}${firstLine(endBody.content, 70)}`;
       else if (!content) r.snippet = `参数 ${(startBody.argsBytes ?? 0).toLocaleString()} B${r.exec?.end ? ` · 结果 ${(endBody.resultChars ?? 0).toLocaleString()} 字` : ""}`;
       else if (r.isError) r.snippet = "出错";
+    }
+    // hook 改了参数 / 结果、或出错被当作没说话：调用照常，各标一个「点的词 · 原因」，色调随原因
+    for (const hn of r.hookNotes) {
+      const ha = attrsOf(hn);
+      const why = reasonTerm(ha.point, ha.reason);
+      r.marks.push({ text: why?.zh ?? decisionText(hn), tone: why?.tone ?? "neutral", title: `${pointTerm(ha.point).zh}：${why?.hint ?? ""}${ha.failedHooks ? `\n出错的 hook：${ha.failedHooks}` : ""}` });
     }
     const waitMs = r.waits.reduce((n, w) => n + (w.end ? spanMs(w.start, w.end) : 0), 0);
     if (r.waits.length > 0) r.marks.push({ text: `等人 ${fmtMs(waitMs)}`, title: "等人审批的时间（permission.wait）" });
@@ -1561,7 +1573,18 @@ function overviewBlocks(row) {
         ["在哪一步", [pointTerm(a.point).zh, " ", el("span", { class: "mono muted", text: a.point ?? "" })], pointTerm(a.point).hint],
         ["原因", why ? [why.zh, " ", el("span", { class: "mono muted", text: a.reason })] : "—", why?.hint],
         a.by ? ["谁做的决定", a.by] : null,
+        a.failedHooks ? ["出错的 hook", el("span", { class: "mono", text: a.failedHooks })] : null,
         typeof row.rejected.body?.note === "string" ? ["说明", row.rejected.body.note] : null,
+      ]));
+    }
+    // hook 改了参数 / 结果、或出错被当作没说话（调用照常执行）：每条一行，在哪一步、原因、出错的 hook 与原文
+    for (const hn of row.hookNotes) {
+      const a = attrsOf(hn);
+      const why = reasonTerm(a.point, a.reason);
+      out.push(kvBlk(`${pointTerm(a.point).zh} · ${LEX.decision.outcomes[a.outcome]?.zh ?? a.outcome}`, [
+        ["原因", why ? [why.zh, " ", el("span", { class: "mono muted", text: a.reason })] : "—", why?.hint],
+        a.failedHooks ? ["出错的 hook", el("span", { class: "mono", text: a.failedHooks })] : null,
+        typeof hn.body?.note === "string" ? ["出错原文", hn.body.note] : null,
       ]));
     }
     if (row.maybeRetryOf) {

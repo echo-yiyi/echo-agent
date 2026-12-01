@@ -23,12 +23,13 @@ export type { DecisionOutcome } from "./decision.ts";
 import { LOOP_DECISION_POINTS } from "../loop/observe.ts";
 import { COMPACTION_DECISION_POINTS } from "../compaction/observe.ts";
 import { MEMORY_DECISION_POINTS } from "../memory/observe.ts";
+import { AGENT_DECISION_POINTS } from "../agent-observe.ts";
 
 /**
  * core 声明的全部决定点：每个点的 id 与原因集（封闭集）。读的一侧据此认点、检查术语表覆盖（决定记录 `decision` 的
  * `attributes.point` / `attributes.reason` 就取自这里）。点在产生它的模块里声明，这里只汇总；`observability/` 不反过来被它们依赖。
  */
 export const DECISION_POINTS: readonly Readonly<{ id: string; reasons: readonly string[] }>[] = Object.freeze(
-  [...LOOP_DECISION_POINTS, ...COMPACTION_DECISION_POINTS, ...MEMORY_DECISION_POINTS].map((p) => Object.freeze({ id: p.id, reasons: Object.freeze([...p.reasons]) })),
+  [...AGENT_DECISION_POINTS, ...LOOP_DECISION_POINTS, ...COMPACTION_DECISION_POINTS, ...MEMORY_DECISION_POINTS].map((p) => Object.freeze({ id: p.id, reasons: Object.freeze([...p.reasons]) })),
 );
 export type { RunAssemblyBodyV1, RunBoundaryName, RunAcceptedBodyV1, RunStartedBodyV1, RunObservationHeaderSeed } from "./draft.ts";
