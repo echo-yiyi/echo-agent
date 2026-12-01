@@ -59,6 +59,8 @@ export {
   BUILTIN_PROVIDER_KEY_ENV,
 } from "./provider/openai.ts";
 export type { OpenAiDialectOptions, BuiltinProviderOptions } from "./provider/openai.ts";
+export { anthropicDialect, anthropicProvider, ANTHROPIC_MESSAGES_API } from "./provider/anthropic.ts";
+export type { AnthropicDialectOptions } from "./provider/anthropic.ts";
 export type {
   Credential,
   CredentialStore,

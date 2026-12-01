@@ -39,6 +39,10 @@ model with `--model`; the default provider is Kimi.
 | `openai` | `OPENAI_API_KEY` or `ECHO_LLM_API_KEY` |
 | `zai` | `ZAI_CODING_CN_API_KEY`, `ZHIPU_API_KEY`, or `ECHO_LLM_API_KEY` |
 | `minimax` | `MINIMAX_API_KEY` or `ECHO_LLM_API_KEY` |
+| `anthropic` | `ANTHROPIC_API_KEY` |
+
+The `anthropic` provider (Claude, over the Anthropic Messages API) is covered by fixtures but has
+not yet been exercised against the live service.
 
 ## What this package is
 

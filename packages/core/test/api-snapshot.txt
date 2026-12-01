@@ -7,7 +7,7 @@
 # 按 exports 入口分组，入口内按**声明来源模块**分组——划根入口与子路径读的就是这一层。
 
 == 入口 "." → src/index.ts ==
-符号 382（value 135 · type 230 · both 17）
+符号 386（value 138 · type 231 · both 17）
 
 -- src/admission/model-snapshot.ts (2) --
 both   ModelSnapshotError
@@ -367,6 +367,12 @@ type   PromptCarrier
 type   PromptSection
 type   PromptSource
 type   PromptVariable
+
+-- src/provider/anthropic.ts (4) --
+value  ANTHROPIC_MESSAGES_API
+value  anthropicDialect
+type   AnthropicDialectOptions
+value  anthropicProvider
 
 -- src/provider/dialect.ts (4) --
 value  createProviderStreams
