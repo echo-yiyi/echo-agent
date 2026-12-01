@@ -16,7 +16,6 @@
 //
 // 纯 Web-standard（不碰 `node:`）。
 
-import type { ErrorCode } from "../errors.ts";
 import type { AgentOutcome, ProviderEvent } from "../events.ts";
 import type { AgentMessage, ContentBlock, Usage } from "../messages.ts";
 import type { AgentToolResult } from "../tools/types.ts";
@@ -53,18 +52,18 @@ export const TOOL_POST_TOOL_USE = { id: "tool.postToolUse", reasons: ["blocked"]
 export const TOOL_PARSE = { id: "tool.parse", reasons: ["bad_json", "no_name", "orphan_fragment"], pass: "drop" } as const satisfies DecisionPoint;
 
 /**
- * 重试的原因是失败那次的错误码。**是全部 `ErrorCode`，不只缺省可重试的那几个**：provider 可以把别的码显式标成可重试
- * （openai 方言把「说要调工具却没给调用」的 `protocol` 标成可重试）。
+ * 一次模型调用失败之后怎么办（只在失败后才判，没有放行这一支）。reason 是**为什么走这一支**，失败那次的错误码在
+ * attrs 的 `errorCode`（2026-12-01 拍板；此前 reason 装的是错误码）：
+ *   · 重试 · `retryable`：错误可重试、次数没到，退避后再来（attrs 带即将开始的 `attempt` 与 `delayMs`）；
+ *   · 改写 · `recover`：撞窗，应急压缩压成了，换了上下文再来一次——不算重试；
+ *   · 放弃 · `max_attempts` / `not_retryable` / `recover_failed`：次数到顶 / 错误不可重试 / 撞窗却压不动（或这一轮已应急过）；
+ *   · 跳过 · `aborted`：失败那一刻、或退避等着的时候 run 被停了，按中止收场——是谁停的，不是这道门放弃，不算异常。
  */
-const RETRY_CAUSES = [
-  "context_overflow", "rate_limit", "auth", "timeout", "network", "protocol", "content_filter", "server",
-  "tool_not_found", "tool_bad_params", "tool_crashed",
-  "aborted", "max_iterations", "max_replies", "safety_stopped", "internal",
-] as const satisfies readonly ErrorCode[];
-/** `ErrorCode` 加了码而这里没加，这一行编译不过。 */
-type RetryCausesCoverErrorCode<T extends never = Exclude<ErrorCode, (typeof RETRY_CAUSES)[number]>> = T;
-/** 一次模型调用失败之后排了重试（只在失败后才判，没有放行这一支）。 */
-export const MODEL_RETRY = { id: "model.retry", reasons: RETRY_CAUSES, pass: "drop" } as const satisfies DecisionPoint;
+export const MODEL_RETRY = {
+  id: "model.retry",
+  reasons: ["retryable", "max_attempts", "not_retryable", "recover", "recover_failed", "aborted"],
+  pass: "drop",
+} as const satisfies DecisionPoint;
 
 /** 循环声明的全部决定点（公开读面 `DECISION_POINTS` 从这里汇总）。 */
 export const LOOP_DECISION_POINTS: readonly DecisionPoint[] = [TOOL_LOOKUP, TOOL_ARGUMENTS, TOOL_PRE_TOOL_USE, TOOL_PERMISSION, TOOL_START, TOOL_POST_TOOL_USE, TOOL_PARSE, MODEL_RETRY];

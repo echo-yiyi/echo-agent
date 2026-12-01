@@ -12,14 +12,18 @@ import { agentOf, createEcho, type Echo } from "../src/create-echo.ts";
 import { openObservationReader } from "../src/index.ts";
 import { createProvider } from "../src/provider/models.ts";
 import { createProviderStreams } from "../src/provider/dialect.ts";
-import { scriptedDialect, textTurn, toolTurn, type ScriptedTurn } from "../src/testing.ts";
+import { FAKE_MODEL, errorTurn, scriptedDialect, scriptedStreamFn, textTurn, toolTurn, type ScriptedTurn } from "../src/testing.ts";
+import { HookRuntime } from "../src/hooks/runtime.ts";
+import { defaultConvertToLlm, userMessage } from "../src/messages.ts";
+import { runTurn, type RunDeps } from "../src/loop/run-turn.ts";
+import type { AgentLoopConfig } from "../src/loop/types.ts";
 import { toolOk, type ModelTool } from "../src/tools/types.ts";
 import type { Provider } from "../src/provider/types.ts";
 import type { PermissionPolicy } from "../src/permission/types.ts";
 import type { ObservationEnvelope } from "../src/observability/types.ts";
 import { factSinkToThread, type ObservationFactProjection } from "../src/observability/fact-sink.ts";
 import { decide, type Decision } from "../src/observability/decision.ts";
-import { loopFactDescriptor, TOOL_ARGUMENTS, TOOL_LOOKUP, TOOL_PERMISSION, TOOL_POST_TOOL_USE, TOOL_PRE_TOOL_USE, TOOL_START } from "../src/loop/observe.ts";
+import { loopFactDescriptor, loopProbeFor, TOOL_ARGUMENTS, TOOL_LOOKUP, TOOL_PERMISSION, TOOL_POST_TOOL_USE, TOOL_PRE_TOOL_USE, TOOL_START, type LoopFact } from "../src/loop/observe.ts";
 
 const temps: string[] = [];
 const running: Echo[] = [];
@@ -336,4 +340,84 @@ test("中断落在一批工具中间：没启动的那个记 tool.start 的跳�
   expect(toolDecisions(await recordsOf(echo, r.runId)).map((e) => [e.attributes.point, e.attributes.outcome, e.attributes.reason, e.attributes.toolCallId])).toEqual([
     ["tool.start", "skip", "interrupted", "c2"],
   ]);
+});
+
+/* ── 模型调用失败之后（model.retry，2026-12-01）：每个出口各交一个决定，reason 是为什么走这一支，错误码在 errorCode ── */
+
+/** 直接跑一个 turn：compactor 是假的，`recover` 返回什么由用例定。 */
+async function retryTurn(opts: { turns: ScriptedTurn[]; maxAttempts?: number; backoffMs?: number; recover?: boolean; abortAfterMs?: number }) {
+  const facts: LoopFact[] = [];
+  const controller = new AbortController();
+  if (opts.abortAfterMs !== undefined) setTimeout(() => controller.abort(), opts.abortAfterMs);
+  const config: AgentLoopConfig = {
+    model: FAKE_MODEL,
+    runId: "run:r",
+    convertToLlm: defaultConvertToLlm,
+    getTools: () => [],
+    knownToolNames: () => [],
+    resolveTool: () => ({ ok: false, reason: "not_found" }),
+    hooks: new HookRuntime(),
+    hookContext: { origin: "model", hookId: "test" },
+    permission: {
+      authorize: () => ({ kind: "allow" }),
+      ask: () => {
+        throw new Error("不该 ask");
+      },
+    },
+    maxIterations: 5,
+    maxReplies: 10,
+    retryPolicy: { maxAttempts: opts.maxAttempts ?? 3, backoffMs: () => opts.backoffMs ?? 0 },
+    compaction: { getStages: () => [] },
+    workspace: process.cwd(),
+  };
+  const compactor = { recover: async () => opts.recover === true } as unknown as RunDeps["compactor"];
+  const deps: RunDeps = {
+    context: { systemPrompt: "SYS", promptMessages: [], messages: [userMessage("hi")], compaction: { spans: [], clearedBefore: 0 } },
+    config,
+    emit: async () => {},
+    signal: controller.signal,
+    streamFn: scriptedStreamFn(opts.turns),
+    probe: loopProbeFor({ offer: (f: LoopFact) => void facts.push(f) }, "run:r"),
+    callerSignal: controller.signal,
+    deadline: undefined,
+    startedAt: 0,
+    compactor,
+  };
+  const result = await runTurn(deps, "run:r/1", 1, "input");
+  const decisions = facts.flatMap((f) => (f.kind === "decision" && f.decision.point.id === "model.retry" ? [f.decision] : []));
+  return { result, decisions };
+}
+const brief = (d: Decision) => [`${d.outcome}:${d.reason}`, d.attrs ?? {}];
+
+test("模型调用失败之后每个出口各交一个 model.retry 决定：重试 / 次数到顶 / 不可重试 / 应急压缩后再来 / 压不动 / run 被停", async () => {
+  // 不可重试：一次就放弃
+  const auth = await retryTurn({ turns: [errorTurn("auth", "401", false)] });
+  expect(auth.decisions.map(brief)).toEqual([["give_up:not_retryable", { errorCode: "auth", attempt: 1, maxAttempts: 3 }]]);
+  expect(auth.result.result.kind).toBe("failed");
+
+  // 可重试两次用完：先重试（attempt 是即将开始的那次），再次数到顶
+  const busy = await retryTurn({ turns: [errorTurn("rate_limit", "429", true), errorTurn("rate_limit", "429", true)], maxAttempts: 2 });
+  expect(busy.decisions.map(brief)).toEqual([
+    ["retry:retryable", { errorCode: "rate_limit", attempt: 2, maxAttempts: 2, delayMs: 0 }],
+    ["give_up:max_attempts", { errorCode: "rate_limit", attempt: 2, maxAttempts: 2 }],
+  ]);
+
+  // 最后一次恰好是不可重试的错：记不可重试，不记次数到顶（再给次数也不会重试）
+  const last = await retryTurn({ turns: [errorTurn("auth", "401", false)], maxAttempts: 1 });
+  expect(last.decisions.map((d) => `${d.outcome}:${d.reason}`)).toEqual(["give_up:not_retryable"]);
+
+  // 撞窗：应急压缩压成了是改写、换了上下文再来；压不动是放弃
+  const recovered = await retryTurn({ turns: [errorTurn("context_overflow", "too long", false), textTurn("ok")], recover: true });
+  expect(recovered.decisions.map(brief)).toEqual([["rewrite:recover", { errorCode: "context_overflow", attempt: 1, maxAttempts: 3 }]]);
+  expect(recovered.result.result.kind).toBe("landed");
+  const stuck = await retryTurn({ turns: [errorTurn("context_overflow", "too long", false)], recover: false });
+  expect(stuck.decisions.map((d) => `${d.outcome}:${d.reason}`)).toEqual(["give_up:recover_failed"]);
+
+  // 排了重试、退避等着的时候 run 被停：先是重试，再是跳过（是谁停的，不是这道门放弃）
+  const stopped = await retryTurn({ turns: [errorTurn("server", "503", true), textTurn("不该到")], backoffMs: 5_000, abortAfterMs: 20 });
+  expect(stopped.decisions.map(brief)).toEqual([
+    ["retry:retryable", { errorCode: "server", attempt: 2, maxAttempts: 3, delayMs: 5_000 }],
+    ["skip:aborted", { errorCode: "server", attempt: 1, maxAttempts: 3 }],
+  ]);
+  expect(stopped.result.result.kind).toBe("aborted");
 });

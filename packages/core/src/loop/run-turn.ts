@@ -22,7 +22,7 @@
 //   - **toolResult 入账按 tool_use 出现顺序**，不按完成顺序；
 //   - 授权询问批内串行（同一时刻只挂一个问），不需要问的照常并行。
 
-import { agentError, errText } from "../errors.ts";
+import { agentError, errText, type AgentError } from "../errors.ts";
 import type { createCompactor } from "../compaction/pipeline.ts";
 import type { HookWorkset } from "../hooks/runtime.ts";
 import { deepFreezePlain, normalizeVerdict } from "../permission/ledger.ts";
@@ -35,7 +35,7 @@ import { spillToolResult, TOOL_OUTPUT_INLINE_TOKENS, TOOL_OUTPUT_READ } from "..
 import { buildWorkingMessages } from "../compaction/view.ts";
 import { clampDelay, sleep } from "./backoff.ts";
 import { turnIdOf } from "./ids.ts";
-import { decide } from "../observability/decision.ts";
+import { decide, type Decision } from "../observability/decision.ts";
 import {
   MODEL_RETRY,
   TOOL_ARGUMENTS,
@@ -111,9 +111,14 @@ export async function runTurn(deps: RunDeps, replyId: string, n: number, cause: 
     const { maxAttempts } = config.retryPolicy;
     let attempt = 0;
     let result: AttemptResult;
+    // 失败之后怎么办是一道门（`MODEL_RETRY`）：下面每个出口各交一个决定，错误码在 attrs 的 errorCode
+    const gate = (decision: Decision): void => probe({ kind: "decision", decision }, turnId);
+    /** 上一次失败的错误：排了重试（或应急压缩后要再来）却在开圈前被停时，那条跳过要带上它。 */
+    let lastError: AgentError | null = null;
     for (;;) {
       // 取消路径：backoff 被 signal 提前结束（或开圈前就已中止）→ 不再发起 attempt，turn 以 aborted 收场
       if (signal.aborted) {
+        if (lastError !== null) gate(decide({ point: MODEL_RETRY, outcome: "skip", reason: "aborted", attrs: { errorCode: lastError.code, attempt, maxAttempts } }));
         result = { kind: "aborted" };
         break;
       }
@@ -121,26 +126,40 @@ export async function runTurn(deps: RunDeps, replyId: string, n: number, cause: 
       result = await runAttempt(deps, turnId, attempt, workset);
       if (result.kind !== "failed") break;
       const err = result.error;
+      lastError = err;
+      const failed = { errorCode: err.code, attempt, maxAttempts };
       await workset.hooks.notify({ type: "modelCallFailed", error: err, attempt }, config.hookContext);
       // signal 已中止（调用方取消或 run 超时）：这次失败多半就是中止本身，只是 provider 没认出来、报成了可重试的错——
-      // 不排重试、不记 model.retry、不发 retry_scheduled，按中止收场（reply 再据 deadline 区分超时）
+      // 不排重试、不发 retry_scheduled，按中止收场（reply 再据 deadline 区分超时）。这道门记跳过：是谁停的，不是它放弃
       if (signal.aborted) {
+        gate(decide({ point: MODEL_RETRY, outcome: "skip", reason: "aborted", attrs: failed }));
         result = { kind: "aborted" };
         break;
       }
-      if (attempt >= maxAttempts) break;
-      // 撞窗（provider 说上下文超了）：**应急压缩一次**再来一个 attempt。压不动 / 第二次撞 → 按失败收场。
-      // 它不是重试（上下文变了），所以不记 model.retry、不发 retry_scheduled——压缩事件已说明原因
-      if (err.code === "context_overflow") {
-        if (await deps.compactor.recover(turnId, signal)) continue;
+      if (attempt >= maxAttempts) {
+        // 本来就不可重试的错误记 not_retryable：再给次数它也不会重试。撞窗本可以应急压缩，算次数到顶
+        gate(decide({ point: MODEL_RETRY, outcome: "give_up", reason: err.retryable || err.code === "context_overflow" ? "max_attempts" : "not_retryable", attrs: failed }));
         break;
       }
-      if (!err.retryable) break;
+      // 撞窗（provider 说上下文超了）：**应急压缩一次**再来一个 attempt。压不动 / 第二次撞 → 按失败收场。
+      // 它不是重试（上下文变了），所以记改写、不发 retry_scheduled；压缩自己的判断另有 context.compact 那条
+      if (err.code === "context_overflow") {
+        if (await deps.compactor.recover(turnId, signal)) {
+          gate(decide({ point: MODEL_RETRY, outcome: "rewrite", reason: "recover", attrs: failed }));
+          continue;
+        }
+        gate(decide({ point: MODEL_RETRY, outcome: "give_up", reason: "recover_failed", attrs: failed }));
+        break;
+      }
+      if (!err.retryable) {
+        gate(decide({ point: MODEL_RETRY, outcome: "give_up", reason: "not_retryable", attrs: failed }));
+        break;
+      }
       const next = attempt + 1;
       // 服务端说了至少等多久（Retry-After 一类），就不早于它再试；它那份封顶 MAX_SERVER_RETRY_DELAY_MS
       const serverAsk = Math.min(err.retryAfterMs ?? 0, MAX_SERVER_RETRY_DELAY_MS);
       const delayMs = clampDelay(Math.max(config.retryPolicy.backoffMs(attempt), serverAsk), config.maxRetryDelayMs);
-      probe({ kind: "decision", decision: decide({ point: MODEL_RETRY, outcome: "retry", reason: err.code, attrs: { attempt: next, maxAttempts, delayMs } }) }, turnId);
+      gate(decide({ point: MODEL_RETRY, outcome: "retry", reason: "retryable", attrs: { errorCode: err.code, attempt: next, maxAttempts, delayMs } }));
       await emit({ type: "retry_scheduled", turnId, attempt: next, maxAttempts, delayMs, cause: err.code });
       await workset.hooks.notify({ type: "retryScheduled", attempt: next, maxAttempts, delayMs, cause: err.code }, config.hookContext);
       await sleep(delayMs, signal);

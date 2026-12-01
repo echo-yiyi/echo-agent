@@ -96,7 +96,7 @@ describe("循环事实逐 kind 固定投影（metadata 档）", () => {
     [fact(9, { kind: "tool_ended", toolCallId: "c1", toolName: "echo", result: { content: "ok", isError: false, metadata: null } }), "span_end", "tool.execute"],
     [fact(10, { kind: "attempt_ended", turnId: "r/1#1", attempt: 1, result: { kind: "landed", message: landed } }), "span_end", "attempt.execute"],
     [fact(11, { kind: "turn_ended", turnId: "r/1#1", result: { kind: "landed", message: landed }, toolResultCount: 0 }), "span_end", "turn.execute"],
-    [fact(12, { kind: "decision", decision: decide({ point: MODEL_RETRY, outcome: "retry", reason: "rate_limit", attrs: { attempt: 2, maxAttempts: 3, delayMs: 10 } }) }), "event", "decision"],
+    [fact(12, { kind: "decision", decision: decide({ point: MODEL_RETRY, outcome: "retry", reason: "retryable", attrs: { errorCode: "rate_limit", attempt: 2, maxAttempts: 3, delayMs: 10 } }) }), "event", "decision"],
     [fact(13, { kind: "usage", usage: { inputTokens: 3, outputTokens: 4 } }), "event", "model.usage"],
     [fact(14, { kind: "reply_ended", replyId: "r/1", outcome: { kind: "completed" }, hasFinal: true, turns: 1 }), "span_end", "reply.execute"],
     [fact(15, { kind: "loop_ended", outcome: { kind: "completed" } }), "event", "agent.loop.ended"],

@@ -26,7 +26,7 @@ Timeline
   +32ms           attempt.execute …  attempt=1 turnId=run:fixed/1#2
   +33ms           model.generate …  role=assistant
   +40ms           attempt.execute 8ms  attempt=1 errorCode=server result=failed retryable=true turnId=run:fixed/1#2
-  +41ms           decision  attempt=2 delayMs=10 maxAttempts=3 outcome=retry point=model.retry reason=server
+  +41ms           decision  attempt=2 delayMs=10 errorCode=server maxAttempts=3 outcome=retry point=model.retry reason=retryable
   +60ms           attempt.execute …  attempt=2 turnId=run:fixed/1#2
   +61ms           model.generate …  role=assistant
   +120ms          model.generate 59ms  hasError=false role=assistant stopReason=end_turn

@@ -777,6 +777,8 @@ function recordTerm(t) {
   const p = pointTerm(a.point);
   return { ...p, tone: LEX.decision.outcomes[a.outcome]?.tone ?? p.tone };
 }
+/** 模型行上真正排了重试的那几条（model.retry 的 retry）：退避的斜纹与「重试 N 次」只数它们。 */
+const retriedOf = (row) => row.retries.filter((t) => t.attributes?.outcome === "retry");
 /** 「结局 · 原因」，原因不在就只有结局。 */
 function decisionText(t) {
   const a = t.attributes ?? {};
@@ -904,6 +906,7 @@ function buildRows(vm) {
   const openGeneric = new Map();
   const ensureModel = (t) => {
     if (model === null) {
+      // retries：这一轮模型调用失败之后那道门（model.retry）的全部决定，重试、放弃、应急压缩后再来、run 已被停都在里面
       model = { kind: "model", items: [], turn, reply, attempts: [], gens: [], retries: [], ctx: [] };
       rows.push(model);
       if (turn) turn.rows.push(model);
@@ -1136,7 +1139,7 @@ function describe(r, ctx) {
     r.rawName = "model.generate";
     // 时间条：每次尝试一段（失败红、落地紫），重试的退避一段斜纹。退避先画、尝试后画：
     // 失败的那次往往只有几毫秒，紧贴着退避开头，后画才不会被斜纹盖住
-    for (const rt of r.retries) r.segs.push({ rel: relOf(rt), dur: rt.body?.delayMs ?? 0, kind: "wait" });
+    for (const rt of retriedOf(r)) r.segs.push({ rel: relOf(rt), dur: rt.body?.delayMs ?? 0, kind: "wait" });
     if (r.attempts.length > 0) for (const at of r.attempts) seg(at.start, at.end, at.end && attrsOf(at.end).result === "failed" ? "bad" : "model");
     else for (const gg of r.gens) seg(gg.start, gg.end, gg.end && attrsOf(gg.end).hasError === true ? "bad" : "model");
     r.rel = r.segs.length ? Math.min(...r.segs.map((s) => s.rel)) : relOf(r.items[0]);
@@ -1153,7 +1156,15 @@ function describe(r, ctx) {
       const s = typeof b.text === "string" && b.text.trim() ? b.text : typeof b.thinking === "string" ? b.thinking : "";
       r.snippet = s ? firstLine(s, 90) : "";
     } else if (g?.end) r.snippet = `思考 ${(b.thinkingChars ?? 0).toLocaleString()} 字、回答 ${(b.textChars ?? 0).toLocaleString()} 字`;
-    if (r.retries.length > 0) r.marks.push({ text: `重试 ${r.retries.length} 次`, tone: "caution", title: pointTerm("model.retry").hint });
+    const retried = retriedOf(r);
+    if (retried.length > 0) r.marks.push({ text: `重试 ${retried.length} 次`, tone: "caution", title: pointTerm("model.retry").hint });
+    // 不是重试的那几支（放弃、应急压缩后再来、run 已被停）各标一个，字取「结局 · 原因」，色调随原因
+    for (const rt of r.retries) {
+      const a = attrsOf(rt);
+      if (a.outcome === "retry") continue;
+      const why = reasonTerm(a.point, a.reason);
+      r.marks.push({ text: decisionText(rt), tone: why?.tone ?? "neutral", title: why?.hint ?? pointTerm(a.point).hint });
+    }
     r.bad = failed;
     r.status = !g?.end ? LEX.runStatus.running.zh : failed ? "失败" : "落地";
     if (failed) r.tag = "bad";
@@ -1488,11 +1499,18 @@ function overviewBlocks(row) {
       const ea = at.end ? attrsOf(at.end) : {};
       story.push({ rel: relOf(at.start), text: `尝试 #${attrsOf(at.start).attempt ?? "?"} · ${at.end ? ATTEMPT_RESULT[ea.result] ?? ea.result : LEX.runStatus.running.zh} · ${at.end ? fmtMs(spanMs(at.start, at.end)) : "—"}${ea.errorCode ? ` · ${ea.errorCode}` : ""}` });
     }
-    for (const rt of row.retries) story.push({ rel: relOf(rt), text: `退避 ${fmtMs(rt.body?.delayMs ?? 0)} 后重试（第 ${attrsOf(rt).attempt ?? "?"} / ${attrsOf(rt).maxAttempts ?? "?"} 次）· ${attrsOf(rt).cause ?? ""}` });
+    for (const rt of row.retries) {
+      const a = attrsOf(rt);
+      const text = a.outcome === "retry"
+        ? `退避 ${fmtMs(rt.body?.delayMs ?? 0)} 后重试（第 ${a.attempt ?? "?"} / ${a.maxAttempts ?? "?"} 次）· ${a.errorCode ?? ""}`
+        : `${decisionText(rt)}（第 ${a.attempt ?? "?"} / ${a.maxAttempts ?? "?"} 次失败之后）· ${a.errorCode ?? ""}`;
+      story.push({ rel: relOf(rt), text });
+    }
     story.sort((x, y) => x.rel - y.rel);
+    const retried = retriedOf(row);
     out.push(kvBlk("生成", [
       ["stopReason", el("span", { class: "mono", text: b.stopReason ?? attrsOf(g?.end ?? {}).stopReason ?? "—" })],
-      ["尝试", `${Math.max(row.attempts.length, row.gens.length)} 次${row.retries.length ? `，重试 ${row.retries.length} 次` : ""}`],
+      ["尝试", `${Math.max(row.attempts.length, row.gens.length)} 次${retried.length ? `，重试 ${retried.length} 次` : ""}`],
       b.model ? ["模型", el("span", { class: "mono", text: `${b.model.provider}/${b.model.id}` })] : null,
       b.errorCode ? ["错误", el("span", { class: "tone--critical", text: b.errorCode })] : null,
     ]));

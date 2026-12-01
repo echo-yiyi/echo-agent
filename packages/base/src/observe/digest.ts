@@ -16,8 +16,8 @@ export type AnomalyKind = "decision" | "toolError" | "gap";
 export type DecisionAnomaly = Readonly<{ seq: number; point: string; outcome: string }>;
 
 /**
- * 步骤序列里的一格：模型生成 / 工具调用 / 失败（生成出错、工具出错、决定点拒绝 / 放弃 / 降级）/ 等待（决定点重试的退避、等人审批）。
- * 决定点按结局进序列，放行、跳过、改写不占格。
+ * 步骤序列里的一格：模型生成 / 工具调用 / 失败（生成出错、工具出错、决定点拒绝）/ 等待（决定点重试的退避、等人审批）。
+ * 决定点按结局进序列：重试与拒绝各占一格，放弃与降级只计异常（2026-12-01：放弃时失败的那次生成已经占了一格），放行、跳过、改写不占格。
  */
 export type RunStep = "model" | "tool" | "fail" | "wait";
 
@@ -82,7 +82,9 @@ export function digestRun(o: RunObservation): RunDigest {
         const outcome = attrs.outcome as DecisionOutcome;
         if (!ANOMALOUS_OUTCOMES.has(outcome)) break;
         anomalies.decision.push({ seq: r.seq, point: String(attrs.point), outcome });
-        step(outcome === "retry" ? "wait" : "fail");
+        // 重试是一格等待（退避）、拒绝是一格失败（那次调用没执行）；放弃与降级只计异常不占格——放弃时那次失败的生成已经画了一格
+        if (outcome === "retry") step("wait");
+        else if (outcome === "reject") step("fail");
         break;
       }
       case "permission.wait":

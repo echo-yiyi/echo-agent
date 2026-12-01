@@ -202,7 +202,7 @@ case "decision": {
 | `tool.rejected` stage `start` | `tool.start` | skip(拍板 2) | `aborted` `interrupted` `superseded` | — | `toolName` | `toolCallId` | drop |
 | `tool.rejected` stage `postToolUse` | `tool.postToolUse` | reject | `blocked` | hook | `toolName` | `toolCallId` | drop |
 | `tool.call.dropped` | `tool.parse` | reject | `no_name` `bad_json` `orphan_fragment` | — | `code` `toolName?` `argsChars` | `toolCallId?` | drop |
-| `model.retry.scheduled` | `model.retry` | retry | 全部 `ErrorCode`(见下面逐条说明) | — | `attempt`(即将开始的那次) `maxAttempts` `delayMs` | — | drop |
+| `model.retry.scheduled` | `model.retry` | retry(2026-12-01 起还有放弃 / 改写 / 跳过,见 §7 第 1 步) | `retryable`(见下面逐条说明) | — | `errorCode` `attempt`(即将开始的那次) `maxAttempts` `delayMs` | — | drop |
 | `memory.extract.skipped` | `memory.extract` | skip | `ExtractSkipReason` 九种 | — | `force` | `triggeredBy` | drop |
 | `memory.dream.evaluated` | `memory.dream` | pass(`due`)/ skip | `in_progress` `too_soon` `few_writes` `few_turns` `few_files` `locked` | — | `layer` | `triggeredBy` `startedRunId` | record |
 | `context.compact.evaluated` | `context.compact` | pass(`below_target`)/ skip / rewrite(`run`) | skip:`no_stage` `no_window` `cooldown` `hook_blocked`;rewrite:`run` | `hook_blocked` 时为 hook | `compactionReason`(`auto` `overflow` `manual` `idle`)及 `used` `window` `target` `goal` `calibration` `overhead`(有算才带) | — | record |
@@ -211,14 +211,14 @@ case "decision": {
 
 - **`tool.start`。** 原因直接用 [`skipCauseOf`](../../../packages/core/src/loop/run-turn.ts#symbol=skipCauseOf) 的三个值。今天的探针把 `interrupted` 并进了 `aborted`,这次分开记,不再拍扁。
 - **`tool.parse`。** 原因在循环收到 warning 的地方按结构化字段分:`code === "tool_call_fragment_dropped"` 记成 `orphan_fragment`;否则没有名字的记成 `no_name`,其余记成 `bad_json`。这个优先级与 openai 方言一致:没有名字的调用不解析参数,直接丢。`ProviderEvent` 不改。
-- **`model.retry`。** 只在失败之后才会判,所以没有放行。原因集是**全部 `ErrorCode`**:提出时写的是 `errors.ts` 的 `RETRYABLE`(缺省可重试的四个),实现时发现 provider 可以把别的码显式标成可重试(openai 方言把「说要调工具却没给调用」的 `protocol` 标成可重试),所以改成全部;清单与 `ErrorCode` 一一对应由编译期断言守(`loop/observe.ts` 的 `RetryCausesCoverErrorCode`,`ErrorCode` 加了码而清单没加就编译不过)。没排重试的几种出口(到次数上限、不可重试、撞窗应急、被中止)是白盒化 §5 的「为什么不再重试」,放在 §7 的第一步。
+- **`model.retry`。** 只在失败之后才会判,所以没有放行。2026-11-30 落地时 reason 装的是失败那次的错误码(全部 `ErrorCode`——provider 可以把别的码显式标成可重试,openai 方言把 `protocol` 标成可重试);**2026-12-01 补齐出口时改了**:reason 是为什么走这一支,错误码挪到 attrs 的 `errorCode`(见 §7 第 1 步)。原来那份错误码清单与对齐它的编译期断言随之删掉。
 - **`memory.extract`。** 放行这一支由提取子循环的 run 和 `memory.extract.finished` 来证明,所以填 `drop`。
 - **`memory.dream`。** 开整(`due`)今天就记,继续记成放行,用 `startedRunId` 链到那次整理。
 - **`context.compact`。** 今天每次判断都记(白盒化 §5 写明这是「放行不记」的例外),继续 `record`。`hook_blocked` 记成 `skip` 而不是 `reject`:压缩是系统自己的事,不是谁发来的请求。今天的属性名 `reason`(压缩的起因)改叫 `compactionReason`,把 `reason` 留给决定的原因。
 
 ## 5. 读的一侧
 
-- **`digestRun`。** 异常分三类:`decision`(所有 `outcome ∈ ANOMALOUS_OUTCOMES` 的决定记录,带 point,页面按 point 分组显示)、`toolError`(`tool.execute` 出错)、`gap`(记录缺口)。原来的 `retry` / `toolRejected` 两类并进 `decision`。步骤序列**也只按结局**:重试算等待,拒绝 / 放弃 / 降级算失败,放行 / 跳过 / 改写不进步骤序列——落到今天的点上就是「`model.retry` 是等待、`tool.*` 的拒绝是失败」,而 `digest.ts` 里不出现任何点名。
+- **`digestRun`。** 异常分三类:`decision`(所有 `outcome ∈ ANOMALOUS_OUTCOMES` 的决定记录,带 point,页面按 point 分组显示)、`toolError`(`tool.execute` 出错)、`gap`(记录缺口)。原来的 `retry` / `toolRejected` 两类并进 `decision`。步骤序列**也只按结局**:重试算一格等待,拒绝算一格失败;放弃与降级只计异常、不占格(2026-12-01:放弃时那次失败的生成已经画了一格失败,再画一格是重复);放行 / 跳过 / 改写不进步骤序列——落到今天的点上就是「`model.retry` 的重试是等待、`tool.*` 的拒绝是失败」,而 `digest.ts` 里不出现任何点名。
 - **术语表。** 删掉六个旧记录名的条目,加一条 `decision`,再加三张表:七种结局各一个词;每个点一个词;每个点的每个原因一个词。页面里的 `EXTRACT_SKIP` / `DREAM_DECISION` / `COMPACT_DECISION` 三张映射删掉,统一从术语表取。新词照 [面板重做](../implemented/2026-11-30-observe-panel-redesign.md) 的 DO 登记,四个字段齐全。
 - **页面。** 瀑布图和活动列表里,决定记录按 point 归位,画面与改之前保持一致:`tool.*` 的拒绝是一行没有执行段的工具行(`tool.start` 的跳过同样没有执行段,标「没启动」、中性色);`model.retry` 是模型行上的退避;`context.compact` 汇总进 run 结束那一行;`memory.*` 进活动列表,按点名前缀归类,点开能回到链向的 run(`startedRunId` 优先,其次 `triggeredBy`)。异常按「点 · 结局」分组显示,组名取术语表。不认识的点(比如将来新加、术语表还没登记的)显示成通用行,标签就是点名原文。
 - **`observe show`。** renderer 本来就不按记录名特殊处理,不用改;快照测试随新记录名更新。
@@ -231,7 +231,12 @@ case "decision": {
 
 机制落地后,白盒化 §5 的每一族都只是「声明点 + 节点交 `Decision` + 术语表加词」,§5 表里给每族起的那些记录名(`agent.input.refused`、`admission.rejected`、`hook.decided`、`model.retry.stopped`、`inbox.skipped`、`schedule.rejected` …)不再使用。按以下顺序逐族开工,每族单独拍板:
 
-1. `model.retry` 补齐放弃的那几支(`give_up`:`max_attempts` `not_retryable` `aborted`;撞窗应急记成 `rewrite`)。
+1. **已做(2026-12-01,用户拍板「keyi」)** `model.retry` 补齐放弃的那几支。拍板的取舍:reason 统一成「为什么走这一支」,失败那次的错误码挪到 attrs 的 `errorCode`(此前 reason 装的就是错误码,补上放弃后同一字段会有两种意思,`aborted` 两边都有还会撞名)。失败之后的出口与记法:
+   - 错误可重试、次数没到:重试 · `retryable`,attrs 带即将开始的 `attempt` 与 `delayMs`;
+   - 次数到顶:放弃 · `max_attempts`;错误本来就不可重试:放弃 · `not_retryable`(最后一次恰好是不可重试的错,记 `not_retryable`——再给次数也不会重试;撞窗本可应急,算次数到顶);
+   - 撞窗、应急压缩压成了:改写 · `recover`(换了上下文再来,不算重试;压缩自己的判断另有 `context.compact`);压不动或这一轮已应急过:放弃 · `recover_failed`;
+   - 失败那一刻、或退避等着的时候 run 被停:跳过 · `aborted`——是谁停的,不是这道门放弃,不算异常。
+   面板:模型行上「重试 N 次」与退避只数重试那几条,其余几支各标一个「结局 · 原因」;放弃算异常但不在步骤条上占格(§5)。验收:[失败之后的每个出口](../../../packages/core/test/observability-decisions.test.ts#test=模型调用失败之后每个出口各交一个-modelretry-决定重试-次数到顶-不可重试-应急压缩后再来-压不动-run-被停)。
 2. hook 一族:`tool.preToolUse` / `tool.postToolUse` 的改写(`rewrite`)、fail-open(`degrade`);`agent.input.blocked` 换成 `input.userPromptSubmit` 的拒绝。
 3. 受理与 admission、收件闸门、定时、工具 lookup 的细分原因(`unloaded` `disabled` `deferred` `not_yet_available`,要让 `explainMissingTool` 返回原因码,给模型的话从原因码派生)。
 

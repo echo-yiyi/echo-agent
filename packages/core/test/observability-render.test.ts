@@ -66,7 +66,7 @@ function script(): readonly LoopFact[] {
     at(1_032, { kind: "attempt_started", turnId: "run:fixed/1#2", attempt: 1 }),
     at(1_033, { kind: "generation_started" }),
     at(1_040, { kind: "attempt_ended", turnId: "run:fixed/1#2", attempt: 1, result: { kind: "failed", error: retryable } }),
-    at(1_041, { kind: "decision", decision: decide({ point: MODEL_RETRY, outcome: "retry", reason: retryable.code, attrs: { attempt: 2, maxAttempts: 3, delayMs: 10 } }) }),
+    at(1_041, { kind: "decision", decision: decide({ point: MODEL_RETRY, outcome: "retry", reason: "retryable", attrs: { errorCode: retryable.code, attempt: 2, maxAttempts: 3, delayMs: 10 } }) }),
     at(1_060, { kind: "attempt_started", turnId: "run:fixed/1#2", attempt: 2 }),
     at(1_061, { kind: "generation_started" }),
     at(1_120, { kind: "message_committed", message: m2 }),
