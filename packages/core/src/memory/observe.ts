@@ -4,9 +4,9 @@
 // 在 semantic reject、primary storage settle 与 index refresh outcome 都已知之后恰发一次；compose 在
 // `renderMemoryContent()` 出数据的那一刻（或沿用冻结那份的那一刻）发一次。这里不 import Sequencer，也不知道 tap 长什么样。
 //
-// 后台两件事的**门**（观测白盒化 B）：提取没跑（`extract_skipped`）、整理每一层判了什么（`dream_evaluated`），
-// 各带一个封闭的原因码，放行的提取不记（它自己是一个子循环 run）。这两条是 run 之外的活动：判的那一刻
-// 触发它的 run 可能已经封口（封口后的 run 不再收记录），所以不挂 run，`runId` 属性只是链回那个 run 的引用。
+// 后台两件事的**门**是两个决定点（docs/decisions/implemented/2026-11-30-decision-points-one-record.md）：提取（`MEMORY_EXTRACT`）、
+// 整理的每一层（`MEMORY_DREAM`），各带一个封闭的原因集；放行的提取不记（它自己是一个子循环 run）。这两种决定是 run 之外的活动：
+// 判的那一刻触发它的 run 可能已经封口（封口后的 run 不再收记录），所以不挂 run，`triggeredBy` / `startedRunId` 只是链回 run 的引用。
 //
 // 隐私（OR9）：metadata 档只留 partition / mode / operation / stage / outcome 与 **pathDigest**
 // （`HMAC-SHA256(observationPathKey, normalizedPath)`，跨 run 可关联、不可枚举明文）；错误原文只投 reasonCode + digest。
@@ -15,6 +15,7 @@
 
 import type { CapabilityFactDescriptor, ObservationFactProjection } from "../observability/fact-sink.ts";
 import type { ObservationCapturePolicy } from "../observability/types.ts";
+import { projectDecision, type Decision, type DecisionPoint } from "../observability/decision.ts";
 
 export type MemoryOperation = "create" | "replace" | "insert" | "delete" | "rename";
 
@@ -25,6 +26,9 @@ export type MemoryMutationStage = "read" | "check" | "write" | "remove" | "remov
 
 /** `refreshIndex()` 的结果：非 indexed 模块 not-applicable；重建失败仍 report 不抛，但要让 outcome 可见。 */
 export type MemoryIndexOutcome = "not-applicable" | "ok" | "failed";
+
+/** 提取这道门的原因集（`MEMORY_EXTRACT` 的 reasons；`ExtractSkipReason` 由它推出，原因只在这一处列）。 */
+const EXTRACT_SKIP_REASONS = ["not_allowed", "no_scope", "no_modules", "overlap", "epoch_changed", "empty_range", "too_short", "too_few_turns", "aborted"] as const;
 
 /**
  * 提取这次没跑的原因（封闭集）：
@@ -38,17 +42,28 @@ export type MemoryIndexOutcome = "not-applicable" | "ok" | "failed";
  *   · `too_few_turns`：轮数没攒满；
  *   · `aborted`：排队等的时候被中止（stop / 丢锁）。
  */
-export type ExtractSkipReason = "not_allowed" | "no_scope" | "no_modules" | "overlap" | "epoch_changed" | "empty_range" | "too_short" | "too_few_turns" | "aborted";
+export type ExtractSkipReason = (typeof EXTRACT_SKIP_REASONS)[number];
+
+/** 整理这道门跳过的原因集（`MEMORY_DREAM` 的 reasons；`DreamDecision` 由它加上 `due` 推出）。 */
+const DREAM_SKIP_REASONS = ["in_progress", "too_soon", "few_writes", "few_turns", "few_files", "locked"] as const;
 
 /**
- * 整理对一层判了什么（封闭集）。第一个是开整，其余是跳过：
+ * 整理对一层判了什么（封闭集）。`due` 是开整，其余是跳过：
  *   · `due`：配了的门全满足；
  *   · `in_progress`：这一层有一次整理还在进行（锁没过期）；
  *   · `too_soon`：距上次整理不够间隔；
  *   · `few_writes` / `few_turns` / `few_files`：写入次数 / 轮数 / 文件数没攒够；
  *   · `locked`：别的会话正在整理这一层（试拿锁没拿到）。
  */
-export type DreamDecision = "due" | "in_progress" | "too_soon" | "few_writes" | "few_turns" | "few_files" | "locked";
+export type DreamDecision = "due" | (typeof DREAM_SKIP_REASONS)[number];
+
+/** 回复收尾后要不要起一次记忆提取。放行不记：跑起来的提取自己是一个子循环 run，跑完有 `memory.extract.finished`。 */
+export const MEMORY_EXTRACT = { id: "memory.extract", reasons: EXTRACT_SKIP_REASONS, pass: "drop" } as const satisfies DecisionPoint;
+/** 回到 idle 后对每一层判要不要整理。放行（`due`）也记，`startedRunId` 链到那次整理。 */
+export const MEMORY_DREAM = { id: "memory.dream", reasons: DREAM_SKIP_REASONS, pass: "record" } as const satisfies DecisionPoint;
+
+/** 记忆声明的全部决定点（公开读面 `DECISION_POINTS` 从这里汇总）。 */
+export const MEMORY_DECISION_POINTS: readonly DecisionPoint[] = [MEMORY_EXTRACT, MEMORY_DREAM];
 /**
  * 提取跑了的那一次是怎么结束的（2026-11-16，封闭集）：
  *   · `completed`：模型自己收尾；
@@ -106,15 +121,11 @@ export type MemoryFact =
       chars?: number;
       occurredAt: number;
     }>
-  | Readonly<{
-      kind: "extract_skipped";
-      reason: ExtractSkipReason;
-      /** 退出前那次补跑（不看攒了几轮）。 */
-      force: boolean;
-      /** 触发它的那个 run（reply 收尾时排进提取通道的那一个）。 */
-      triggeredBy?: string;
-      occurredAt: number;
-    }>
+  /**
+   * 后台的两道门（`MEMORY_EXTRACT` / `MEMORY_DREAM`）。投影是观测的唯一一份（`projectDecision`），scope 为空：run 之外的活动。
+   * 提取的 attrs 带 `force`（退出前那次补跑，不看攒了几轮），整理的带 `layer`；`triggeredBy` 是触发它的 run。
+   */
+  | Readonly<{ kind: "decision"; decision: Decision; occurredAt: number }>
   | Readonly<{
       kind: "extract_finished";
       outcome: ExtractAttemptOutcome;
@@ -129,19 +140,9 @@ export type MemoryFact =
       to: number;
       triggeredBy?: string;
       occurredAt: number;
-    }>
-  | Readonly<{
-      kind: "dream_evaluated";
-      /** 哪一层（`user` / `project` …）。 */
-      layer: string;
-      decision: DreamDecision;
-      /** 开整时那次整理子循环的 runId。 */
-      dreamRunId?: string;
-      triggeredBy?: string;
-      occurredAt: number;
     }>;
 
-export const MEMORY_INSTRUMENTATION = { name: "echo.memory", version: "1" } as const;
+export const MEMORY_INSTRUMENTATION = { name: "echo.memory", version: "2" } as const;
 
 /** Memory 的 descriptor：project 是纯函数。 */
 export const memoryFactDescriptor: CapabilityFactDescriptor<MemoryFact> = {
@@ -160,17 +161,8 @@ export const memoryFactDescriptor: CapabilityFactDescriptor<MemoryFact> = {
         body: { reused: fact.reused, ...counts, ...(fact.chars === undefined ? {} : { chars: fact.chars }) },
       };
     }
-    if (fact.kind === "extract_skipped") {
-      const link: Record<string, string> = fact.triggeredBy === undefined ? {} : { runId: fact.triggeredBy };
-      return {
-        occurredAt: fact.occurredAt,
-        kind: "event",
-        name: "memory.extract.skipped",
-        scope: {},
-        attributes: { reason: fact.reason, force: fact.force, ...link },
-        body: { reason: fact.reason, force: fact.force, ...link },
-      };
-    }
+    // run 之外的活动：空 scope，链回 run 靠决定里的 triggeredBy / startedRunId
+    if (fact.kind === "decision") return projectDecision(fact.decision, { occurredAt: fact.occurredAt, scope: {} }, policy);
     if (fact.kind === "extract_finished") {
       const reason: Record<string, string> = fact.reasonCode === undefined ? {} : { reasonCode: fact.reasonCode };
       const attributes: Record<string, string | number | boolean> = { outcome: fact.outcome, written: fact.written, runId: fact.extractRunId, from: fact.from, to: fact.to, ...reason };
@@ -187,23 +179,6 @@ export const memoryFactDescriptor: CapabilityFactDescriptor<MemoryFact> = {
           from: fact.from,
           to: fact.to,
           ...reason,
-          ...(fact.triggeredBy === undefined ? {} : { triggeredBy: fact.triggeredBy }),
-        },
-      };
-    }
-    if (fact.kind === "dream_evaluated") {
-      // 链到哪：开整了链到那次整理的 run，没开整链回触发它的 run
-      const link = fact.dreamRunId ?? fact.triggeredBy;
-      return {
-        occurredAt: fact.occurredAt,
-        kind: "event",
-        name: "memory.dream.evaluated",
-        scope: {},
-        attributes: { layer: fact.layer, decision: fact.decision, ...(link === undefined ? {} : { runId: link }) },
-        body: {
-          layer: fact.layer,
-          decision: fact.decision,
-          ...(fact.dreamRunId === undefined ? {} : { dreamRunId: fact.dreamRunId }),
           ...(fact.triggeredBy === undefined ? {} : { triggeredBy: fact.triggeredBy }),
         },
       };

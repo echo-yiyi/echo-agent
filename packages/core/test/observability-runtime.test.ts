@@ -153,7 +153,7 @@ describe("send → getRun → render（completed）", () => {
       "event:agent.loop.started",
       "span_start:reply.execute",
       "event:agent.message.appended", // 用户输入：在它引发的 turn 开始之前入账
-      "event:context.compact.evaluated", // 轮首判过一次要不要压（§3.5）
+      "event:decision", // 轮首判过一次要不要压（context.compact 决定点）；工具的几道门放行不记，所以下面工具前后没有决定
       "span_start:turn.execute",
       "span_start:attempt.execute",
       "event:context.built", // 这次送进去的上下文：在调模型之前（§3.3）
@@ -164,7 +164,7 @@ describe("send → getRun → render（completed）", () => {
       "span_end:tool.execute",
       "event:agent.message.appended", // 工具结果入账
       "span_end:turn.execute",
-      "event:context.compact.evaluated",
+      "event:decision",
       "span_start:turn.execute",
       "span_start:attempt.execute",
       "event:context.built",

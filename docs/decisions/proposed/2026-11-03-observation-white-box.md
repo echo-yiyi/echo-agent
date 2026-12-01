@@ -225,7 +225,7 @@ type ContextBuiltBody = Readonly<{
 
 ## 5. 决定点:要补的原因码
 
-> 2026-11-30 起,下表「新记录」一列给每族起的记录名不再使用:所有决定点交同一种 `Decision`、记成同一种 `decision` 记录,见 [决定点交同一种 Decision](2026-11-30-decision-points-one-record.md)(proposed)。下表的切点与原因集仍是盘点依据。
+> 2026-11-30 起,下表「新记录」一列给每族起的记录名不再使用:所有决定点交同一种 `Decision`、记成同一种 `decision` 记录,见 [决定点交同一种 Decision](../implemented/2026-11-30-decision-points-one-record.md)。下表的切点与原因集仍是盘点依据。
 
 两份盘点合起来 80 处以上。按切点族归并成记录,每族一个封闭的原因码集合:
 

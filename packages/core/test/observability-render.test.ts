@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FakeClock } from "../src/schedule/clock.ts";
 import { AGENT_ENTRY_ID, ObservationRuntime, builtinOwner } from "../src/observability/runtime.ts";
-import { loopFactDescriptor, type LoopFact, type LoopFactBody } from "../src/loop/observe.ts";
+import { MODEL_RETRY, loopFactDescriptor, type LoopFact, type LoopFactBody } from "../src/loop/observe.ts";
+import { decide } from "../src/observability/decision.ts";
 import { FileDir } from "../src/storage/file-dir.ts";
 import { buildRunObservationViewModel, renderRunObservation } from "../src/observability/render.ts";
 import type { RunModelBinding } from "../src/admission/types.ts";
@@ -49,7 +50,7 @@ function script(): readonly LoopFact[] {
   const m2 = assistant("done", "end_turn", 1_120);
   // 四层齐全（run-loop-layers.md：run ⊃ reply ⊃ turn ⊃ attempt）。turnId 是 loop 产的 `${replyId}#${n}`（loop/ids.ts）。
   // 第二个 turn 里塞一次**重试**：attempt 1 失败 → retry_scheduled → attempt 2 落地，好让 attempt span 的配对真被走到。
-  const retryable = { source: "provider", code: "overloaded", retryable: true, message: "upstream busy" } as const;
+  const retryable = { source: "provider", code: "server", retryable: true, message: "upstream busy" } as const;
   return [
     at(1_001, { kind: "loop_started" }),
     at(1_002, { kind: "reply_started", replyId: "run:fixed/1", source: "prompt" }),
@@ -65,7 +66,7 @@ function script(): readonly LoopFact[] {
     at(1_032, { kind: "attempt_started", turnId: "run:fixed/1#2", attempt: 1 }),
     at(1_033, { kind: "generation_started" }),
     at(1_040, { kind: "attempt_ended", turnId: "run:fixed/1#2", attempt: 1, result: { kind: "failed", error: retryable } }),
-    at(1_041, { kind: "retry_scheduled", turnId: "run:fixed/1#2", attempt: 1, maxAttempts: 3, delayMs: 10, cause: "overloaded" }),
+    at(1_041, { kind: "decision", decision: decide({ point: MODEL_RETRY, outcome: "retry", reason: retryable.code, attrs: { attempt: 2, maxAttempts: 3, delayMs: 10 } }) }),
     at(1_060, { kind: "attempt_started", turnId: "run:fixed/1#2", attempt: 2 }),
     at(1_061, { kind: "generation_started" }),
     at(1_120, { kind: "message_committed", message: m2 }),
@@ -168,7 +169,7 @@ describe("renderRunObservation", () => {
       ["attempt.execute", 3],
       ["model.generate", 3],
       ["attempt.execute", 3],
-      ["model.retry.scheduled", 3], // 排在同一 turn 的两个 attempt 之间，归 turn 而不是 agent 级
+      ["decision", 3], // model.retry 的重试：排在同一 turn 的两个 attempt 之间，归 turn 而不是 agent 级
       ["attempt.execute", 3],
       ["model.generate", 3],
       ["model.generate", 3],

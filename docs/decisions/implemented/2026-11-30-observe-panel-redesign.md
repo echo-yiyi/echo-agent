@@ -21,7 +21,7 @@
    - **状态用胶囊，正常状态也上色**（2026-09-07 定的是正常状态不用成功色、色块只给失败与警告）。「已完成」是绿色胶囊；
    - **瀑布图拉平**（2026-09-08 定的是每层一条导轨、轮是分组头、可折叠）。现在每一步一行，不折叠、不嵌套，工具行比模型行缩进一格，轮号只写在每轮第一行，轮与轮之间一条细线。
 4. **配色与字体**。面板在 `page.html` 里自带一组变量（冷调浅灰底、白色面板；交互色只有蓝；类型色模型紫、工具青绿；状态色绿 / 琥珀 / 红；等待用灰色斜纹），不再注入 `vendor/echo-tokens`。字体用系统字体栈。零外部资源照旧：不引字体、脚本、样式表。
-5. **异常的定义只有一处**：[`digestRun`](../../../packages/base/src/observe/digest.ts#symbol=digestRun)。四类各算一处——模型重试（`model.retry.scheduled`）、工具出错（`tool.execute` 的 `isError`）、工具被拦（`tool.rejected` 与 `tool.call.dropped`）、记录缺口（`observation.gap`）。session 列表的合计、run 列表的计数、run 详情的异常栏都读它。
+5. **异常的定义只有一处**：[`digestRun`](../../../packages/base/src/observe/digest.ts#symbol=digestRun)。四类各算一处——模型重试（`model.retry.scheduled`）、工具出错（`tool.execute` 的 `isError`）、工具被拦（`tool.rejected` 与 `tool.call.dropped`）、记录缺口（`observation.gap`）。session 列表的合计、run 列表的计数、run 详情的异常栏都读它。（2026-11-30 同日改成三类：决定点按结局判——拒绝、重试、放弃、降级——并按点分组，另两类是工具出错与记录缺口，见 [决定点交同一种 Decision](2026-11-30-decision-points-one-record.md)。）
 6. **session 列表显示整段 session 的异常合计**，代价是第一次打开要把每段 session 的每条 run 读一遍。已封口的 run 摘要按 runId 缓存，之后只重算没封口的。查询代价不是砍展示需求的理由：观测以后进数据库、走接口，由接入方权衡。
 7. **header 里的 id 不改**。`agentId` 是产品 id；`agentInstanceId` 照现在每次启动生成；同一段 session 续跑时 `sessionId` 不变，面板上「session id」就是它。
 8. **推算的东西写明是推算**：同时在跑的工具（同一轮里起止时间重叠）、可能是重试（同名工具、上一次出错）及参数对比、相比上一次送模新增的消息（视图不是只增时说对比不了）、模型调用的时间拆分（由流式增量的时刻推出，只有 content 档有）。

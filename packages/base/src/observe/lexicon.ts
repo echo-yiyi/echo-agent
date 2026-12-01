@@ -112,7 +112,6 @@ export const RECORD_TERMS: Readonly<Record<string, Term>> = {
   // 登记在这里是因为它们**确实会落盘**，取消折叠或换个消费者就该念得出名字
   "model.generate.delta": { zh: "流式增量", en: "model.generate.delta", tone: "neutral", hint: "一次生成里的一段增量；content 档才逐条记，metadata 档只做 span 聚合" },
   "model.usage": { zh: "用量", en: "model.usage", tone: "neutral", hint: "provider 回报的 token 数" },
-  "model.retry.scheduled": { zh: "重试", en: "model.retry.scheduled", tone: "caution", hint: "provider 出错后内核安排的重试，attempt / cause" },
   "tool.execute": { zh: "工具", en: "tool.execute", tone: "neutral", hint: "一次工具执行；isError 是工具结果的成败，不是 run 的" },
   "tool.execute.progress": { zh: "工具进展", en: "tool.execute.progress", tone: "neutral", hint: "长工具执行中回报的中间进展；content 档才逐条记" },
   "context.compact": { zh: "上下文压缩", en: "context.compact", tone: "neutral", hint: "上下文被压缩——agent 忘掉了一部分" },
@@ -121,9 +120,7 @@ export const RECORD_TERMS: Readonly<Record<string, Term>> = {
   "memory.mutation.failed": { zh: "记忆写失败", en: "memory.mutation.failed", tone: "critical", hint: "主存储 I/O 抛错且数据未变，stage 说在哪一段" },
   "memory.mutation.partial": { zh: "记忆半提交", en: "memory.mutation.partial", tone: "critical", hint: "rename 目标已建、源删失败之类的半提交" },
   "memory.compose": { zh: "记忆正文组装", en: "memory.compose", tone: "neutral", hint: "这次组装出的记忆正文（对话开头那条消息）的模块数 / 块数 / 字符数；reused = 沿用会话里冻结的那份、没重读盘" },
-  "memory.extract.skipped": { zh: "提取跳过", en: "memory.extract.skipped", tone: "neutral", hint: "回复收尾后这次没起记忆提取：话太少、轮数没攒满、前台自己写过、没有模块……；点开回到触发它的 run" },
   "memory.extract.finished": { zh: "提取结局", en: "memory.extract.finished", tone: "neutral", hint: "一次跑了的记忆提取怎么结束的：正常结束、部分完成（写成过但中途停了，没写到的不再看）、失败（下次重看）、失败后放弃；写了几条、停下的原因码；点开到那次提取" },
-  "memory.dream.evaluated": { zh: "整理判断", en: "memory.dream.evaluated", tone: "neutral", hint: "回到 idle 后对每一层判了要不要整理：写入 / 轮数 / 文件不够、太早、进行中、别的会话在整理，或开整（节流全满足）" },
   "task.state.committed": { zh: "任务状态", en: "task.state.committed", tone: "neutral", hint: "内存清单已变（不等于已落盘）" },
   "task.store.saved": { zh: "任务已落盘", en: "task.store.saved", tone: "positive", hint: "真实 TaskStore.save() 成功" },
   "task.store.failed": { zh: "任务落盘失败", en: "task.store.failed", tone: "critical", hint: "真实 TaskStore.save() 抛错" },
@@ -146,11 +143,8 @@ export const RECORD_TERMS: Readonly<Record<string, Term>> = {
   "agent.phase.changed": { zh: "相位变化", en: "agent.phase.changed", tone: "neutral", hint: "Agent 实例的生命周期相位：new / starting / restored / running / pausing / stopping / lost" },
   "agent.equipment.changed": { zh: "装备变更", en: "agent.equipment.changed", tone: "neutral", hint: "idle 时换了模型或思考档，记变更前后的值" },
   "agent.state": { zh: "整体状态", en: "agent.state", tone: "neutral", hint: "run 开头拍的状态快照：装备、上下文、工作目录、各能力计数；与 run.closed 里的结尾状态同形" },
-  "tool.rejected": { zh: "工具被拦", en: "tool.rejected", tone: "caution", hint: "执行前（或 postToolUse 之后）被拦下：哪一步、什么原因、谁决定的；stage=start 是一直没启动（run 停了 / 被中断 / 插话改了方向）" },
-  "tool.call.dropped": { zh: "工具调用被丢", en: "tool.call.dropped", tone: "caution", hint: "模型要的调用没进定稿：参数不可解析、没有名字或无主的片段；参数原文只在 content 档" },
   "permission.wait": { zh: "等待审批", en: "permission.wait", tone: "neutral", hint: "从发起审批到人给出裁决的时长；策略直接裁决没有这一段" },
   "context.compact.failed": { zh: "压缩失败", en: "context.compact.failed", tone: "caution", hint: "某个压缩阶段抛错被跳过，或整条流水线没有一段改动上下文" },
-  "context.compact.evaluated": { zh: "压缩判断", en: "context.compact.evaluated", tone: "neutral", hint: "判过一次要不要压：没阶段 / 没窗口 / 没到线 / 上次压完仍在线上、还没涨够 / hook 拦下 / 开压，带当时的占用、触发线与目标" },
   "context.built": { zh: "送模上下文", en: "context.built", tone: "info", hint: "这次调模型送进去的构成：system、历史、摘要、清掉的占位、注入、工具菜单各多大（与压缩同一把尺子估 token）" },
   "prompt.assembled": { zh: "prompt 组装", en: "prompt.assembled", tone: "info", hint: "这个 run 的 prompt 由哪些段拼成：每段放在 system 还是消息里、谁注册的、渲染成没成、多少字" },
   "agent.queue.updated": { zh: "队列变化", en: "agent.queue.updated", tone: "neutral", hint: "steering / followUp / inbox 队列长度" },
@@ -160,6 +154,7 @@ export const RECORD_TERMS: Readonly<Record<string, Term>> = {
   "agent.resource.changed": { zh: "资源变化", en: "agent.resource.changed", tone: "neutral", hint: "工具 / skill / MCP 注册或卸载" },
   "agent.custom_event": { zh: "自定义事件", en: "agent.custom_event", tone: "neutral", hint: "上层 agent 的领域事件，metadata 档 body 恒空" },
   "observation.gap": { zh: "记录缺口", en: "observation.gap", tone: "caution", hint: "这段 seq 的记录没能进账本；reason 说为什么" },
+  decision: { zh: "决定", en: "decision", tone: "neutral", hint: "某个决定点判了一次：哪个点（point）、走了哪一支（outcome）、原因（reason）；界面按点的名字显示，见 decision.points" },
 };
 
 /*
@@ -187,12 +182,116 @@ export const READABILITY: Readonly<Record<"readable" | "unreadable", Term>> = {
   unreadable: { zh: "读不了", en: "unreadable", tone: "critical", hint: "有观测目录但打不开：写坏了，或只有 2026-09-14 之前的旧格式" },
 };
 
-/** 异常的四类。**定义在 `digest.ts`**，这里只管怎么念。 */
-export const ANOMALY: Readonly<Record<"retry" | "toolError" | "toolRejected" | "gap", Term>> = {
-  retry: { zh: "模型重试", en: "model.retry.scheduled", tone: "caution", hint: "provider 出错后内核安排了重试；失败的那几次尝试与退避都画在同一个模型行上" },
+/** 异常的三类。**定义在 `digest.ts`**，这里只管怎么念。决定点那一类在界面上按点分组，组名取 `DECISION_POINTS`。 */
+export const ANOMALY: Readonly<Record<"decision" | "toolError" | "gap", Term>> = {
+  decision: { zh: "决定点", en: "decision · reject / retry / give_up / degrade", tone: "caution", hint: "某个决定点走了拒绝、重试、放弃或降级那一支（工具被拦、模型重试……）；放行、跳过、改写不算异常" },
   toolError: { zh: "工具出错", en: "tool.execute · isError", tone: "critical", hint: "工具执行完返回了错误结果，错误原样交回了模型" },
-  toolRejected: { zh: "工具被拦", en: "tool.rejected · tool.call.dropped", tone: "caution", hint: "权限、hook、安全分类器或人拦下没执行；或方言解析不了这次调用、把它丢了" },
   gap: { zh: "记录缺口", en: "observation.gap", tone: "caution", hint: "账本少记了几条（缓冲溢出 / 编码失败 / 采集上限 / 落盘失败）；缺的是记录，不是 agent 的产出" },
+};
+
+/**
+ * 决定点（docs/decisions/implemented/2026-11-30-decision-points-one-record.md）：所有决定点记成同一种 `decision` 记录，
+ * 界面上用点的名字当这条记录的名字。三张表：走了哪一支、哪个点、每个点的每个原因。
+ * **覆盖由测试守**：core 的 `DECISION_POINTS` 里每个点、每个原因在这里都得有词。
+ */
+export const DECISION_OUTCOMES: Readonly<Record<string, Term>> = {
+  pass: { zh: "放行", en: "pass", tone: "neutral", hint: "按常规路径往下走" },
+  reject: { zh: "拒绝", en: "reject", tone: "caution", hint: "一个请求（模型的工具调用、外来的输入）没被接受，请求方收到拒绝；算异常" },
+  skip: { zh: "跳过", en: "skip", tone: "neutral", hint: "系统自己的一件事这次不做（提取、整理、压缩、没启动的工具）；不算异常" },
+  rewrite: { zh: "改写", en: "rewrite", tone: "info", hint: "放行，但内容被改了（开压、hook 改参数）；不算异常" },
+  retry: { zh: "重试", en: "retry", tone: "caution", hint: "失败之后再来一次；算异常" },
+  give_up: { zh: "放弃", en: "give_up", tone: "critical", hint: "失败之后不再试；算异常" },
+  degrade: { zh: "降级", en: "degrade", tone: "caution", hint: "决定本身出了错，按缺省继续（hook fail-open 这类）；算异常" },
+};
+
+export const DECISION_POINTS: Readonly<Record<string, Term>> = {
+  "tool.lookup": { zh: "找工具", en: "tool.lookup", tone: "neutral", hint: "在本轮的工具快照里找模型点的名字：不存在，或存在但模型不该点" },
+  "tool.arguments": { zh: "工具参数", en: "tool.arguments", tone: "neutral", hint: "把模型给的参数修参归一并冻结：过不了这个工具的校验就拒绝" },
+  "tool.preToolUse": { zh: "preToolUse 钩子", en: "tool.preToolUse", tone: "neutral", hint: "执行前的 hook：拦下这次调用，或改出来的参数不合法" },
+  "tool.permission": { zh: "工具授权", en: "tool.permission", tone: "neutral", hint: "授权这一步：策略、人或超时拒绝，等人时被撤掉，等授权时 run 被中止；by 是谁做的决定" },
+  "tool.start": { zh: "工具启动", en: "tool.start", tone: "neutral", hint: "启动前的最后一刻：run 停了、被中断、插话改了方向，系统没去跑它（跳过，不算异常）" },
+  "tool.postToolUse": { zh: "postToolUse 钩子", en: "tool.postToolUse", tone: "neutral", hint: "工具跑过之后的 hook：拦下结果，换成拦截原因交回模型" },
+  "tool.parse": { zh: "解析工具调用", en: "tool.parse", tone: "neutral", hint: "方言把模型要的调用丢了：它不进定稿、不执行；参数原文只在 content 档" },
+  "model.retry": { zh: "模型重试", en: "model.retry", tone: "neutral", hint: "一次模型调用失败后内核排了重试；原因是失败那次的错误码，退避画在同一个模型行上" },
+  "context.compact": { zh: "压缩判断", en: "context.compact", tone: "neutral", hint: "判一次要不要压：没到线就放行，几种跳过，或开压；带当时的占用、触发线与目标" },
+  "memory.extract": { zh: "记忆提取", en: "memory.extract", tone: "neutral", hint: "回复收尾后要不要起一次记忆提取：只记没起的原因，起了的提取自己是一个 run" },
+  "memory.dream": { zh: "记忆整理", en: "memory.dream", tone: "neutral", hint: "回到空闲后对每一层判要不要整理：开整（链到那次整理的 run）或跳过的原因" },
+};
+
+export const DECISION_REASONS: Readonly<Record<string, Readonly<Record<string, Term>>>> = {
+  "tool.lookup": {
+    not_found: { zh: "没有这个工具", en: "not_found", tone: "caution", hint: "本轮快照里找不到这个名字；不存在、已卸载、被禁用还是下一轮才有，写在说明里" },
+    not_visible: { zh: "模型不该点", en: "not_visible", tone: "caution", hint: "这个工具存在，但它是内部工具，不在模型的菜单上" },
+  },
+  "tool.arguments": {
+    bad_params: { zh: "参数不合法", en: "bad_params", tone: "caution", hint: "修参归一或冻结时出错：模型给的参数过不了工具的校验，错误原样交回模型" },
+  },
+  "tool.preToolUse": {
+    blocked: { zh: "hook 拦下", en: "blocked", tone: "caution", hint: "preToolUse hook 返回 block，拦截原因交回模型" },
+    bad_params: { zh: "hook 改坏了参数", en: "bad_params", tone: "caution", hint: "hook 改出来的参数过不了校验；参数是 hook 改坏的，不是模型给坏的" },
+  },
+  "tool.permission": {
+    denied: { zh: "不予授权", en: "denied", tone: "caution", hint: "策略、人或超时拒绝了这次调用；谁拒的看 by，理由在说明里" },
+    cancelled: { zh: "审批被撤掉", en: "cancelled", tone: "caution", hint: "等人审批的时候问被撤掉了（比如 run 停了）；插话撤掉的记在工具启动那一点" },
+    aborted: { zh: "等授权时中止", en: "aborted", tone: "caution", hint: "等策略授权的时候 run 被中止" },
+  },
+  "tool.start": {
+    aborted: { zh: "run 停了", en: "aborted", tone: "neutral", hint: "调用方停了 run 或 run 超时，这个调用没启动" },
+    interrupted: { zh: "被中断", en: "interrupted", tone: "neutral", hint: "用户中断了当前这一步，这个调用没启动；run 还在" },
+    superseded: { zh: "插话改了方向", en: "superseded", tone: "neutral", hint: "用户发了新消息，这个调用没启动；模型读了新消息再决定要不要重发" },
+  },
+  "tool.postToolUse": {
+    blocked: { zh: "hook 拦下结果", en: "blocked", tone: "caution", hint: "postToolUse hook 返回 block：工具已经跑过，结果换成拦截原因" },
+  },
+  "tool.parse": {
+    bad_json: { zh: "参数不可解析", en: "bad_json", tone: "caution", hint: "参数的 JSON 解析不了，这个调用被丢掉" },
+    no_name: { zh: "没有名字", en: "no_name", tone: "caution", hint: "到流结束都没有工具名，这个调用被丢掉" },
+    orphan_fragment: { zh: "无主片段", en: "orphan_fragment", tone: "caution", hint: "一段没有 index、id、name 的调用片段，前面也没有能接上的调用" },
+  },
+  "model.retry": {
+    context_overflow: { zh: "上下文超窗", en: "context_overflow", tone: "caution", hint: "provider 说上下文超出了模型窗口" },
+    rate_limit: { zh: "限流", en: "rate_limit", tone: "caution", hint: "provider 限流；有 Retry-After 时退避不早于它" },
+    auth: { zh: "凭据", en: "auth", tone: "caution", hint: "凭据缺失或失效" },
+    timeout: { zh: "超时", en: "timeout", tone: "caution", hint: "这次模型调用超时" },
+    network: { zh: "网络", en: "network", tone: "caution", hint: "连不上 provider" },
+    protocol: { zh: "后端违约", en: "protocol", tone: "caution", hint: "响应缺终结事件、不可解析，或说要调工具却没给调用" },
+    content_filter: { zh: "内容过滤", en: "content_filter", tone: "caution", hint: "上游的内容安全过滤拦下了这次输入或输出" },
+    server: { zh: "服务端出错", en: "server", tone: "caution", hint: "provider 返回 5xx 或推理异常" },
+    tool_not_found: { zh: "工具不存在", en: "tool_not_found", tone: "caution", hint: "错误码是工具侧的「找不到工具」" },
+    tool_bad_params: { zh: "工具参数", en: "tool_bad_params", tone: "caution", hint: "错误码是工具侧的「参数不合法」" },
+    tool_crashed: { zh: "工具崩溃", en: "tool_crashed", tone: "caution", hint: "错误码是工具侧的「工具抛错」" },
+    aborted: { zh: "中止", en: "aborted", tone: "caution", hint: "错误码是「被中止」" },
+    max_iterations: { zh: "轮数上限", en: "max_iterations", tone: "caution", hint: "错误码是一条回应的轮数上限" },
+    max_replies: { zh: "回应上限", en: "max_replies", tone: "caution", hint: "错误码是一个 run 的回应上限" },
+    safety_stopped: { zh: "安全分类器停下", en: "safety_stopped", tone: "caution", hint: "错误码是安全分类器拦到上限、又没人可问" },
+    internal: { zh: "内部错误", en: "internal", tone: "caution", hint: "认不出来的异常" },
+  },
+  "context.compact": {
+    no_stage: { zh: "没有压缩阶段", en: "no_stage", tone: "neutral", hint: "没注册任何压缩阶段，压不了" },
+    no_window: { zh: "模型没标窗口", en: "no_window", tone: "neutral", hint: "模型目录里没标上下文窗口，自动压缩判不了线" },
+    cooldown: { zh: "上次压完仍在线上", en: "cooldown", tone: "neutral", hint: "上次压完还在触发线上，等上下文再涨一截才重试" },
+    hook_blocked: { zh: "hook 拦下", en: "hook_blocked", tone: "neutral", hint: "preCompact hook 拦下了这次压缩" },
+    run: { zh: "开压", en: "run", tone: "info", hint: "过了触发线（或是手动 / 撞窗应急），开始压缩" },
+  },
+  "memory.extract": {
+    not_allowed: { zh: "收摊中 / 丢了锁", en: "not_allowed", tone: "neutral", hint: "收摊中或丢了锁，后台改记忆已关闸" },
+    no_scope: { zh: "作用域还没绑", en: "no_scope", tone: "neutral", hint: "还没跑过 run，作用域没绑上" },
+    no_modules: { zh: "没有记忆模块", en: "no_modules", tone: "neutral", hint: "一个记忆模块都没有，没地方可写" },
+    overlap: { zh: "前台这条自己写过记忆", en: "overlap", tone: "neutral", hint: "这条回复前台自己写过记忆；游标不动，下次连同这段一起看" },
+    epoch_changed: { zh: "对话被清空或换掉", en: "epoch_changed", tone: "neutral", hint: "transcript 被清空或换掉了，这段不再看" },
+    empty_range: { zh: "没有新消息", en: "empty_range", tone: "neutral", hint: "游标之后没有新消息，前一次提取已经看过" },
+    too_short: { zh: "话太少", en: "too_short", tone: "neutral", hint: "游标之后用户亲口说的话没攒够" },
+    too_few_turns: { zh: "轮数没攒满", en: "too_few_turns", tone: "neutral", hint: "游标之后的轮数没攒够" },
+    aborted: { zh: "排队时被中止", en: "aborted", tone: "neutral", hint: "排队等的时候被中止（stop / 丢锁）" },
+  },
+  "memory.dream": {
+    in_progress: { zh: "上一次还在整理", en: "in_progress", tone: "neutral", hint: "这一层有一次整理还在进行，锁没过期" },
+    too_soon: { zh: "距上次太近", en: "too_soon", tone: "neutral", hint: "距上次整理不够间隔" },
+    few_writes: { zh: "写入不够", en: "few_writes", tone: "neutral", hint: "上次整理之后的写入次数没攒够" },
+    few_turns: { zh: "轮数不够", en: "few_turns", tone: "neutral", hint: "上次整理之后的轮数没攒够" },
+    few_files: { zh: "文件不够", en: "few_files", tone: "neutral", hint: "这一层的文件数没到整理的门槛" },
+    locked: { zh: "别的会话在整理", en: "locked", tone: "neutral", hint: "试拿这一层的整理锁没拿到：别的会话正在整理" },
+  },
 };
 
 /** run 详情瀑布图里一行是什么。标签上有字，类型不只靠颜色区分。 */
@@ -251,6 +350,7 @@ export type Lexicon = Readonly<{
   sessionStatus: typeof SESSION_STATUS;
   readability: typeof READABILITY;
   anomaly: typeof ANOMALY;
+  decision: Readonly<{ outcomes: typeof DECISION_OUTCOMES; points: typeof DECISION_POINTS; reasons: typeof DECISION_REASONS }>;
   rowKinds: typeof ROW_KINDS;
   detailTabs: typeof DETAIL_TABS;
   inferred: typeof INFERRED;
@@ -270,6 +370,7 @@ export function lexicon(): Lexicon {
     sessionStatus: SESSION_STATUS,
     readability: READABILITY,
     anomaly: ANOMALY,
+    decision: { outcomes: DECISION_OUTCOMES, points: DECISION_POINTS, reasons: DECISION_REASONS },
     rowKinds: ROW_KINDS,
     detailTabs: DETAIL_TABS,
     inferred: INFERRED,

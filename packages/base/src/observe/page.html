@@ -379,7 +379,33 @@ function stepStrip(d) {
   if (d.moreSteps > 0) box.append(el("span", { class: "more", text: `+${d.moreSteps}` }));
   return box;
 }
-const anomalyTotal = (d) => (d ? d.anomalies.retry.length + d.anomalies.toolError.length + d.anomalies.toolRejected.length + d.anomalies.gap.length : 0);
+const anomalyTotal = (d) => (d ? d.anomalies.decision.length + d.anomalies.toolError.length + d.anomalies.gap.length : 0);
+/**
+ * 异常分组（定义在 digest.ts，这里只管怎么念）：决定点那一类按「点 · 结局」分组，组名取术语表；工具出错、记录缺口各一组。
+ * 每组带它的 seq，点一下按组依次定位。
+ */
+function anomalyGroups(d) {
+  if (!d) return [];
+  const groups = [];
+  const byKey = new Map();
+  for (const a of d.anomalies.decision) {
+    const key = `${a.point}|${a.outcome}`;
+    let g = byKey.get(key);
+    if (g === undefined) {
+      const pt = pointTerm(a.point);
+      const ot = LEX.decision.outcomes[a.outcome];
+      g = { key, label: `${pt.zh} · ${ot?.zh ?? a.outcome}`, hint: `${pt.hint}${ot ? `\n${ot.zh}：${ot.hint}` : ""}`, tone: ot?.tone ?? "caution", seqs: [] };
+      byKey.set(key, g);
+      groups.push(g);
+    }
+    g.seqs.push(a.seq);
+  }
+  for (const k of ["toolError", "gap"]) {
+    const seqs = d.anomalies[k];
+    if (seqs.length > 0) groups.push({ key: k, label: LEX.anomaly[k].zh, hint: LEX.anomaly[k].hint, tone: LEX.anomaly[k].tone, seqs: [...seqs] });
+  }
+  return groups;
+}
 function tokensText(d) {
   if (!d) return "—";
   if (d.tokens === null) return "未上报";
@@ -724,7 +750,7 @@ function runRow(x, child) {
   if (d && statusKey(h.status, d.errorCode) === "truncated") flags.push(el("span", { class: "flag", text: `截停：${d.errorCode}` }));
   if (h.endedAt === null && d) flags.push(el("span", { class: "flag", text: `最后记录 ${fmtClock(d.lastRecordAt)}`, title: LEX.runStatus.running.hint }));
   const n = anomalyTotal(d);
-  const anomTitle = d ? Object.entries(d.anomalies).filter(([, v]) => v.length > 0).map(([k, v]) => `${LEX.anomaly[k].zh} ${v.length}`).join(" · ") : "";
+  const anomTitle = anomalyGroups(d).map((g) => `${g.label} ${g.seqs.length}`).join(" · ");
   return el("div", { class: `lrow${child ? " lrow--child" : ""}`, role: "row" },
     el("span", { class: "mono muted", text: fmtWhen(h.acceptedAt) }),
     el("div", { class: "task clip" },
@@ -737,6 +763,28 @@ function runRow(x, child) {
     el("span", { class: "num mono", text: tokensText(d), title: d && d.tokens === null ? "调过模型，但 provider 没报用量" : "" }));
 }
 
+/*
+ * 决定记录（名字都是 "decision"，docs/decisions/implemented/2026-11-30-decision-points-one-record.md）：界面上用点名当它的名字，
+ * 词与色调查 LEX.decision——点的词、结局的色调、原因的词。别的记录照旧按记录名查 LEX.records。
+ */
+const isDecision = (t) => t.name === "decision";
+const nameOf = (t) => (isDecision(t) && typeof t.attributes?.point === "string" ? t.attributes.point : t.name);
+const pointTerm = (p) => LEX.decision.points[p] ?? { zh: p ?? "?", en: p ?? "?", tone: "neutral", hint: "" };
+const reasonTerm = (p, r) => (r === undefined ? null : LEX.decision.reasons[p]?.[r] ?? { zh: r, en: r, tone: "neutral", hint: "" });
+function recordTerm(t) {
+  if (!isDecision(t)) return LEX.records[t.name];
+  const a = t.attributes ?? {};
+  const p = pointTerm(a.point);
+  return { ...p, tone: LEX.decision.outcomes[a.outcome]?.tone ?? p.tone };
+}
+/** 「结局 · 原因」，原因不在就只有结局。 */
+function decisionText(t) {
+  const a = t.attributes ?? {};
+  const o = LEX.decision.outcomes[a.outcome]?.zh ?? a.outcome ?? "?";
+  const r = reasonTerm(a.point, a.reason);
+  return r ? `${o} · ${r.zh}` : o;
+}
+
 /* ── 活动：run 之外的记录 ── */
 function categoryOf(name) {
   for (const [id, t] of Object.entries(LEX.activityCategories)) if (id !== "other" && name.startsWith(t.en)) return id;
@@ -747,7 +795,7 @@ function activityTab() {
   if (STATE.activity === null) { box.append(el("p", { class: "muted", text: "正在读…" })); return box; }
   const items = STATE.activity;
   const counts = {};
-  for (const t of items) { const c = categoryOf(t.name); counts[c] = (counts[c] ?? 0) + 1; }
+  for (const t of items) { const c = categoryOf(nameOf(t)); counts[c] = (counts[c] ?? 0) + 1; }
   const seg = el("div", { class: "seg", role: "group", "aria-label": "按类别筛选" });
   for (const id of ["all", ...Object.keys(LEX.activityCategories).filter((k) => counts[k])]) {
     const t = LEX.activityCategories[id];
@@ -761,22 +809,25 @@ function activityTab() {
   let prev = null;
   let shown = 0;
   for (const t of items) {
-    const cat = categoryOf(t.name);
+    const name = nameOf(t);
+    const cat = categoryOf(name);
     if (STATE.actCat !== "all" && cat !== STATE.actCat) continue;
     const attrs = t.attributes ?? {};
     const { verb, obj } = verbFor(t.name, attrs, t.body);
-    if (!matches(t.name, verb, obj)) continue;
-    const key = `${t.name}|${obj}`;
+    if (!matches(name, verb, obj)) continue;
+    const key = `${name}|${obj}`;
     if (prev !== null && prev.key === key) { prev.n += 1; prev.badge.textContent = `×${prev.n}`; continue; }
-    const term = LEX.records[t.name];
+    const term = recordTerm(t);
     const tone = term?.tone ?? "neutral";
-    const runId = typeof attrs.runId === "string" ? attrs.runId : null;
+    // 链回的 run：决定记录开了一个 run 的链到它（整理），否则链回触发它的那个；别的记录用 runId 属性
+    const linked = attrs.startedRunId ?? attrs.triggeredBy ?? attrs.runId;
+    const runId = typeof linked === "string" ? linked : null;
     const badge = el("span", { class: "times", text: "" });
     list.append(el("div", { class: "lrow", role: "row" },
       el("span", { class: "mono muted", text: fmtWhen(t.occurredAt) }),
       el("span", { class: "muted", text: LEX.activityCategories[cat].zh }),
       el("div", { class: "clip" },
-        el("div", { class: "l1" }, el("span", { class: `ename tone--${tone}`, title: term?.hint ?? "", text: term?.zh ?? t.name }), el("span", { class: "raw", text: t.name }), badge),
+        el("div", { class: "l1" }, el("span", { class: `ename tone--${tone}`, title: term?.hint ?? "", text: term?.zh ?? name }), el("span", { class: "raw", text: name }), badge),
         obj ? el("div", { class: "l2 clip", title: obj, text: obj }) : null),
       runId ? link({ run: runId }, { class: "mono clip", title: runId }, shortId(runId)) : el("span", { class: "muted", text: "—" })));
     prev = { key, n: 1, badge };
@@ -828,7 +879,7 @@ function healthTab() {
  * 记录 → 瀑布图的行（交接 §4，决策记录 2026-11-30）：
  *   run 开始：run.accepted / run.started / run.assembly / prompt.assembled / agent.state（及第一轮之前的回忆）合成一行；
  *   模型：每轮一行，几次尝试与重试退避画在同一行的时间条上，那一轮的 context.built 并进来；
- *   工具：一次调用一行，等人审批（permission.wait）按 toolCallId 并进来；被拦的（tool.rejected）没有执行段；
+ *   工具：一次调用一行，等人审批（permission.wait）按 toolCallId 并进来；被工具的门拦下 / 没启动的（decision，tool.*）没有执行段；
  *   缺口：observation.gap 一行；run 结束：run.closed 一行；
  *   有多条回应时每条回应一条分隔行；其余记录（压缩、记忆写入、收件……）各成一条通用行，名字来自术语表，不丢。
  * 不单独成行的（尝试、重试、等人审批、用量、送模上下文、流式增量、进展、消息入账、压缩判断）并进上面那几种行，
@@ -919,9 +970,21 @@ function buildRows(vm) {
         if (g) g.deltas.push(t); else hidden.push(t);
         continue;
       }
-      case "model.retry.scheduled":
-        ensureModel(t).retries.push(t);
-        continue;
+      case "decision": {
+        // 决定记录按点归位：重试画在这一轮的模型行上；工具的几道门并进那次调用的行（被拦的、没启动的都没有执行段）；
+        // 方言丢掉的调用自成一行；压缩判断汇总进 run 结束那一行。别的点（将来加的）落到下面的通用行
+        const p = a.point;
+        if (p === "model.retry") { ensureModel(t).retries.push(t); continue; }
+        if (p === "context.compact") { hidden.push(t); continue; }
+        if (p === "tool.parse") {
+          const r = { kind: "tool", items: [t], turn, reply, toolCallId: a.toolCallId ?? null, name: a.toolName ?? "?", waits: [], exec: null, isError: false, rejected: null, dropped: t, progress: 0 };
+          rows.push(r);
+          if (turn) turn.rows.push(r);
+          continue;
+        }
+        if (typeof p === "string" && p.startsWith("tool.")) { toolRow(a.toolCallId, a.toolName, t).rejected = t; continue; }
+        break;
+      }
       case "model.usage":
         if (model) model.items.push(t); else hidden.push(t);
         continue;
@@ -945,24 +1008,14 @@ function buildRows(vm) {
         else { const w = [...r.waits].reverse().find((x) => x.end === null); if (w) w.end = t; }
         continue;
       }
-      case "tool.rejected":
-        toolRow(a.toolCallId, a.toolName, t).rejected = t;
-        continue;
-      case "tool.call.dropped": {
-        const r = { kind: "tool", items: [t], turn, reply, toolCallId: a.toolCallId ?? null, name: a.toolName ?? "?", waits: [], exec: null, isError: false, rejected: null, dropped: t, progress: 0 };
-        rows.push(r);
-        if (turn) turn.rows.push(r);
-        continue;
-      }
       case "observation.gap":
         rows.push({ kind: "gap", items: [t], turn, reply });
         continue;
       case "run.closed":
         end = { kind: "run", sub: "end", items: [t], turn: null, reply: null };
         continue;
-      // 不单独成行：消息入账说的是前后两行的后半句；压缩判断汇总进 run 结束那一行；循环起止与队列只是进度
+      // 不单独成行：消息入账说的是前后两行的后半句；循环起止与队列只是进度（压缩判断见上面的 decision）
       case "agent.message.appended":
-      case "context.compact.evaluated":
       case "agent.loop.started":
       case "agent.loop.ended":
       case "agent.queue.updated":
@@ -976,7 +1029,7 @@ function buildRows(vm) {
       if (r) { r.items.push(t); r.end = t; continue; }
     }
     const prev = rows[rows.length - 1];
-    if (t.kind !== "span_start" && prev && prev.kind === "other" && prev.start.name === t.name && prev.end === null && prev.start.kind !== "span_start") {
+    if (t.kind !== "span_start" && prev && prev.kind === "other" && nameOf(prev.start) === nameOf(t) && prev.end === null && prev.start.kind !== "span_start") {
       prev.items.push(t);
       prev.repeat = (prev.repeat ?? 1) + 1;
       continue;
@@ -1100,7 +1153,7 @@ function describe(r, ctx) {
       const s = typeof b.text === "string" && b.text.trim() ? b.text : typeof b.thinking === "string" ? b.thinking : "";
       r.snippet = s ? firstLine(s, 90) : "";
     } else if (g?.end) r.snippet = `思考 ${(b.thinkingChars ?? 0).toLocaleString()} 字、回答 ${(b.textChars ?? 0).toLocaleString()} 字`;
-    if (r.retries.length > 0) r.marks.push({ text: `重试 ${r.retries.length} 次`, tone: "caution", title: LEX.anomaly.retry.hint });
+    if (r.retries.length > 0) r.marks.push({ text: `重试 ${r.retries.length} 次`, tone: "caution", title: pointTerm("model.retry").hint });
     r.bad = failed;
     r.status = !g?.end ? LEX.runStatus.running.zh : failed ? "失败" : "落地";
     if (failed) r.tag = "bad";
@@ -1108,7 +1161,7 @@ function describe(r, ctx) {
   }
   if (r.kind === "tool") {
     const verb = LEX.toolVerbs[r.name] ?? LEX.toolVerbFallback;
-    r.rawName = r.dropped ? "tool.call.dropped" : r.rejected ? "tool.rejected" : "tool.execute";
+    r.rawName = r.dropped ? nameOf(r.dropped) : r.rejected ? nameOf(r.rejected) : "tool.execute";
     for (const w of r.waits) seg(w.start, w.end, "wait");
     if (r.exec) seg(r.exec.start, r.exec.end, r.isError ? "bad" : "tool");
     const anchor = r.exec?.start ?? r.waits[0]?.start ?? r.rejected ?? r.dropped ?? r.items[0];
@@ -1122,8 +1175,8 @@ function describe(r, ctx) {
     if (r.dropped) {
       const da = attrsOf(r.dropped);
       r.title = `调用被丢掉 ${r.name}`;
-      r.snippet = `${da.code ?? ""} · 参数 ${da.argsChars ?? 0} 字`;
-      r.marks.push({ text: "被丢掉", tone: "critical", title: LEX.anomaly.toolRejected.hint });
+      r.snippet = `${reasonTerm(da.point, da.reason)?.zh ?? da.code ?? ""} · 参数 ${da.argsChars ?? 0} 字`;
+      r.marks.push({ text: "被丢掉", tone: "critical", title: pointTerm(da.point).hint });
       r.points.push({ rel: r.rel, tone: "critical" });
       r.durText = "—";
       r.status = "被丢掉";
@@ -1132,14 +1185,19 @@ function describe(r, ctx) {
       return;
     }
     if (r.rejected) {
+      // 拒绝是被拦（算异常、标红）；跳过是没启动（run 停了、被中断、插话改了方向：不算异常，中性色）
       const ra = attrsOf(r.rejected);
-      r.snippet = `${ra.stage ?? ""} ${ra.cause ?? ""}`.trim();
-      r.marks.push({ text: `被拦${ra.decidedBy ? ` · ${ra.decidedBy}` : ""}`, tone: "critical", title: LEX.anomaly.toolRejected.hint });
-      if (r.segs.length === 0) r.points.push({ rel: r.rel, tone: "critical" });
+      const rejected = ra.outcome === "reject";
+      r.snippet = `${pointTerm(ra.point).zh} · ${decisionText(r.rejected)}`;
+      const mark = rejected ? `被拦${ra.by ? ` · ${ra.by}` : ""}` : "没启动";
+      r.marks.push({ text: mark, tone: rejected ? "critical" : "neutral", title: `${pointTerm(ra.point).hint}\n${reasonTerm(ra.point, ra.reason)?.hint ?? ""}` });
+      if (r.segs.length === 0) r.points.push({ rel: r.rel, tone: rejected ? "critical" : undefined });
       r.durText = r.dur > 0 ? fmtMs(r.dur) : "—";
-      r.status = "被拦";
-      r.tag = "bad";
-      r.bad = true;
+      r.status = rejected ? "被拦" : "没启动";
+      if (rejected) {
+        r.tag = "bad";
+        r.bad = true;
+      }
     } else {
       const open = r.segs.some((s) => s.open);
       r.durText = open ? LEX.runStatus.running.zh : fmtMs(r.dur);
@@ -1182,8 +1240,8 @@ function describe(r, ctx) {
   const t = r.start;
   const a = { ...attrsOf(t), ...(r.end ? attrsOf(r.end) : {}) };
   const { verb, obj } = verbFor(t.name, a, t.body);
-  const term = LEX.records[t.name];
-  r.rawName = t.name;
+  const term = recordTerm(t);
+  r.rawName = nameOf(t);
   r.title = verb;
   r.snippet = obj;
   r.rel = relOf(t);
@@ -1268,17 +1326,12 @@ function viewRun() {
   // ── 异常栏：按类型汇总，点一下定位到该类的下一处；右边图例 ──
   const anoms = el("div", { class: "rd-anoms" });
   let any = false;
-  if (d) {
-    for (const k of ["retry", "toolError", "toolRejected", "gap"]) {
-      const seqs = d.anomalies[k];
-      if (seqs.length === 0) continue;
-      any = true;
-      const term = LEX.anomaly[k];
-      anoms.append(el("button", {
-        class: `abtn${term.tone === "critical" ? " abtn--critical" : ""}`, title: `${term.hint}\n点一下跳到下一处`,
-        onclick: () => locateAnomaly(k, seqs),
-      }, `${term.zh} ${seqs.length}`));
-    }
+  for (const g of anomalyGroups(d)) {
+    any = true;
+    anoms.append(el("button", {
+      class: `abtn${g.tone === "critical" ? " abtn--critical" : ""}`, title: `${g.hint}\n点一下跳到下一处`,
+      onclick: () => locateAnomaly(g.key, g.seqs),
+    }, `${g.label} ${g.seqs.length}`));
   }
   if (!any) anoms.append(el("span", { class: "muted", text: d ? "没有异常" : "" }));
   const sw = (cls, label) => el("span", {}, el("i", { class: cls }), label);
@@ -1461,8 +1514,14 @@ function overviewBlocks(row) {
     const eb = row.exec?.end?.body ?? {};
     if (row.dropped) {
       const a = attrsOf(row.dropped);
-      out.push(kvBlk("被丢掉的调用", [["原因", el("span", { class: "mono", text: a.code ?? "—" })], ["参数", `${a.argsChars ?? 0} 字`], ["toolCallId", el("span", { class: "mono", text: a.toolCallId ?? "—" })]]));
-      out.push(noteBlk("", LEX.records["tool.call.dropped"]?.hint ?? "方言解析不了这次调用，它没有进定稿，也没有执行。"));
+      const why = reasonTerm(a.point, a.reason);
+      out.push(kvBlk("被丢掉的调用", [
+        ["原因", why ? [why.zh, " ", el("span", { class: "mono muted", text: a.reason })] : "—", why?.hint],
+        ["方言的 code", el("span", { class: "mono", text: a.code ?? "—" })],
+        ["参数", `${a.argsChars ?? 0} 字`],
+        ["toolCallId", el("span", { class: "mono", text: a.toolCallId ?? "—" })],
+      ]));
+      out.push(noteBlk("", pointTerm(a.point).hint));
       return out;
     }
     const waits = row.waits.map((w) => {
@@ -1479,7 +1538,13 @@ function overviewBlocks(row) {
     ]));
     if (row.rejected) {
       const a = attrsOf(row.rejected);
-      out.push(kvBlk("被拦", [["阶段", a.stage ?? "—"], ["原因", a.cause ?? "—"], ["谁拦的", a.decidedBy ?? "—"], row.rejected.body?.reason ? ["说明", row.rejected.body.reason] : null]));
+      const why = reasonTerm(a.point, a.reason);
+      out.push(kvBlk(a.outcome === "reject" ? "被拦" : "没启动", [
+        ["在哪一步", [pointTerm(a.point).zh, " ", el("span", { class: "mono muted", text: a.point ?? "" })], pointTerm(a.point).hint],
+        ["原因", why ? [why.zh, " ", el("span", { class: "mono muted", text: a.reason })] : "—", why?.hint],
+        a.by ? ["谁做的决定", a.by] : null,
+        typeof row.rejected.body?.note === "string" ? ["说明", row.rejected.body.note] : null,
+      ]));
     }
     if (row.maybeRetryOf) {
       out.push(blk(inferredTitle(LEX.inferred.maybeRetry),
@@ -1519,15 +1584,15 @@ function overviewBlocks(row) {
   }
   if (row.kind === "run") {
     const out2 = vm.outcome;
-    const evals = STATE.rows.ctx.hidden.filter((t) => t.name === "context.compact.evaluated");
+    const evals = STATE.rows.ctx.hidden.filter((t) => nameOf(t) === "context.compact");
     const byDecision = {};
-    for (const e of evals) { const k = attrsOf(e).decision ?? "?"; byDecision[k] = (byDecision[k] ?? 0) + 1; }
+    for (const e of evals) { const k = decisionText(e); byDecision[k] = (byDecision[k] ?? 0) + 1; }
     out.push(kvBlk("结局", [
       ["outcome", out2 ? `${out2.status}${out2.finishReason ? ` · ${out2.finishReason}` : ""}` : "—"],
       out2?.error?.code ? ["错误", el("span", { class: "tone--critical", text: out2.error.code })] : null,
       ["回应与轮", `${Math.max(1, STATE.rows.ctx.replyCount)} 条回应 · ${STATE.rows.ctx.turns.length} 轮`],
       ["缺口", `${vm.health.canonicalGaps.length} 处`],
-      ["压缩判断", evals.length ? Object.entries(byDecision).map(([k, n]) => `${COMPACT_DECISION[k] ?? k} ×${n}`).join("；") : "没有记录"],
+      ["压缩判断", evals.length ? Object.entries(byDecision).map(([k, n]) => `${k} ×${n}`).join("；") : "没有记录", pointTerm("context.compact").hint],
     ]));
     return out;
   }
@@ -1537,7 +1602,7 @@ function overviewBlocks(row) {
   }
   // 通用行
   const t = row.start;
-  const term = LEX.records[t.name];
+  const term = recordTerm(t);
   if (term?.hint) out.push(noteBlk("这是什么", term.hint));
   if (row.repeat) out.push(noteBlk("连续", `${row.repeat} 条同名记录连在一起，折成了这一行（seq ${row.items[0].seq}–${row.items[row.items.length - 1].seq}）。下面显示第一条。`));
   const { secs } = contentSections(t, row.end);
@@ -1593,8 +1658,9 @@ function ioBlocks(row) {
   }
   if (row.kind === "tool") {
     if (row.dropped) {
+      // 被丢调用的参数原文是这条决定的 note（只在 content 档）
       const b = row.dropped.body ?? {};
-      out.push(content && typeof b.args === "string" ? textBlk(`参数原文${b.argsTruncated ? "（已截断）" : ""}`, b.args) : noteBlk("参数原文", NOTEXT));
+      out.push(content && typeof b.note === "string" ? textBlk(`参数原文${b.noteTruncated ? "（已截断）" : ""}`, b.note) : noteBlk("参数原文", NOTEXT));
       return out;
     }
     const sb = row.exec?.start?.body ?? {};
@@ -1752,17 +1818,13 @@ function rawBlocks(row) {
 }
 
 /* ══════════════════ 记录 → 人话（通用行与活动页共用）══════════════════ */
-const COMPACT_DECISION = { no_stage: "没有压缩阶段", no_window: "模型没标窗口", below_target: "没到线", cooldown: "上次压完仍在线上，等上下文再涨", hook_blocked: "hook 拦下", run: "开压" };
-const EXTRACT_SKIP = {
-  not_allowed: "收摊中 / 丢了锁", no_scope: "作用域还没绑", no_modules: "没有记忆模块", overlap: "前台这条自己写过记忆",
-  epoch_changed: "对话被清空或换掉", empty_range: "没有新消息", too_short: "话太少", too_few_turns: "轮数没攒满", aborted: "排队时被中止",
-};
 const EXTRACT_OUTCOME = { completed: "正常结束", partial: "部分完成", failed: "失败 · 下次重看", abandoned: "失败后放弃" };
-const DREAM_DECISION = {
-  due: "开整 · 节流全满足", in_progress: "上一次还在整理", too_soon: "距上次太近",
-  few_writes: "写入不够", few_turns: "轮数不够", few_files: "文件不够", locked: "别的会话在整理",
-};
 function verbFor(name, attrs, body) {
+  // 决定记录：动词是点的词，宾语是「结局 · 原因」，再带上这个点自己的标识（整理的层、退出前补跑）
+  if (name === "decision") {
+    const extra = [typeof attrs.layer === "string" ? attrs.layer : null, attrs.force === true ? "退出前补跑" : null].filter(Boolean);
+    return { verb: pointTerm(attrs.point).zh, obj: [...extra, decisionText({ attributes: attrs })].join(" · ") };
+  }
   const zh = LEX.records[name]?.zh ?? name;
   if (name === "tool.execute") return { verb: LEX.toolVerbs[attrs.toolName] ?? LEX.toolVerbFallback, obj: attrs.toolName ?? "?" };
   if (name === "model.generate") return { verb: zh, obj: attrs.stopReason ?? "" };
@@ -1771,9 +1833,7 @@ function verbFor(name, attrs, body) {
     return { verb: v, obj: attrs.partition ? `${attrs.partition}${attrs.reasonCode ? ` · ${attrs.reasonCode}` : ""}` : "" };
   }
   if (name === "memory.compose") return { verb: zh, obj: attrs.reused === true ? "沿用会话里冻结的那份" : `${attrs.blocks ?? 0}/${attrs.regions ?? 0} 个模块` };
-  if (name === "memory.extract.skipped") return { verb: zh, obj: `${EXTRACT_SKIP[attrs.reason] ?? attrs.reason ?? ""}${attrs.force ? " · 退出前补跑" : ""}` };
   if (name === "memory.extract.finished") return { verb: zh, obj: `${EXTRACT_OUTCOME[attrs.outcome] ?? attrs.outcome ?? ""} · 写了 ${attrs.written ?? 0} 条${attrs.reasonCode ? ` · ${attrs.reasonCode}` : ""}` };
-  if (name === "memory.dream.evaluated") return { verb: zh, obj: `${attrs.layer ?? ""} · ${DREAM_DECISION[attrs.decision] ?? attrs.decision ?? ""}` };
   if (name === "observation.gap") return { verb: zh, obj: attrs.reason ?? "" };
   if (name.startsWith("inbox.")) {
     const who = attrs.source ? `${attrs.source}${attrs.ref ? ` ${attrs.ref}` : ""}` : "";
@@ -1789,7 +1849,6 @@ function verbFor(name, attrs, body) {
   if (name === "agent.equipment.changed") return { verb: zh, obj: `${attrs.field ?? ""} ${attrs.from ?? "?"} → ${attrs.to ?? "?"}` };
   if (name.startsWith("agent.input.")) return { verb: zh, obj: `${attrs.channel ?? ""}${attrs.reason ? ` · ${attrs.reason}` : ""}${attrs.inputId ? ` · ${attrs.inputId}` : ""}` };
   if (name === "context.compact") return { verb: zh, obj: attrs.stage ?? attrs.trigger ?? "" };
-  if (name === "context.compact.evaluated") return { verb: zh, obj: COMPACT_DECISION[attrs.decision] ?? attrs.decision ?? "" };
   if (name === "agent.custom_event") return { verb: zh, obj: attrs.customEventType ?? "" };
   if (name === "agent.resource.changed") return { verb: zh, obj: `${attrs.kind ?? ""} ${attrs.name ?? ""}`.trim() };
   return { verb: zh, obj: "" };

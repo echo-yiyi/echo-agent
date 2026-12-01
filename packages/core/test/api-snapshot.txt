@@ -641,7 +641,7 @@ type   McpHost
 type   McpServerSnapshot
 
 == 入口 "./observability" → src/observability/public.ts ==
-符号 81（value 17 · type 63 · both 1）
+符号 85（value 20 · type 64 · both 1）
 
 -- src/admission/types.ts (1) --
 type   RunSource
@@ -655,6 +655,11 @@ value  snapshotRunModelBinding
 type   ContextBuiltContent
 type   ContextContent
 value  readContextContent
+
+-- src/observability/decision.ts (3) --
+value  ANOMALOUS_OUTCOMES
+value  DECISION_RECORD
+type   DecisionOutcome
 
 -- src/observability/draft.ts (7) --
 value  RUN_ASSEMBLY_RECORD
@@ -670,6 +675,9 @@ value  decodeObservationEnvelope
 value  materializeRunObservation
 value  NOT_CAPTURED
 value  pairSpans
+
+-- src/observability/public.ts (1) --
+value  DECISION_POINTS
 
 -- src/observability/render.ts (3) --
 value  buildRunObservationViewModel

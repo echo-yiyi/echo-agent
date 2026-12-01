@@ -12,7 +12,17 @@ import { ABORT_REASON, AbortReason, agentError, errText, type AgentError } from 
 import type { AgentEvent, AgentEventInput, AgentListener, AgentOutcome } from "./events.ts";
 import { observationHostOf } from "./observability/host-wiring.ts";
 import { AGENT_ENTRY_ID, builtinOwner, MEMORY_ENTRY_ID, SCHEDULER_ENTRY_ID, TASKS_ENTRY_ID, type ObservationRuntime } from "./observability/runtime.ts";
-import { memoryFactDescriptor, type ExtractAttemptOutcome, type ExtractSkipReason, type MemoryFact, type MemorySettleResult } from "./memory/observe.ts";
+import {
+  MEMORY_DREAM,
+  MEMORY_EXTRACT,
+  memoryFactDescriptor,
+  type DreamDecision,
+  type ExtractAttemptOutcome,
+  type ExtractSkipReason,
+  type MemoryFact,
+  type MemorySettleResult,
+} from "./memory/observe.ts";
+import { decide } from "./observability/decision.ts";
 import type { CapabilityFactSink } from "./observability/fact-sink.ts";
 import { memoryHostOf } from "./memory/host-wiring.ts";
 import { MemoryChannel } from "./memory/channel.ts";
@@ -3216,10 +3226,11 @@ export class Agent {
     if (memory === undefined) return settle({ kind: "skipped", reason: "not_allowed" }); // 没装记忆：是配置，不是一道门，不记
     const scope = this.activeScope ?? this.lastScope;
     const force = opts.force === true;
-    // 每道门没过都记一条原因（观测白盒化 B，`memory.extract.skipped`）；放行不记——跑起来的提取自己是一个子循环 run
+    // 这道门（`MEMORY_EXTRACT`）每次判都交一个决定：没过带原因；放行也交，点声明了不记——跑起来的提取自己是一个子循环 run
     const triggeredBy = scope?.runId;
+    const links = triggeredBy === undefined ? {} : { links: { triggeredBy } };
     const skipped = (reason: ExtractSkipReason): void => {
-      this.memoryActivity?.offer({ kind: "extract_skipped", reason, force, ...(triggeredBy === undefined ? {} : { triggeredBy }), occurredAt: Date.now() });
+      this.memoryActivity?.offer({ kind: "decision", decision: decide({ point: MEMORY_EXTRACT, outcome: "skip", reason, attrs: { force }, ...links }), occurredAt: Date.now() });
       settle({ kind: "skipped", reason });
     };
     if (!this.memoryWorkAllowed) return skipped("not_allowed");
@@ -3264,6 +3275,7 @@ export class Agent {
           skipped(why);
           return { kind: "not_run" };
         }
+        this.memoryActivity?.offer({ kind: "decision", decision: decide({ point: MEMORY_EXTRACT, outcome: "pass", attrs: { force }, ...links }), occurredAt: Date.now() });
         return this.runExtract(memory, scope, { seed: buildWorkingMessages(messages, compaction), menu, range }, signal);
       });
       if (pass.kind === "not_run") return settle({ kind: "aborted" }); // 跳过的原因上面已经报过（先到的算），没报过的就是被中止了
@@ -3568,9 +3580,14 @@ export class Agent {
   private async runDreamPass(scope: AgentAdmissionExecuteScope, signal: AbortSignal): Promise<void> {
     const memory = this.memory;
     if (memory === undefined || !this.memoryWorkAllowed) return;
-    // 每层判出来的结论各记一条（观测白盒化 B，`memory.dream.evaluated`）：开整带那次整理的 runId，没开带原因
-    const evaluated = (layer: string, decision: Awaited<ReturnType<typeof dreamGate>>["decision"] | "locked", dreamRunId?: string): void => {
-      this.memoryActivity?.offer({ kind: "dream_evaluated", layer, decision, ...(dreamRunId === undefined ? {} : { dreamRunId }), triggeredBy: scope.runId, occurredAt: Date.now() });
+    // 每层判出来的结论各交一个决定（`MEMORY_DREAM`）：开整是放行、链到那次整理的 run；没开是跳过、带原因
+    const evaluated = (layer: string, decision: DreamDecision, dreamRunId?: string): void => {
+      const attrs = { layer };
+      const d =
+        decision === "due"
+          ? decide({ point: MEMORY_DREAM, outcome: "pass", attrs, links: { triggeredBy: scope.runId, ...(dreamRunId === undefined ? {} : { startedRunId: dreamRunId }) } })
+          : decide({ point: MEMORY_DREAM, outcome: "skip", reason: decision, attrs, links: { triggeredBy: scope.runId } });
+      this.memoryActivity?.offer({ kind: "decision", decision: d, occurredAt: Date.now() });
     };
     for (const layer of dreamScopes(memory)) {
       if (signal.aborted || !this.memoryWorkAllowed) return;

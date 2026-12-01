@@ -9,8 +9,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createEcho, createProvider, createProviderStreams, observationStorePath, toolError, toolOk, type Echo, type ModelTool, type Provider } from "@echo-agent/core";
 import { errorTurn, scriptedDialect, textTurn, toolTurn, type ScriptedTurn } from "@echo-agent/core/testing";
+import { ANOMALOUS_OUTCOMES, DECISION_POINTS, type DecisionOutcome } from "@echo-agent/core/observability";
 import { OBSERVE_DEFAULT_PORT, parseObserveArgs, runObserve } from "../src/observe.ts";
-import type { RunDigest } from "../src/observe/digest.ts";
+import { anomalyCount, digestRun, type RunDigest } from "../src/observe/digest.ts";
+import type { RunObservation } from "@echo-agent/core";
 import { observePageHtml, startObserveServer } from "../src/observe/server.ts";
 import { SessionObservationReaders, type SessionRow, type SessionRunsPage } from "../src/observe/sessions.ts";
 import { lexicon } from "../src/observe/lexicon.ts";
@@ -107,7 +109,7 @@ test("/api/sessions：每段 session 一行（产品、agent、workspace、main�
 });
 
 test("run 摘要与异常：重试、工具出错、工具被拦各记 seq；session 列表的合计、run 列表的计数、/api/runs/<id>/digest 是同一份", async () => {
-  // 一个 run 里四种异常凑齐三种（缺口造不出来）：限流重试一次、工具出错一次、策略拦下一次
+  // 一个 run 里把能造的异常凑齐（缺口造不出来）：限流重试一次、工具出错一次、策略拦下一次——前后两个是决定点
   let calls = 0;
   const flaky: ModelTool = {
     kind: "model", name: "flaky", label: "flaky", description: "第一次出错", parameters: { type: "object", properties: {} },
@@ -140,12 +142,16 @@ test("run 摘要与异常：重试、工具出错、工具被拦各记 seq；ses
     const digest = (await (await fetch(`${server.url}/api/runs/${encodeURIComponent(r.runId)}/digest`)).json()) as RunDigest;
     const vm = (await (await fetch(`${server.url}/api/runs/${encodeURIComponent(r.runId)}`)).json()) as { timeline: { seq: number; kind: string; name: string; attributes: Record<string, unknown> }[] };
     const seqOf = (pred: (t: (typeof vm.timeline)[number]) => boolean) => vm.timeline.filter(pred).map((t) => t.seq);
-    expect(digest.anomalies.retry).toEqual(seqOf((t) => t.name === "model.retry.scheduled"));
-    expect(digest.anomalies.retry).toHaveLength(1);
+    // 决定点的异常只按结局判（重试、拒绝），带点名；压缩判断（模型没标窗口，每轮跳过）也是决定记录，但跳过不算异常
+    const decisions = vm.timeline.filter((t) => t.name === "decision");
+    const anomalous = decisions.filter((t) => ANOMALOUS_OUTCOMES.has(t.attributes.outcome as DecisionOutcome));
+    expect(anomalous.map((t) => `${t.attributes.point}:${t.attributes.outcome}`)).toEqual(["model.retry:retry", "tool.permission:reject"]);
+    expect(digest.anomalies.decision).toEqual(anomalous.map((t) => ({ seq: t.seq, point: String(t.attributes.point), outcome: String(t.attributes.outcome) })));
+    expect(decisions.filter((t) => !anomalous.includes(t)).every((t) => t.attributes.point === "context.compact" && t.attributes.outcome === "skip")).toBe(true);
+    // 工具的几道门声明了放行不记：两次 flaky 都放行，账本里没有一条 tool.* 的放行
+    expect(decisions.filter((t) => String(t.attributes.point).startsWith("tool.") && t.attributes.outcome === "pass")).toEqual([]);
     expect(digest.anomalies.toolError).toEqual(seqOf((t) => t.name === "tool.execute" && t.kind === "span_end" && t.attributes.isError === true));
     expect(digest.anomalies.toolError).toHaveLength(1);
-    expect(digest.anomalies.toolRejected).toEqual(seqOf((t) => t.name === "tool.rejected"));
-    expect(digest.anomalies.toolRejected).toHaveLength(1);
     expect(digest.anomalies.gap).toEqual([]);
     // 任务标题来自引出这个 run 的那条输入（content 档有正文）
     expect(digest.input).toEqual({ text: "跑一下 flaky", truncated: false });
@@ -280,6 +286,27 @@ test("面板：/api/runs/<id>/records/<seq>/content 给出那次送模的原文�
   for (const marker of ["...contextBuiltView(vm, cur)", "...promptAssembledView(vm, prompt)", "/records/", "splitPrompt", "keptDetails"]) expect(html).toContain(marker);
 });
 
+test("旧账本（2026-11-30 之前的六种决定记录，不迁移）：摘要读得出、不计入异常，页面没有它们的专门画法、当通用行", () => {
+  const OLD = ["model.retry.scheduled", "tool.rejected", "tool.call.dropped", "memory.extract.skipped", "memory.dream.evaluated", "context.compact.evaluated"];
+  const attrs: Record<string, Record<string, unknown>> = {
+    "model.retry.scheduled": { attempt: 2, maxAttempts: 3, cause: "rate_limit" },
+    "tool.rejected": { toolName: "danger", toolCallId: "c1", stage: "permission", cause: "denied", decidedBy: "policy" },
+    "tool.call.dropped": { code: "tool_call_dropped", argsChars: 3 },
+    "memory.extract.skipped": { reason: "too_short", force: false },
+    "memory.dream.evaluated": { layer: "user", decision: "too_soon" },
+    "context.compact.evaluated": { reason: "auto", decision: "below_target" },
+  };
+  const records = OLD.map((name, i) => ({ seq: i + 1, name, kind: "event", attributes: attrs[name], body: {}, occurredAt: 1000 + i }));
+  const old = { runId: "r-old", acceptedAt: 1000, outcome: null, gaps: [], records, summary: { model: { calls: 0, inputTokens: 0, outputTokens: 0 }, tools: [] } } as unknown as RunObservation;
+  const d = digestRun(old);
+  expect(anomalyCount(d)).toBe(0);
+  expect(d.steps).toEqual([]);
+  expect(d.lastRecordAt).toBe(1005);
+  const html = observePageHtml();
+  for (const n of OLD) expect(html).not.toContain(`case "${n}"`);
+  expect(Object.keys(lexicon().records).filter((n) => OLD.includes(n))).toEqual([]);
+});
+
 test("面板：记忆写入的正文（content 档）——/records/<seq>/content 给写成的整份与写之前的那份；页面有逐行改动视图", async () => {
   // 记忆的用户层在 ECHO_HOME 下：文件级的 beforeEach 已经换到临时目录
   {
@@ -304,7 +331,8 @@ test("面板：记忆写入的正文（content 档）——/records/<seq>/conten
     }
   }
   const html = observePageHtml();
-  for (const marker of ["...memoryWriteView(vm, t)", "lineDiff(before, after)", "EXTRACT_SKIP[attrs.reason]", "DREAM_DECISION[attrs.decision]"]) expect(html).toContain(marker);
+  // 记忆后台的两道门是决定记录：活动列表按点名归类、念「结局 · 原因」，链回开了的整理 run 或触发它的 run
+  for (const marker of ["...memoryWriteView(vm, t)", "lineDiff(before, after)", "categoryOf(nameOf(t))", "decisionText({ attributes: attrs })", "attrs.startedRunId ?? attrs.triggeredBy"]) expect(html).toContain(marker);
 });
 
 test("observe show --context：system 由哪些段拼成、每次调模型的构成；content 档带原文（system 只印一次、每条消息、工具名单），metadata 档说原文在哪一档", async () => {
@@ -422,15 +450,15 @@ test("parseObserveArgs：serve 缺省端口与地址；--port 校验；--port / 
 const EMITTED_RECORD_NAMES = [
   "run.accepted", "run.started", "run.closed", "run.assembly", "observation.gap",
   "agent.loop.started", "agent.loop.ended", "agent.message.appended", "agent.queue.updated", "agent.phase.changed", "agent.equipment.changed", "agent.state",
-  "tool.rejected", "tool.call.dropped", "permission.wait", "context.compact.failed", "context.compact.evaluated",
+  "decision", "permission.wait", "context.compact.failed",
   "context.built", "prompt.assembled",
   "agent.input.accepted", "agent.input.returned", "agent.input.blocked",
   "agent.resource.changed",
   "reply.execute", "turn.execute", "attempt.execute", "context.compact",
-  "model.generate", "model.generate.delta", "model.usage", "model.retry.scheduled",
+  "model.generate", "model.generate.delta", "model.usage",
   "tool.execute", "tool.execute.progress",
   "memory.compose", "memory.mutation.committed", "memory.mutation.rejected", "memory.mutation.failed", "memory.mutation.partial",
-  "memory.extract.skipped", "memory.extract.finished", "memory.dream.evaluated",
+  "memory.extract.finished",
   "task.state.committed", "task.store.saved", "task.store.failed",
   "schedule.created", "schedule.cancelled", "schedule.delivered", "schedule.bookkeeping-failed", "schedule.missed",
   "inbox.accepted", "inbox.rejected", "inbox.restored", "inbox.consumed", "inbox.acked", "inbox.released", "inbox.sealed",
@@ -462,11 +490,36 @@ test("术语表覆盖：每个会落盘的记录名都念得出，每个模型�
   expect(Object.keys(lex.records).filter((n) => !EMITTED_RECORD_NAMES.includes(n) && !NO_LONGER_EMITTED_RECORD_NAMES.includes(n))).toEqual([]);
 });
 
+test("术语表覆盖决定点（2026-11-30）：core 声明的每个点、每个原因都念得出，七种结局都有词；术语表里没有 core 不声明的点", () => {
+  const lex = lexicon();
+  const missing: string[] = [];
+  for (const p of DECISION_POINTS) {
+    if (lex.decision.points[p.id] === undefined) missing.push(p.id);
+    for (const r of p.reasons) if (lex.decision.reasons[p.id]?.[r] === undefined) missing.push(`${p.id}.${r}`);
+  }
+  expect(missing, "core 声明了、术语表没有——界面会念成原始英文").toEqual([]);
+  const declared = new Set(DECISION_POINTS.map((p) => p.id));
+  expect(Object.keys(lex.decision.points).filter((id) => !declared.has(id)), "术语表里有 core 不再声明的点").toEqual([]);
+  for (const [id, reasons] of Object.entries(lex.decision.reasons)) {
+    const own = DECISION_POINTS.find((p) => p.id === id)?.reasons ?? [];
+    expect(Object.keys(reasons).filter((r) => !own.includes(r)), `${id} 的原因里有 core 不声明的`).toEqual([]);
+  }
+  const outcomes: readonly DecisionOutcome[] = ["pass", "reject", "skip", "rewrite", "retry", "give_up", "degrade"];
+  expect(Object.keys(lex.decision.outcomes).sort()).toEqual([...outcomes].sort());
+  // 偏离的那几支算不算异常写在 hint 末尾，与 core 的 ANOMALOUS_OUTCOMES 一致
+  for (const o of outcomes) {
+    if (o === "pass") continue;
+    const tail = ANOMALOUS_OUTCOMES.has(o) ? "；算异常" : "；不算异常";
+    expect(lex.decision.outcomes[o]!.hint.endsWith(tail), o).toBe(true);
+  }
+});
+
 test("术语表：每条四字段齐全，hint 不是同义反复", () => {
   const lex = lexicon();
   const groups = [
     lex.runStatus, lex.runSource, lex.replySource, lex.integrity, lex.records,
     lex.pages, lex.sessionStatus, lex.readability, lex.anomaly, lex.rowKinds, lex.detailTabs, lex.inferred, lex.activityCategories,
+    lex.decision.outcomes, lex.decision.points, ...Object.values(lex.decision.reasons),
   ];
   for (const group of groups) {
     for (const [key, term] of Object.entries(group)) {
@@ -497,8 +550,8 @@ test("术语表：每条四字段齐全，hint 不是同义反复", () => {
   // 用词（2026-11-30）：页面上 session 就叫 session，不另起「Agent 实例」（术语表里那个词指进程里的 Agent 对象，另一回事）
   expect(rawScript).not.toContain("Agent 实例");
   expect(lex.pages.sessions.zh).toBe("Session");
-  // 异常四类与摘要（digest.ts）的键一一对应：页面按这四个键取计数
-  expect(Object.keys(lex.anomaly).sort()).toEqual(["gap", "retry", "toolError", "toolRejected"]);
+  // 异常三类与摘要（digest.ts）的键一一对应：页面按这三个键取计数（决定点那一类再按点分组）
+  expect(Object.keys(lex.anomaly).sort()).toEqual(["decision", "gap", "toolError"]);
   // 推算出来的东西都带「推算」字样与依据（hint 以「推算：」开头）
   for (const t of Object.values(lex.inferred)) expect(t.hint.startsWith("推算：")).toBe(true);
 });

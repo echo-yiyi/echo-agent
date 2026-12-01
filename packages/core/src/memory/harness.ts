@@ -849,7 +849,7 @@ export async function shouldDream(ctx: AgentMemories, scope: string): Promise<bo
 }
 
 /**
- * 整理这一层的门，连同判出来的原因（`DreamDecision`，观测的 `memory.dream.evaluated` 记它）。与 `shouldDream` 同一份判断：
+ * 整理这一层的门，连同判出来的原因（`DreamDecision`，观测记成 `memory.dream` 决定点）。与 `shouldDream` 同一份判断：
  * 进行中的锁没过期 → 不跑；其余几道逐道看，第一道没过的就是原因。
  */
 export async function dreamGate(ctx: AgentMemories, scope: string): Promise<Readonly<{ run: boolean; decision: DreamDecision }>> {

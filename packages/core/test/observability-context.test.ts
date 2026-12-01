@@ -250,22 +250,24 @@ function compactionDeps(opts: { window?: number | null; stages?: CompactionStage
   return { deps, loopFacts, compactionFacts };
 }
 
-test("压缩每判一次记一条 context.compact.evaluated：没阶段 / 没窗口 / 没到线 / 开压，带上压缩本来就算的那几个数", async () => {
+test("压缩每判一次交一个 context.compact 决定：没阶段 / 没窗口（跳过）/ 没到线（放行）/ 开压（改写），带上压缩本来就算的那几个数", async () => {
   const noop: CompactionStage = { name: "noop", order: 1, run: () => null };
-  const cases: [Parameters<typeof compactionDeps>[0], string][] = [
-    [{}, "no_stage"],
-    [{ stages: [noop], window: null }, "no_window"],
-    [{ stages: [noop], window: 1_000_000 }, "below_target"],
-    [{ stages: [noop], window: 20_000 }, "run"],
+  const cases: [Parameters<typeof compactionDeps>[0], string, boolean][] = [
+    [{}, "skip:no_stage", false],
+    [{ stages: [noop], window: null }, "skip:no_window", false],
+    [{ stages: [noop], window: 1_000_000 }, "pass:", true],
+    [{ stages: [noop], window: 20_000 }, "rewrite:run", true],
   ];
-  for (const [opts, decision] of cases) {
+  for (const [opts, expected, measured] of cases) {
     const { deps, compactionFacts } = compactionDeps(opts);
     await runCompaction(deps, { reason: "auto", anchor: null });
-    const evaluated = compactionFacts.filter((f) => f.kind === "compaction_evaluated");
-    expect(evaluated.map((f) => (f as { decision: string }).decision)).toEqual([decision]);
-    const numbers = evaluated[0] as { used?: number; target?: number; goal?: number };
-    if (decision === "below_target" || decision === "run") expect([typeof numbers.used, typeof numbers.target, typeof numbers.goal]).toEqual(["number", "number", "number"]);
-    else expect(numbers.used).toBeUndefined();
+    const decisions = compactionFacts.flatMap((f) => (f.kind === "decision" ? [f.decision] : []));
+    expect(decisions.map((d) => `${d.outcome}:${d.reason ?? ""}`)).toEqual([expected]);
+    expect(decisions[0]!.point.id).toBe("context.compact");
+    const attrs = decisions[0]!.attrs ?? {};
+    expect(attrs.compactionReason).toBe("auto");
+    if (measured) expect([typeof attrs.used, typeof attrs.target, typeof attrs.goal]).toEqual(["number", "number", "number"]);
+    else expect(attrs.used).toBeUndefined();
   }
 });
 

@@ -1,6 +1,7 @@
 import { test, expect, describe } from "bun:test";
 import { FakeClock } from "../src/schedule/clock.ts";
-import { MAX_PROJECTED_THINKING_BYTES, loopFactDescriptor, projectLoopFact, type LoopFact, type LoopFactBody } from "../src/loop/observe.ts";
+import { MAX_PROJECTED_THINKING_BYTES, MODEL_RETRY, TOOL_PARSE, loopFactDescriptor, projectLoopFact, type LoopFact, type LoopFactBody } from "../src/loop/observe.ts";
+import { decide } from "../src/observability/decision.ts";
 import { MAX_PROJECTED_TEXT_BYTES, estimatePayloadBytes } from "../src/observability/projection.ts";
 import { projectCompactionFact } from "../src/compaction/observe.ts";
 import { projectAgentFact } from "../src/agent-observe.ts";
@@ -95,7 +96,7 @@ describe("循环事实逐 kind 固定投影（metadata 档）", () => {
     [fact(9, { kind: "tool_ended", toolCallId: "c1", toolName: "echo", result: { content: "ok", isError: false, metadata: null } }), "span_end", "tool.execute"],
     [fact(10, { kind: "attempt_ended", turnId: "r/1#1", attempt: 1, result: { kind: "landed", message: landed } }), "span_end", "attempt.execute"],
     [fact(11, { kind: "turn_ended", turnId: "r/1#1", result: { kind: "landed", message: landed }, toolResultCount: 0 }), "span_end", "turn.execute"],
-    [fact(12, { kind: "retry_scheduled", turnId: "r/1#1", attempt: 2, maxAttempts: 3, delayMs: 10, cause: "rate_limit" }), "event", "model.retry.scheduled"],
+    [fact(12, { kind: "decision", decision: decide({ point: MODEL_RETRY, outcome: "retry", reason: "rate_limit", attrs: { attempt: 2, maxAttempts: 3, delayMs: 10 } }) }), "event", "decision"],
     [fact(13, { kind: "usage", usage: { inputTokens: 3, outputTokens: 4 } }), "event", "model.usage"],
     [fact(14, { kind: "reply_ended", replyId: "r/1", outcome: { kind: "completed" }, hasFinal: true, turns: 1 }), "span_end", "reply.execute"],
     [fact(15, { kind: "loop_ended", outcome: { kind: "completed" } }), "event", "agent.loop.ended"],
@@ -139,11 +140,20 @@ describe("循环事实逐 kind 固定投影（metadata 档）", () => {
     const appended = projectLoopFact(fact(2, { kind: "message_committed", message: { role: "user", source: "steer", inputId: "in-a", content: [{ type: "text", text: "别删" }], at: 1 } as never }), "metadata")!;
     expect((appended.body as { inputId?: string }).inputId).toBe("in-a");
 
-    const dropped = { kind: "tool_call_dropped", code: "tool_call_dropped", toolCallId: "c9", toolName: "write", args: '{"path":"a.ts","content":"secret' } as const;
+    const args = '{"path":"a.ts","content":"secret';
+    const dropped = {
+      kind: "decision",
+      decision: decide({ point: TOOL_PARSE, outcome: "reject", reason: "bad_json", attrs: { code: "tool_call_dropped", argsChars: args.length, toolName: "write" }, links: { toolCallId: "c9" }, note: args }),
+    } as const;
     const meta = projectLoopFact(fact(3, dropped), "metadata")!;
-    expect([meta.kind, meta.name, meta.scope.toolCallId, meta.attributes]).toEqual(["event", "tool.call.dropped", "c9", { code: "tool_call_dropped", argsChars: 32, toolName: "write", toolCallId: "c9" }]);
+    expect([meta.kind, meta.name, meta.scope.toolCallId, meta.attributes]).toEqual([
+      "event",
+      "decision",
+      "c9",
+      { code: "tool_call_dropped", argsChars: 32, toolName: "write", point: "tool.parse", outcome: "reject", reason: "bad_json", toolCallId: "c9" },
+    ]);
     expect(JSON.stringify(meta.body)).not.toContain("secret"); // 参数是正文：metadata 档不带
-    expect((projectLoopFact(fact(3, dropped), "content")!.body as { args?: string }).args).toBe(dropped.args);
+    expect((projectLoopFact(fact(3, dropped), "content")!.body as { note?: string }).note).toBe(args);
 
     const accepted = projectAgentFact({ kind: "input_accepted", inputId: "in-a", channel: "steer", runId: "run:t", turnId: "r/1#1", at: 1 }, "metadata")!;
     expect([accepted.name, accepted.attributes]).toEqual(["agent.input.accepted", { inputId: "in-a", channel: "steer", runId: "run:t", turnId: "r/1#1" }]);

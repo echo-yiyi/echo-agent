@@ -16,6 +16,7 @@
 //
 // 纯 Web-standard（不碰 `node:`）。
 
+import type { ErrorCode } from "../errors.ts";
 import type { AgentOutcome, ProviderEvent } from "../events.ts";
 import type { AgentMessage, ContentBlock, Usage } from "../messages.ts";
 import type { AgentToolResult } from "../tools/types.ts";
@@ -24,10 +25,49 @@ import { MAX_PROJECTED_TEXT_BYTES, estimatePayloadBytes, fitPayload, takePrefix 
 import type { ObservationCapturePolicy } from "../observability/types.ts";
 import type { ContextHandoff } from "../observability/context-mirror.ts";
 import type { ContextBuiltMeta } from "../observability/context-mirror-host.ts";
+import { projectDecision, type DecidedBy, type Decision, type DecisionPoint } from "../observability/decision.ts";
 import { turnNumberOf } from "./ids.ts";
 import type { AttemptResult, ReplySource, TurnCause } from "./types.ts";
 
-export const LOOP_INSTRUMENTATION = { name: "echo.loop", version: "1" } as const;
+export const LOOP_INSTRUMENTATION = { name: "echo.loop", version: "2" } as const;
+
+/* ─────────────────── 决定点（docs/decisions/implemented/2026-11-30-decision-points-one-record.md） ─────────────────── */
+
+/**
+ * 工具调用在执行前后的几道门，按经过的顺序。放行都填 `drop`：放行的调用后面有 `tool.execute`。
+ * 执行前被拦的调用**不发 tool_started / tool_ended**——拦在哪、为什么，只看这几条决定。
+ */
+/** 本轮快照里找这个名字：不存在 / 存在但模型不该点（InternalTool）。 */
+export const TOOL_LOOKUP = { id: "tool.lookup", reasons: ["not_found", "not_visible"], pass: "drop" } as const satisfies DecisionPoint;
+/** 修参归一并冻结：模型给的参数不合法。 */
+export const TOOL_ARGUMENTS = { id: "tool.arguments", reasons: ["bad_params"], pass: "drop" } as const satisfies DecisionPoint;
+/** preToolUse hook：拦下，或改出来的参数不合法。 */
+export const TOOL_PRE_TOOL_USE = { id: "tool.preToolUse", reasons: ["blocked", "bad_params"], pass: "drop" } as const satisfies DecisionPoint;
+/** 授权：拒绝（策略 / 人 / 超时）、等人时被撤掉、等授权时 run 被中止。 */
+export const TOOL_PERMISSION = { id: "tool.permission", reasons: ["denied", "cancelled", "aborted"], pass: "drop" } as const satisfies DecisionPoint;
+/** 启动前：run 停了、被中断、插话改了方向——系统没去跑它，记 `skip`。 */
+export const TOOL_START = { id: "tool.start", reasons: ["aborted", "interrupted", "superseded"], pass: "drop" } as const satisfies DecisionPoint;
+/** postToolUse hook：工具跑过了，结果被拦下换成拦截原因。 */
+export const TOOL_POST_TOOL_USE = { id: "tool.postToolUse", reasons: ["blocked"], pass: "drop" } as const satisfies DecisionPoint;
+/** 方言把模型要的一个调用丢了：参数 JSON 不可解析、到最后都没有名字、无主的片段。它不进定稿、也就不进 transcript。 */
+export const TOOL_PARSE = { id: "tool.parse", reasons: ["bad_json", "no_name", "orphan_fragment"], pass: "drop" } as const satisfies DecisionPoint;
+
+/**
+ * 重试的原因是失败那次的错误码。**是全部 `ErrorCode`，不只缺省可重试的那几个**：provider 可以把别的码显式标成可重试
+ * （openai 方言把「说要调工具却没给调用」的 `protocol` 标成可重试）。
+ */
+const RETRY_CAUSES = [
+  "context_overflow", "rate_limit", "auth", "timeout", "network", "protocol", "content_filter", "server",
+  "tool_not_found", "tool_bad_params", "tool_crashed",
+  "aborted", "max_iterations", "max_replies", "safety_stopped", "internal",
+] as const satisfies readonly ErrorCode[];
+/** `ErrorCode` 加了码而这里没加，这一行编译不过。 */
+type RetryCausesCoverErrorCode<T extends never = Exclude<ErrorCode, (typeof RETRY_CAUSES)[number]>> = T;
+/** 一次模型调用失败之后排了重试（只在失败后才判，没有放行这一支）。 */
+export const MODEL_RETRY = { id: "model.retry", reasons: RETRY_CAUSES, pass: "drop" } as const satisfies DecisionPoint;
+
+/** 循环声明的全部决定点（公开读面 `DECISION_POINTS` 从这里汇总）。 */
+export const LOOP_DECISION_POINTS: readonly DecisionPoint[] = [TOOL_LOOKUP, TOOL_ARGUMENTS, TOOL_PRE_TOOL_USE, TOOL_PERMISSION, TOOL_START, TOOL_POST_TOOL_USE, TOOL_PARSE, MODEL_RETRY];
 
 /** 固定 span 名。四层里 run 是边界（`ObservationRuntime` 发），其余三层各是一对 span；模型生成与工具执行各一对。 */
 export const SPAN_REPLY_EXECUTE = "reply.execute";
@@ -54,7 +94,6 @@ export type LoopFactBody =
   | { kind: "turn_ended"; turnId: string; result: AttemptResult; toolResultCount: number }
   | { kind: "attempt_started"; turnId: string; attempt: number }
   | { kind: "attempt_ended"; turnId: string; attempt: number; result: AttemptResult }
-  | { kind: "retry_scheduled"; turnId: string; attempt: number; maxAttempts: number; delayMs: number; cause: string }
   | { kind: "generation_started" }
   | { kind: "generation_delta"; delta: ProviderEvent }
   /** 一条消息入账：assistant 的定稿收 `model.generate` span；输入 / 工具结果是 `agent.message.appended`。 */
@@ -64,16 +103,10 @@ export type LoopFactBody =
   | { kind: "tool_progress"; toolCallId: string; partial: unknown }
   | { kind: "tool_ended"; toolCallId: string; toolName: string; result: AgentToolResult }
   /**
-   * 工具在执行之前（或 `postToolUse` 在执行之后）被拦下：哪一步、什么原因、谁做的决定。
-   * 执行前被拦的调用**不发 tool_started / tool_ended**——此前观测只能从后面那条 toolResult 的 `isError` 猜。
-   * 词汇沿用 `LifecycleEvent` 里已有的：`toolUseFailed.cause`、`permissionDenied.decidedBy`、hook 名。
+   * 一个决定点的判断（工具的几道门、方言丢调用、排重试；点在本文件上方声明）。放行也交，记不记由点声明的 `pass` 定，
+   * 投影是观测的唯一一份（`projectDecision`）。
    */
-  | { kind: "tool_rejected"; toolCallId: string; toolName: string; stage: ToolRejectStage; cause: ToolRejectCause; decidedBy?: ToolDecidedBy; reason: string }
-  /**
-   * 方言把模型要的一个工具调用丢掉了（参数不可解析、到最后都没有名字、无主的片段）：它不进定稿、也就不进 transcript，
-   * 不记这一条就一点痕迹都没有。`args` 是原样的参数文本（正文，只在 content 档投影）。
-   */
-  | { kind: "tool_call_dropped"; code: string; toolCallId?: string; toolName?: string; args: string }
+  | { kind: "decision"; decision: Decision }
   /**
    * 一次模型调用送进去的上下文（观测白盒化 §3.3，每个 attempt 一条、压缩阶段的每次模型调用一条）：主线程只交编号与
    * 第一次见到的对象（`ContextMirror`），构成、token、投影的增删都在观测线程里算（`ContextMirrorStore`）。
@@ -81,15 +114,7 @@ export type LoopFactBody =
   | { kind: "context_built"; handoff: ContextHandoff; meta: ContextBuiltMeta }
   /** 进入等人审批：只有真正进了 ask 才有；策略直接放行 / 拒绝没有这一拍。与 `permission_settled` 配成一个 span，时长就是等人的时间。 */
   | { kind: "permission_asked"; toolCallId: string; toolName: string; permissionId: string; reason: string }
-  | { kind: "permission_settled"; toolCallId: string; toolName: string; permissionId: string; decision: "granted" | "denied" | "cancelled"; decidedBy?: ToolDecidedBy; reason?: string };
-
-/**
- * 工具在哪一步被拦：找不到 / 模型不可见 → lookup；参数不合法 → arguments；两个 hook；权限；
- * `start`：一直没启动——run 停了 / 被中断（cause `aborted`）、或用户插话改了方向（cause `superseded`）。
- */
-export type ToolRejectStage = "lookup" | "arguments" | "preToolUse" | "permission" | "start" | "postToolUse";
-export type ToolRejectCause = "not_found" | "not_visible" | "bad_params" | "blocked" | "denied" | "cancelled" | "aborted" | "superseded";
-export type ToolDecidedBy = "hook" | "policy" | "human" | "timeout";
+  | { kind: "permission_settled"; toolCallId: string; toolName: string; permissionId: string; decision: "granted" | "denied" | "cancelled"; decidedBy?: DecidedBy; reason?: string };
 
 export const SPAN_PERMISSION_WAIT = "permission.wait";
 
@@ -402,15 +427,11 @@ export function projectLoopFact(fact: LoopFact, policy: ObservationCapturePolicy
         body,
       };
     }
-    case "retry_scheduled":
-      return {
-        ...base,
-        kind: "event",
-        name: "model.retry.scheduled",
-        scope: scopeOf(fact),
-        attributes: { attempt: fact.attempt, maxAttempts: fact.maxAttempts, cause: fact.cause },
-        body: { attempt: fact.attempt, maxAttempts: fact.maxAttempts, delayMs: fact.delayMs, cause: fact.cause },
-      };
+    case "decision": {
+      // 唯一一份投影在 projectDecision；这里只给身份：发出它的循环实例的 run / turn，链到哪次工具调用就再挂上它
+      const call = fact.decision.links?.toolCallId;
+      return projectDecision(fact.decision, { occurredAt: fact.at, scope: scopeOf(fact, call === undefined ? {} : { toolCallId: call }) }, policy);
+    }
     case "generation_started":
       return { ...base, kind: "span_start", name: SPAN_MODEL_GENERATE, scope: scopeOf(fact), attributes: { role: "assistant" }, body: {} };
     case "generation_delta": {
@@ -533,28 +554,6 @@ export function projectLoopFact(fact: LoopFact, policy: ObservationCapturePolicy
         attributes: { toolName: fact.toolName, toolCallId: fact.toolCallId, isError: r.isError },
         body,
       };
-    }
-    case "tool_rejected": {
-      // 原因文本可能来自 hook / 人工审批的自由输入，只在 content 档记；哪一步、什么原因、谁决定的是标识，metadata 档就记
-      const attrs: Attrs = { toolName: fact.toolName, toolCallId: fact.toolCallId, stage: fact.stage, cause: fact.cause };
-      if (fact.decidedBy !== undefined) attrs.decidedBy = fact.decidedBy;
-      const body: Record<string, unknown> = { ...attrs };
-      if (content) body.reason = fact.reason;
-      return { ...base, kind: "event", name: "tool.rejected", scope: scopeOf(fact, { toolCallId: fact.toolCallId }), attributes: attrs, body };
-    }
-    case "tool_call_dropped": {
-      // 哪种丢法、哪个调用、参数多长是标识，metadata 档就记；参数原文是正文，只在 content 档、按正文预算截
-      const attrs: Attrs = { code: fact.code, argsChars: fact.args.length };
-      if (fact.toolName !== undefined) attrs.toolName = fact.toolName;
-      if (fact.toolCallId !== undefined) attrs.toolCallId = fact.toolCallId;
-      const body: Record<string, unknown> = { ...attrs };
-      if (content) {
-        const t = takePrefix(fact.args, MAX_PROJECTED_TEXT_BYTES);
-        body.args = t.text;
-        if (t.truncated) body.argsTruncated = true;
-      }
-      const extra = fact.toolCallId !== undefined ? { toolCallId: fact.toolCallId } : {};
-      return { ...base, kind: "event", name: "tool.call.dropped", scope: scopeOf(fact, extra), attributes: attrs, body };
     }
     case "context_built":
       // body 在这里只是交接物（编号 + 第一次见到的对象）：观测线程按镜像算出真正的 body 与 attributes 再落账

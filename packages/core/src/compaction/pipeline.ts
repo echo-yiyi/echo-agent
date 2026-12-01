@@ -21,7 +21,8 @@ import {
   DEFAULT_RESERVE_TOKENS,
   TOOL_RESULTS_STAGE,
 } from "./types.ts";
-import { probeCompaction, type CompactionDecision, type CompactionFactBody } from "./observe.ts";
+import { CONTEXT_COMPACT, compactionAttrs, probeCompaction } from "./observe.ts";
+import { decide, type Decision } from "../observability/decision.ts";
 import { loopProbeFor } from "../loop/observe.ts";
 import { estimateText, estimateTokens, buildWorkingMessages, measureContext, normalizeCompaction, prefixEstimate, sameCompaction, type ContextAnchor } from "./view.ts";
 import type { LoopDeps, TurnResult } from "../loop/types.ts";
@@ -200,17 +201,16 @@ export async function runCompaction(
   const { reason } = opts;
   const observe = deps.observe?.compaction;
   const where = { runId: config.runId, ...(opts.turnId !== undefined ? { turnId: opts.turnId } : {}) };
-  // 判过一次就记一条（`context.compact.evaluated`）：数是这里本来就算的那几个，没算到的不带
-  const evaluated = (decision: CompactionDecision, numbers: Omit<Extract<CompactionFactBody, { kind: "compaction_evaluated" }>, "kind" | "reason" | "decision"> = {}): void =>
-    probeCompaction(observe, where, { kind: "compaction_evaluated", reason, decision, ...numbers });
+  // 每判一次交一个决定（`CONTEXT_COMPACT`，放行也记）：数是这里本来就算的那几个，没算到的不带
+  const evaluated = (decision: Decision): void => probeCompaction(observe, where, { kind: "decision", decision });
   const stages = [...config.compaction.getStages()].sort((a, b) => a.order - b.order);
   const window = config.model.capabilities?.contextWindow;
   if (stages.length === 0) {
-    evaluated("no_stage");
+    evaluated(decide({ point: CONTEXT_COMPACT, outcome: "skip", reason: "no_stage", attrs: compactionAttrs(reason) }));
     return null;
   }
   if (reason === "auto" && window === undefined) {
-    evaluated("no_window");
+    evaluated(decide({ point: CONTEXT_COMPACT, outcome: "skip", reason: "no_window", attrs: compactionAttrs(reason) }));
     return null;
   }
 
@@ -236,9 +236,9 @@ export async function runCompaction(
     used,
     reason,
   });
-  const numbers = { used, window: budget.window, target: budget.target, goal: budget.goal, calibration, overhead };
+  const attrs = compactionAttrs(reason, { used, window: budget.window, target: budget.target, goal: budget.goal, calibration, overhead });
   if (reason === "auto" && used < budget.target) {
-    evaluated("below_target", numbers);
+    evaluated(decide({ point: CONTEXT_COMPACT, outcome: "pass", attrs }));
     return null;
   }
   // 上一次压完仍在线上（不可压的部分本身过线、压缩调用失败、没有一段有事可做）：再压一遍多半还是一样，
@@ -246,7 +246,7 @@ export async function runCompaction(
   //（估算被 usage 纠正、上下文变小了）就不作数（2026-11-13）
   const floor = opts.floor ?? null;
   if (reason === "auto" && floor !== null && budget.window === floor.window && used >= floor.tokens && used < compactionRetryAt(floor)) {
-    evaluated("cooldown", numbers);
+    evaluated(decide({ point: CONTEXT_COMPACT, outcome: "skip", reason: "cooldown", attrs }));
     return null;
   }
 
@@ -258,12 +258,12 @@ export async function runCompaction(
   if (viaHooks) {
     const pre = await config.hooks.intercept({ type: "preCompact", reason }, config.hookContext);
     if (pre.decision === "block") {
-      evaluated("hook_blocked", numbers);
+      evaluated(decide({ point: CONTEXT_COMPACT, outcome: "skip", reason: "hook_blocked", by: "hook", attrs }));
       return null;
     }
   }
 
-  evaluated("run", numbers);
+  evaluated(decide({ point: CONTEXT_COMPACT, outcome: "rewrite", reason: "run", attrs }));
   probeCompaction(observe, where, { kind: "compaction_started", reason });
   await emit({ type: "compaction_start", reason });
   let state = context.compaction;

@@ -3,13 +3,22 @@
 //
 // **异常的定义只在这里**（2026-11-30，`docs/decisions/implemented/2026-11-30-observe-panel-redesign.md`）：
 // session 列表的合计、run 列表的计数、run 详情的异常栏都读 `anomalies`，页面不自己再判一遍。
+// 决定点的异常**只看结局**（`ANOMALOUS_OUTCOMES`），这里不认任何点名：新加一个决定点，这个文件不用改
+// （docs/decisions/implemented/2026-11-30-decision-points-one-record.md）。
 
 import type { RunObservation } from "@echo-agent/core";
+import { ANOMALOUS_OUTCOMES, DECISION_RECORD, type DecisionOutcome } from "@echo-agent/core/observability";
 
-/** 异常的四类。每一类各列出它在这条 run 里的 seq，页面据此定位到瀑布图里的那一行。 */
-export type AnomalyKind = "retry" | "toolError" | "toolRejected" | "gap";
+/** 异常的三类：决定点走了偏离的那一支、工具出错、记录缺口。页面据各自的 seq 定位到瀑布图里的那一行。 */
+export type AnomalyKind = "decision" | "toolError" | "gap";
 
-/** 步骤序列里的一格：模型生成 / 工具调用 / 失败（生成出错、工具出错、被拦、被丢）/ 等待（重试退避、等人审批）。 */
+/** 一条算异常的决定：哪个点、走了哪一支（页面按点分组显示）。 */
+export type DecisionAnomaly = Readonly<{ seq: number; point: string; outcome: string }>;
+
+/**
+ * 步骤序列里的一格：模型生成 / 工具调用 / 失败（生成出错、工具出错、决定点拒绝 / 放弃 / 降级）/ 等待（决定点重试的退避、等人审批）。
+ * 决定点按结局进序列，放行、跳过、改写不占格。
+ */
 export type RunStep = "model" | "tool" | "fail" | "wait";
 
 /** 步骤序列最多列这么多格，其余记进 `moreSteps`：列表里那一条缩略条放不下更多。 */
@@ -28,7 +37,7 @@ export type RunDigest = Readonly<{
   modelCalls: number;
   /** provider 回报的用量；调过模型却一个数都没报时为 `null`（「未上报」，不写 0）。 */
   tokens: Readonly<{ input: number; output: number }> | null;
-  anomalies: Readonly<Record<AnomalyKind, readonly number[]>>;
+  anomalies: Readonly<{ decision: readonly DecisionAnomaly[]; toolError: readonly number[]; gap: readonly number[] }>;
   turns: number;
   tools: Readonly<{ calls: number; errors: number }>;
   /** 缺口：几处、一共丢了几条、原因（去重）。 */
@@ -42,11 +51,11 @@ export type RunDigest = Readonly<{
 const asRecord = (v: unknown): Record<string, unknown> => (typeof v === "object" && v !== null ? (v as Record<string, unknown>) : {});
 
 export function anomalyCount(d: RunDigest): number {
-  return d.anomalies.retry.length + d.anomalies.toolError.length + d.anomalies.toolRejected.length + d.anomalies.gap.length;
+  return d.anomalies.decision.length + d.anomalies.toolError.length + d.anomalies.gap.length;
 }
 
 export function digestRun(o: RunObservation): RunDigest {
-  const anomalies: Record<AnomalyKind, number[]> = { retry: [], toolError: [], toolRejected: [], gap: [] };
+  const anomalies = { decision: [] as DecisionAnomaly[], toolError: [] as number[], gap: [] as number[] };
   const steps: RunStep[] = [];
   let total = 0;
   const step = (s: RunStep): void => {
@@ -69,17 +78,15 @@ export function digestRun(o: RunObservation): RunDigest {
           step("fail");
         } else step("tool");
         break;
-      case "tool.rejected":
-      case "tool.call.dropped":
-        anomalies.toolRejected.push(r.seq);
-        step("fail");
+      case DECISION_RECORD: {
+        const outcome = attrs.outcome as DecisionOutcome;
+        if (!ANOMALOUS_OUTCOMES.has(outcome)) break;
+        anomalies.decision.push({ seq: r.seq, point: String(attrs.point), outcome });
+        step(outcome === "retry" ? "wait" : "fail");
         break;
+      }
       case "permission.wait":
         if (r.kind === "span_start") step("wait");
-        break;
-      case "model.retry.scheduled":
-        anomalies.retry.push(r.seq);
-        step("wait");
         break;
       case "observation.gap":
         anomalies.gap.push(r.seq);

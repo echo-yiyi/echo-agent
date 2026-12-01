@@ -3,7 +3,7 @@
 > 状态：已实现并在用（本文写的是**现状**，不是目标形态）；公开面尚未拍板，见「待拍板」<br>
 > 读者：要读观测记录排查问题、给观测加事实、或把观测接到别处的人<br>
 > 假设已读：[Run Loop 的四层](run-loop-layers.md)（run / reply / turn / attempt 的定义，本文直接用）、[会话就是状态根](sessions.md)（观测库住在哪一层）<br>
-> 决策记录（本文只指向，论证在记录里）：[观测的公开线](../decisions/proposed/2026-09-07-observation-public-face.md)（B 已拍、未实现）、[观测的默认存储改成状态根里的文档，过期规则归产品](../decisions/implemented/2026-09-14-observation-document-store.md)（部分被下一条推翻）、[观测不进主流程](../decisions/implemented/2026-09-14-observation-off-main-loop.md)
+> 决策记录（本文只指向，论证在记录里）：[观测的公开线](../decisions/proposed/2026-09-07-observation-public-face.md)（B 已拍、未实现）、[观测的默认存储改成状态根里的文档，过期规则归产品](../decisions/implemented/2026-09-14-observation-document-store.md)（部分被下一条推翻）、[观测不进主流程](../decisions/implemented/2026-09-14-observation-off-main-loop.md)、[决定点交同一种 Decision](../decisions/implemented/2026-11-30-decision-points-one-record.md)
 
 ## 导读
 
@@ -21,11 +21,10 @@
 - **语义层的 canonical store 不是用户可换的端口**，只开字节面：`observation.store?: StorageDir` 决定文档放在哪（内存 / 别处），格式与提交语义仍是 core 的（§5）。in-memory 的 `CanonicalObservationStore` 只供参考一致性测试。「换成另一种数据库」的注入等真有使用方再拍（[记录](../decisions/implemented/2026-09-14-observation-document-store.md)决定 4）。
 - 面板长什么样归 UI，本文只说它读什么。
 
-**待拍板 / 实施中。** 三条，本文只指过去、不复述：
+**待拍板 / 实施中。** 两条，本文只指过去、不复述：
 
 - [观测的公开线](../decisions/proposed/2026-09-07-observation-public-face.md)——B 已于 2026-09-07 拍板（读面与 extension 发口公开、写面内部），**未实现**；本文按实现前的现状写。**本文是那条记录说的「形态的家」**：接口形状在这里，取舍留在记录里。
-- [观测白盒化](../decisions/proposed/2026-11-03-observation-white-box.md)——2026-11-08 拍板、分期实施中。**已落地**：上下文的构成（§7「用了什么」：`prompt.assembled`、`context.built` 的 metadata 档、压缩判断）；正文存储（`content` 档下送进模型的 system / 视图 / 工具 schema 存成 blob，可逐字节还原，§4、§5）；面板与 `observe show --context` 里看得到这些（§6）；记忆后台的门与写进去的正文（§7）。**还没有**：其余决定点的原因码、因果链、诊断入账。
-- [决定点交同一种 Decision](../decisions/proposed/2026-11-30-decision-points-one-record.md)——2026-11-30 拍板，**未实现**：所有决定点记成同一种 `decision` 记录，替换 §7 里的 `tool.rejected`、`tool.call.dropped`、`model.retry.scheduled`、`memory.extract.skipped`、`memory.dream.evaluated`、`context.compact.evaluated`；本文按实现前的现状写。
+- [观测白盒化](../decisions/proposed/2026-11-03-observation-white-box.md)——2026-11-08 拍板、分期实施中。**已落地**：上下文的构成（§7「用了什么」：`prompt.assembled`、`context.built` 的 metadata 档、压缩判断）；正文存储（`content` 档下送进模型的 system / 视图 / 工具 schema 存成 blob，可逐字节还原，§4、§5）；面板与 `observe show --context` 里看得到这些（§6）；记忆后台的门与写进去的正文（§7）。**还没有**：其余决定点的原因码（按 [决定点交同一种 Decision](../decisions/implemented/2026-11-30-decision-points-one-record.md) 的机制逐族补）、因果链、诊断入账。
 
 **验收判据（机器可判）。** 现有门，全部已绿，改这一层时它们必须仍绿：
 
@@ -34,7 +33,7 @@
 - `bun test packages/core/test/observability-projection.test.ts` —— 循环 / 压缩 / Agent 自身事实的逐 kind 固定投影、三档的字段差异、投影抛错留 hole + gap、投影自身在同步预算内（探针两半直连，只省掉线程那一跳）。
 - `bun test packages/core/test/observability-runtime.test.ts` —— 真实 `createEcho → send → 观测线程 → 观测文档 → reader` 链路：脚本化 run 的整段记录**逐项**比对执行顺序、run 开头与结尾两份同形的状态快照、run 之外的相位迁移、前台 / 后台子 agent 各是自己的 run 并链回派出它的工具调用；**观测存储完全卡住时 `createEcho` / `send` / `stop` 都不等**、进程等观测线程写完才退且 exit 监听照常运行、存储卡死时最多再等 `STALL_MS`、观测丢数据不发任何通知、起线程抛错装配照常、产品在活着的 agent 旁边调 `expireObservations()`。
 - `bun test test/distribution-gate.test.ts` —— Node 从 dist 起观测线程：`stop()` 不等，下一个进程读得到最后一个 run。
-- `bun test packages/core/test/observability-decisions.test.ts` —— 决定点：工具被拦的原因、等人审批的 span、每轮工作集、装备变更。
+- `bun test packages/core/test/observability-decisions.test.ts` —— 决定点：工具的几道门的原因、放行不过线程、方言丢调用的三种原因、等人审批的 span、每轮工作集、装备变更。
 - `bun test packages/core/test/extension-observe.test.ts` —— extension 一代装上 / prepare 被拒 / apply 失败 / 卸下 / 卸载被拒。
 - `bun test packages/core/test/observability-capture.test.ts` `observability-capabilities.test.ts` —— 三档的采集差异、各能力模块的事实。
 - `bun test packages/core/test/observability-render.test.ts` —— renderer 是纯函数（golden 锁层级与相对顺序，不锁 wall clock）。
@@ -184,11 +183,11 @@ Sequencer 的契约没变：一批几个 run 的记录与 RunIndex 在同一个�
 
 | 发口 | 模块 | 记什么 |
 |---|---|---|
-| 循环 | [loop/observe.ts](../../packages/core/src/loop/observe.ts#symbol=loopFactDescriptor) | run / reply / turn / attempt 四层（turn 开头带本轮的**实际菜单**与引出它的输入 `inputs`）、**每次调模型送进去的上下文**（`context.built`）、模型生成与流式增量、工具执行与进展、重试、用量（含缓存命中）、**工具被拦**（`tool.rejected`）、**工具调用被方言丢掉**（`tool.call.dropped`）、**等人审批**（`permission.wait` span） |
-| 压缩 | [compaction/observe.ts](../../packages/core/src/compaction/observe.ts#symbol=compactionFactDescriptor) | **每次判断**（`context.compact.evaluated`）、一次压缩的起止、**压缩失败**（某个阶段抛错被跳过，或整条流水线没有一段改动上下文）。压缩阶段自己的模型调用记成 `context.built`（`purpose: "compaction"`） |
+| 循环 | [loop/observe.ts](../../packages/core/src/loop/observe.ts#symbol=loopFactDescriptor) | run / reply / turn / attempt 四层（turn 开头带本轮的**实际菜单**与引出它的输入 `inputs`）、**每次调模型送进去的上下文**（`context.built`）、模型生成与流式增量、工具执行与进展、用量（含缓存命中）、**等人审批**（`permission.wait` span）；决定点：**工具的几道门**（`tool.lookup` / `tool.arguments` / `tool.preToolUse` / `tool.permission` / `tool.start` / `tool.postToolUse`）、**方言丢掉的调用**（`tool.parse`）、**排重试**（`model.retry`） |
+| 压缩 | [compaction/observe.ts](../../packages/core/src/compaction/observe.ts#symbol=compactionFactDescriptor) | 一次压缩的起止、**压缩失败**（某个阶段抛错被跳过，或整条流水线没有一段改动上下文）；决定点：**每次判断要不要压**（`context.compact`）。压缩阶段自己的模型调用记成 `context.built`（`purpose: "compaction"`） |
 | Agent 自身 | [agent-observe.ts](../../packages/core/src/agent-observe.ts#symbol=agentFactDescriptor) | **生命周期相位**迁移、**装备变更**（模型 / 思考档）、队列长度、**输入的去向**（`agent.input.accepted` / `returned` / `blocked`）、**这个 run 的 system 怎么拼成的**（`prompt.assembled`）、资源注册与卸载。**run 开头的整体状态**（`agent.state`）随 `run.started` 一起交出，由观测线程记 |
 | extension | [extension/observe.ts](../../packages/core/src/extension/observe.ts#symbol=extensionFactDescriptor) | 一代装上（每个 extension 提供了什么、依赖的服务实际连到了谁）/ 没装上（prepare 被拒或 apply 抛错并回滚）/ 卸下 / 卸载被拒 |
-| 记忆 | `memory/observe.ts` | 回忆（`memory.compose`，`reused` = 沿用会话里冻结的那份）、写入（`content` 档带写成的整份与写之前的那份，存成正文）、**提取没跑的原因**（`memory.extract.skipped`）、**跑了的提取怎么结束的**（`memory.extract.finished`）、**整理每层判了什么**（`memory.dream.evaluated`） |
+| 记忆 | `memory/observe.ts` | 回忆（`memory.compose`，`reused` = 沿用会话里冻结的那份）、写入（`content` 档带写成的整份与写之前的那份，存成正文）、**跑了的提取怎么结束的**（`memory.extract.finished`）；决定点：**提取没跑的原因**（`memory.extract`）、**整理每层判了什么**（`memory.dream`） |
 | 任务 | `task/observe.ts` | 状态变更、落盘 |
 | 闹钟 | `schedule/observe.ts` | 排程、触发、取消 |
 | 收件 | `inbox/observe.ts` | accepted / rejected / restored / consumed / acked / released / sealed |
@@ -197,8 +196,10 @@ run 的三条边界 + `run.assembly` 由 `ObservationRuntime` 独家发，不走
 
 几类事实值得单说：
 
-- **决定点。** 工具在执行之前被拦下的调用**不发 `tool.execute`**，所以每个拦截分支各记一条 `tool.rejected`：`stage`（lookup / arguments / preToolUse / permission / start / postToolUse）、`cause`、`decidedBy`。`start` 是一直没启动：run 停了或被中断（cause `aborted`）、用户插话改了方向（cause `superseded`）。词汇沿用 `LifecycleEvent` 里已有的。只有真正进了 ask 才有 `permission.wait`，结束探针在裁决落下的那一刻记，span 时长就是等人的时间。原因文本可能来自 hook 或人工输入，只在 `content` 档进 body。方言丢掉的调用（参数不可解析、没有名字、无主的片段）不进 transcript，记一条 `tool.call.dropped`：丢法、调用 id、工具名、参数长度 metadata 档就记，参数原文只在 `content` 档。
-- **记忆后台的门。** 提取与整理不在 run 的路径上，判没判、为什么不跑原来没有一点痕迹。回复收尾后提取每道门没过记一条 `memory.extract.skipped`，`reason` 是封闭集（话太少、轮数没攒满、前台这条自己写过、没有模块、对话被换掉、没有新消息、排队时被中止、收摊中、作用域没绑），放行不记——跑起来的提取自己是一个子循环 run；它跑完记一条 `memory.extract.finished`（2026-11-16）：`outcome` 是正常结束、部分完成、失败（下次重看）或失败后放弃，带写成了几条与停下的原因码，`runId` 链到那次提取，`from` / `to` 是这次看的那一段在会话记录里的消息下标（2026-11-17）。回到 idle 后整理对每一层记一条 `memory.dream.evaluated`：`decision` 是开整（节流全满足，带那次整理的 runId）或跳过的原因（进行中、太早、写入 / 轮数 / 文件不够、别的会话在整理），与 `shouldDream` 是同一份判断（[`dreamGate`](../../packages/core/src/memory/harness.ts#symbol=dreamGate)）。两条都是 **run 之外的活动**：判的那一刻触发它的 run 可能已经封口（封口后的 run 不收记录），`runId` 属性链回那个 run，面板 session 页的「活动」分页里点得过去。
+- **决定点**（[决策](../decisions/implemented/2026-11-30-decision-points-one-record.md)）。节点上一次「常规路径走不走、怎么走」的判断都产出同一种值 [`Decision`](../../packages/core/src/observability/decision.ts#symbol=Decision)：哪个点（`point`）、走了哪一支（`outcome`：放行 / 拒绝 / 跳过 / 改写 / 重试 / 放弃 / 降级）、封闭集里的原因（`reason`）、谁做的决定（`by`）、链向谁（`toolCallId` / `triggeredBy` / `startedRunId`）。点在产生它的模块里声明，原因集由类型检查（节点上经 [`decide`](../../packages/core/src/observability/decision.ts#symbol=decide) 造）；放行也交，记不记由点声明的 `pass` 定。观测只有一个投影 [`projectDecision`](../../packages/core/src/observability/decision.ts#symbol=projectDecision)，所有决定点都记成名为 `decision` 的 event：attributes 是点自己的标量加上那几个固定键，自由文本（hook / 人给的理由、被丢调用的参数原文）是 `note`，只在 `content` 档。声明 `pass: "drop"` 的点放行时投影返回 null，不过线程。全部的点与原因集从 `@echo-agent/core/observability` 的 `DECISION_POINTS` 读，算异常的结局是 `ANOMALOUS_OUTCOMES`（拒绝、重试、放弃、降级）。
+  - **工具的几道门。** 执行前被拦下的调用**不发 `tool.execute`**，拦在哪、为什么只看决定：`tool.lookup`（不存在 / 模型不该点）、`tool.arguments`（参数不合法）、`tool.preToolUse`（hook 拦下 / hook 改坏了参数）、`tool.permission`（拒绝，`by` 是 policy / human / timeout；等人时被撤掉；等授权时中止）、`tool.start`（一直没启动：run 停了、被中断、插话改了方向——记**跳过**，不算异常）、`tool.postToolUse`（工具跑过，结果被 hook 拦下）。几道门放行都不记，放行的调用后面有 `tool.execute`。只有真正进了 ask 才有 `permission.wait`，结束探针在裁决落下的那一刻记，span 时长就是等人的时间。方言丢掉的调用不进 transcript，记 `tool.parse` 的拒绝：原因按结构化字段分（参数不可解析 / 没有名字 / 无主片段），方言的 `code`、调用 id、工具名、参数长度 metadata 档就记，参数原文是 `note`。`model.retry` 是失败之后排了重试，原因是失败那次的错误码（全部 `ErrorCode`：provider 可以把别的码标成可重试）。
+- **记忆后台的门。** 提取与整理不在 run 的路径上，判没判、为什么不跑原来没有一点痕迹。回复收尾后提取的门是决定点 `memory.extract`：没过记**跳过**，原因是封闭集（话太少、轮数没攒满、前台这条自己写过、没有模块、对话被换掉、没有新消息、排队时被中止、收摊中、作用域没绑），`force` 标退出前那次补跑；放行不记——跑起来的提取自己是一个子循环 run；它跑完记一条 `memory.extract.finished`（2026-11-16）：`outcome` 是正常结束、部分完成、失败（下次重看）或失败后放弃，带写成了几条与停下的原因码，`runId` 链到那次提取，`from` / `to` 是这次看的那一段在会话记录里的消息下标（2026-11-17）。回到 idle 后整理对每一层判一次，是决定点 `memory.dream`：开整（节流全满足）记**放行**、`startedRunId` 链到那次整理，没开记**跳过**与原因（进行中、太早、写入 / 轮数 / 文件不够、别的会话在整理），`layer` 是哪一层；与 `shouldDream` 是同一份判断（[`dreamGate`](../../packages/core/src/memory/harness.ts#symbol=dreamGate)）。这两种决定都是 **run 之外的活动**：判的那一刻触发它的 run 可能已经封口（封口后的 run 不收记录），`triggeredBy` 链回那个 run，面板 session 页的「活动」分页里点得过去。
+  - 压缩的 `context.compact` 每次判断都记（放行也记）：没到触发线放行；没注册阶段、模型没标窗口、上次压完仍在线上、preCompact 拦下记跳过；开压记改写。带压缩本来就算的那几个数（占用、触发线、目标、校准比）。
 - **输入与执行对得上。** 人说的每句话收下时带 `inputId`（[输入的生命周期](../decisions/implemented/2026-11-05-input-lifecycle.md)）：`turn.execute` 的开头记引出这一轮的 `inputs`，`agent.message.appended` 记它，排队的两种收下时记 `agent.input.accepted`（带收下时的 run / turn），没进 transcript 的记 `agent.input.returned`（交还）或 `agent.input.blocked`（hook 拦下）。于是「这句话 → 引出的那一轮 → 那一轮的工具调用（同一个 turnId）」不用按时间猜。
 - **整体运行状态。** run 开头（`agent.state` 快照）与结尾（`run.closed` 里的 `finalSnapshot`）各一份，**同形、同一个校验器**（[terminal.ts](../../packages/core/src/observability/terminal.ts#symbol=materializeObservableState)）：状态、装备（思考档、工具 / skill 名单）、上下文占用、工作目录、各能力的计数摘要（`echo:tasks` / `echo:scheduler` / `echo:agent` 的收件箱）。模型与绑定不重复记——它们在 `run.assembly`。校验是**白名单重建**：只有逐个校验过的字段进副本，加字段必须同时扩白名单，否则会在封口时被静默剥掉。
 - **生命周期相位。** `Agent` 里所有相位写入都经 [`Agent.setPhase`](../../packages/core/src/agent.ts#symbol=Agent.setPhase)，节点就是它；丢锁那一拍也在这里当场记——这是 Agent 自己做的迁移，不是观测推断死活。**`stopping → stopped` 进不了账本**：stop 流程里观测被告知收摊（不等），`stopped` 在那之后才成立，观测线程已经不收这个 runtime 的事实。一次正常收摊的最后一拍相位是 `running → stopping`。

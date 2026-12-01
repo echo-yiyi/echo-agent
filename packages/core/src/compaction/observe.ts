@@ -8,10 +8,41 @@
 import type { CompactionReason, CompactionState } from "./types.ts";
 import type { CapabilityFactDescriptor, CapabilityFactSink, ObservationFactProjection } from "../observability/fact-sink.ts";
 import type { ObservationCapturePolicy } from "../observability/types.ts";
+import { projectDecision, type Decision, type DecisionPoint } from "../observability/decision.ts";
 
-export const COMPACTION_INSTRUMENTATION = { name: "echo.compaction", version: "1" } as const;
+export const COMPACTION_INSTRUMENTATION = { name: "echo.compaction", version: "2" } as const;
 
 export const SPAN_CONTEXT_COMPACT = "context.compact";
+
+/**
+ * 判过一次要不要压（决定点，docs/decisions/implemented/2026-11-30-decision-points-one-record.md）：每次流水线被调就判一次，
+ * 自动压缩每轮都判，判的结果本身就是要看的数据（「为什么一直没压」「压之前多大、目标多大」），所以放行也记。
+ *   · 放行：没到触发线；
+ *   · 跳过：没注册阶段 / 目录没标窗口 / 上次压完仍在线上、上下文还没再涨一截（`cooldown`，2026-11-13）/ preCompact 拦下；
+ *   · 改写：开压（`run`）。
+ * 数是压缩自己本来就算的那几个（没算到那一步的不带），观测不为它多算一拍。
+ */
+export const CONTEXT_COMPACT = {
+  id: "context.compact",
+  reasons: ["no_stage", "no_window", "cooldown", "hook_blocked", "run"],
+  pass: "record",
+} as const satisfies DecisionPoint;
+
+/** 压缩声明的全部决定点（公开读面 `DECISION_POINTS` 从这里汇总）。 */
+export const COMPACTION_DECISION_POINTS: readonly DecisionPoint[] = [CONTEXT_COMPACT];
+
+/** 一次判断带的数：压缩本来就算的那几个；没算到、或窗口未知（null）的不带。 */
+export type CompactionNumbers = Readonly<{ used?: number; window?: number | null; target?: number; goal?: number; calibration?: number; overhead?: number }>;
+
+/** 判断的 attrs：起因（`auto` / `overflow` / `manual` / `idle`）加上算过的数。 */
+export function compactionAttrs(reason: CompactionReason, numbers: CompactionNumbers = {}): Record<string, string | number> {
+  const attrs: Record<string, string | number> = { compactionReason: reason };
+  for (const key of ["used", "window", "target", "goal", "calibration", "overhead"] as const) {
+    const v = numbers[key];
+    if (typeof v === "number") attrs[key] = v;
+  }
+  return attrs;
+}
 
 export type CompactionFactBody =
   | { kind: "compaction_started"; reason: CompactionReason }
@@ -21,25 +52,8 @@ export type CompactionFactBody =
    * 此前给壳的 `compactionFailed` 没人收（TUI 的 default 分支丢掉），观测也不记——压缩失败完全不可见。
    */
   | { kind: "compaction_failed"; reason: CompactionReason; stage?: string; message: string }
-  /**
-   * 判过一次要不要压（观测白盒化 §3.5，2026-11-08）：每次流水线被调就记一条——自动压缩每轮都判，判的结果本身就是要看的数据
-   * （「为什么一直没压」「压之前多大、目标多大」）。`decision` 是封闭集：没注册阶段 / 目录没标窗口 / 没到触发线 /
-   * 上次压完仍在线上、上下文还没再涨一截（`cooldown`，2026-11-13）/ preCompact 拦下 / 开压。数是压缩自己本来就算的那几个（没算到那一步的不带），观测不为它多算一拍。
-   */
-  | {
-      kind: "compaction_evaluated";
-      reason: CompactionReason;
-      decision: CompactionDecision;
-      used?: number;
-      window?: number | null;
-      target?: number;
-      goal?: number;
-      calibration?: number;
-      overhead?: number;
-    };
-
-/** 一次压缩判断的结论。 */
-export type CompactionDecision = "no_stage" | "no_window" | "below_target" | "cooldown" | "hook_blocked" | "run";
+  /** 判过一次要不要压（`CONTEXT_COMPACT`）。投影是观测的唯一一份（`projectDecision`）。 */
+  | { kind: "decision"; decision: Decision };
 
 /**
  * 带发生时刻与所在循环身份的事实：`runId` 是跑这次压缩的循环的 run，`turnId` 只在 turn 里撞窗应急时才有
@@ -84,15 +98,8 @@ export function projectCompactionFact(fact: CompactionFact, policy: ObservationC
       if (content) body.message = fact.message;
       return { ...base, kind: "event", name: "context.compact.failed", scope: scopeOf(fact), attributes: attrs, body };
     }
-    case "compaction_evaluated": {
-      // 全是计数与封闭集，metadata 档就记
-      const body: Record<string, unknown> = { reason: fact.reason, decision: fact.decision };
-      for (const key of ["used", "window", "target", "goal", "calibration", "overhead"] as const) {
-        const v = fact[key];
-        if (v !== undefined) body[key] = v;
-      }
-      return { ...base, kind: "event", name: "context.compact.evaluated", scope: scopeOf(fact), attributes: { reason: fact.reason, decision: fact.decision }, body };
-    }
+    case "decision":
+      return projectDecision(fact.decision, { occurredAt: base.occurredAt, scope: scopeOf(fact) }, policy);
   }
 }
 

@@ -35,7 +35,18 @@ import { spillToolResult, TOOL_OUTPUT_INLINE_TOKENS, TOOL_OUTPUT_READ } from "..
 import { buildWorkingMessages } from "../compaction/view.ts";
 import { clampDelay, sleep } from "./backoff.ts";
 import { turnIdOf } from "./ids.ts";
-import type { LoopProbeFn } from "./observe.ts";
+import { decide } from "../observability/decision.ts";
+import {
+  MODEL_RETRY,
+  TOOL_ARGUMENTS,
+  TOOL_LOOKUP,
+  TOOL_PARSE,
+  TOOL_PERMISSION,
+  TOOL_POST_TOOL_USE,
+  TOOL_PRE_TOOL_USE,
+  TOOL_START,
+  type LoopProbeFn,
+} from "./observe.ts";
 import type { AgentLoopConfig, AttemptResult, Emit, LoopDeps, TurnCause, TurnResult } from "./types.ts";
 
 type Compactor = ReturnType<typeof createCompactor>;
@@ -112,14 +123,14 @@ export async function runTurn(deps: RunDeps, replyId: string, n: number, cause: 
       const err = result.error;
       await workset.hooks.notify({ type: "modelCallFailed", error: err, attempt }, config.hookContext);
       // signal 已中止（调用方取消或 run 超时）：这次失败多半就是中止本身，只是 provider 没认出来、报成了可重试的错——
-      // 不排重试、不发 retry_scheduled，按中止收场（reply 再据 deadline 区分超时）
+      // 不排重试、不记 model.retry、不发 retry_scheduled，按中止收场（reply 再据 deadline 区分超时）
       if (signal.aborted) {
         result = { kind: "aborted" };
         break;
       }
       if (attempt >= maxAttempts) break;
       // 撞窗（provider 说上下文超了）：**应急压缩一次**再来一个 attempt。压不动 / 第二次撞 → 按失败收场。
-      // 它不是重试（上下文变了），所以不发 retry_scheduled——压缩事件已说明原因
+      // 它不是重试（上下文变了），所以不记 model.retry、不发 retry_scheduled——压缩事件已说明原因
       if (err.code === "context_overflow") {
         if (await deps.compactor.recover(turnId, signal)) continue;
         break;
@@ -129,7 +140,7 @@ export async function runTurn(deps: RunDeps, replyId: string, n: number, cause: 
       // 服务端说了至少等多久（Retry-After 一类），就不早于它再试；它那份封顶 MAX_SERVER_RETRY_DELAY_MS
       const serverAsk = Math.min(err.retryAfterMs ?? 0, MAX_SERVER_RETRY_DELAY_MS);
       const delayMs = clampDelay(Math.max(config.retryPolicy.backoffMs(attempt), serverAsk), config.maxRetryDelayMs);
-      probe({ kind: "retry_scheduled", turnId, attempt: next, maxAttempts, delayMs, cause: err.code }, turnId);
+      probe({ kind: "decision", decision: decide({ point: MODEL_RETRY, outcome: "retry", reason: err.code, attrs: { attempt: next, maxAttempts, delayMs } }) }, turnId);
       await emit({ type: "retry_scheduled", turnId, attempt: next, maxAttempts, delayMs, cause: err.code });
       await workset.hooks.notify({ type: "retryScheduled", attempt: next, maxAttempts, delayMs, cause: err.code }, config.hookContext);
       await sleep(delayMs, signal);
@@ -348,16 +359,22 @@ async function callModel(deps: RunDeps, turnId: string, attempt: number, workset
         continue;
       }
       probe({ kind: "generation_delta", delta: item }, turnId);
-      // 方言丢掉的工具调用不进定稿、也就不进 transcript：单独记一条，否则账本里一点痕迹都没有
+      // 方言丢掉的工具调用不进定稿、也就不进 transcript：记一条 tool.parse 的拒绝，否则账本里一点痕迹都没有。
+      // 原因按结构化字段分（不读 message 文字）：无主片段有自己的 code；没有名字的不解析参数、直接丢（openai 方言），先于 JSON 判
       if (item.type === "warning" && item.toolCall !== undefined) {
         const tc = item.toolCall;
+        const reason = item.code === "tool_call_fragment_dropped" ? "orphan_fragment" : tc.name === undefined ? "no_name" : "bad_json";
         probe(
           {
-            kind: "tool_call_dropped",
-            code: item.code,
-            args: tc.args,
-            ...(tc.id !== undefined ? { toolCallId: tc.id } : {}),
-            ...(tc.name !== undefined ? { toolName: tc.name } : {}),
+            kind: "decision",
+            decision: decide({
+              point: TOOL_PARSE,
+              outcome: "reject",
+              reason,
+              attrs: { code: item.code, argsChars: tc.args.length, ...(tc.name !== undefined ? { toolName: tc.name } : {}) },
+              ...(tc.id !== undefined ? { links: { toolCallId: tc.id } } : {}),
+              note: tc.args,
+            }),
           },
           turnId,
         );
@@ -453,12 +470,12 @@ function skipCauseOf(deps: RunDeps, steered: AbortSignal | undefined): SkipCause
 }
 
 /**
- * 没启动的调用当场记一条「没执行」的结果（`metadata.notExecuted` 标原因），观测记 `tool_rejected{stage:"start"}`。
+ * 没启动的调用当场记一条「没执行」的结果（`metadata.notExecuted` 标原因），观测记 `tool.start` 的跳过。
  * 不经 hook、不发 tool_execution_*：它从没进过执行管线。
  */
 function skipTool(use: ToolUseBlock, cause: SkipCause, deps: RunDeps, turnId: string): AgentMessage {
   const reason = NOT_EXECUTED[cause];
-  deps.probe({ kind: "tool_rejected", toolCallId: use.id, toolName: use.name, stage: "start", cause: cause === "superseded" ? "superseded" : "aborted", reason }, turnId);
+  deps.probe({ kind: "decision", decision: decide({ point: TOOL_START, outcome: "skip", reason: cause, attrs: { toolName: use.name }, links: { toolCallId: use.id }, note: reason }) }, turnId);
   return toolResultMessage(use.id, use.name, reason, true, { notExecuted: cause });
 }
 
@@ -484,9 +501,11 @@ async function runOneTool(
   if (skipAtEntry !== null) return skipTool(use, skipAtEntry, deps, turnId);
   // **只在本轮快照里找**。找不到的名字只拿一个准确原因回给模型，绝不从实时池里捞对象来执行。
   const tool = tools.find((t) => t.name === use.name);
+  // 本次调用经过的每道门都交一个决定（放行也交，记不记由点声明定）；这几样每道门都一样
+  const subject = { attrs: { toolName: use.name }, links: { toolCallId: use.id } } as const;
   if (tool === undefined) {
     const reason = explainMissingTool(config, workset.knownToolNames, use.name);
-    probe({ kind: "tool_rejected", toolCallId: use.id, toolName: use.name, stage: "lookup", cause: "not_found", reason }, turnId);
+    probe({ kind: "decision", decision: decide({ point: TOOL_LOOKUP, outcome: "reject", reason: "not_found", ...subject, note: reason }) }, turnId);
     await notify(hooks, config, { type: "toolUseFailed", toolCallId: use.id, toolName: use.name, cause: "not_found", message: reason });
     invalid.push("not_found");
     return toolResultMessage(use.id, use.name, reason, true);
@@ -495,11 +514,12 @@ async function runOneTool(
     // 存在但不是模型可调的（InternalTool 不上模型菜单，模型不该点它的名）
     const reason = `Tool '${use.name}' is not available to the model`;
     // 给壳的事件把它并进 not_found；观测分开记——「不存在」与「存在但模型不该点」是两件事
-    probe({ kind: "tool_rejected", toolCallId: use.id, toolName: use.name, stage: "lookup", cause: "not_visible", reason }, turnId);
+    probe({ kind: "decision", decision: decide({ point: TOOL_LOOKUP, outcome: "reject", reason: "not_visible", ...subject, note: reason }) }, turnId);
     await notify(hooks, config, { type: "toolUseFailed", toolCallId: use.id, toolName: use.name, cause: "not_found", message: reason });
     invalid.push("not_found");
     return toolResultMessage(use.id, use.name, reason, true);
   }
+  probe({ kind: "decision", decision: decide({ point: TOOL_LOOKUP, outcome: "pass", ...subject }) }, turnId);
 
   /* 修参归一，随即冻结：交给 hook 的是**不可原地修改的快照**。
      - hook 想改参数只能返回 patch（新对象）；原地改会在严格模式下抛，preToolUse 是 fail-closed 档 → 拦下；
@@ -511,11 +531,12 @@ async function runOneTool(
     params = deepFreezePlain(prepare(tool, use.input));
   } catch (e) {
     const message = `Invalid arguments: ${errText(e)}`;
-    probe({ kind: "tool_rejected", toolCallId: use.id, toolName: use.name, stage: "arguments", cause: "bad_params", reason: message }, turnId);
+    probe({ kind: "decision", decision: decide({ point: TOOL_ARGUMENTS, outcome: "reject", reason: "bad_params", ...subject, note: message }) }, turnId);
     await notify(hooks, config, { type: "toolUseFailed", toolCallId: use.id, toolName: use.name, cause: "bad_params", message });
     invalid.push("bad_params");
     return toolResultMessage(use.id, use.name, message, true);
   }
+  probe({ kind: "decision", decision: decide({ point: TOOL_ARGUMENTS, outcome: "pass", ...subject }) }, turnId);
 
   /* preToolUse 拦截：block 短路；patch（返回了新对象）后**必须重跑修参**（否则等于绕过校验） */
   const pre = await hooks.intercept(
@@ -524,7 +545,7 @@ async function runOneTool(
   );
   if (pre.decision === "block") {
     const reason = pre.reason ?? "Blocked by a hook";
-    probe({ kind: "tool_rejected", toolCallId: use.id, toolName: use.name, stage: "preToolUse", cause: "blocked", decidedBy: "hook", reason }, turnId);
+    probe({ kind: "decision", decision: decide({ point: TOOL_PRE_TOOL_USE, outcome: "reject", reason: "blocked", by: "hook", ...subject, note: reason }) }, turnId);
     await notify(hooks, config, { type: "toolUseDenied", toolCallId: use.id, toolName: use.name, by: "hook", reason });
     return toolResultMessage(use.id, use.name, reason, true);
   }
@@ -533,11 +554,14 @@ async function runOneTool(
       params = deepFreezePlain(prepare(tool, pre.event.params));
     } catch (e) {
       const message = `Arguments rewritten by a hook are invalid: ${errText(e)}`;
-      // 参数是 hook 改坏的，不是模型给坏的：stage 记 preToolUse，与模型原始参数不合法（arguments）分开
-      probe({ kind: "tool_rejected", toolCallId: use.id, toolName: use.name, stage: "preToolUse", cause: "bad_params", decidedBy: "hook", reason: message }, turnId);
+      // 参数是 hook 改坏的，不是模型给坏的：记在 tool.preToolUse，与模型原始参数不合法（tool.arguments）分开
+      probe({ kind: "decision", decision: decide({ point: TOOL_PRE_TOOL_USE, outcome: "reject", reason: "bad_params", by: "hook", ...subject, note: message }) }, turnId);
       await notify(hooks, config, { type: "toolUseFailed", toolCallId: use.id, toolName: use.name, cause: "bad_params", message });
       return toolResultMessage(use.id, use.name, message, true);
     }
+  } else {
+    // hook 改了参数（合法）是改写，归 hook 一族、还没记（决策记录 §7）；没改才是放行
+    probe({ kind: "decision", decision: decide({ point: TOOL_PRE_TOOL_USE, outcome: "pass", ...subject }) }, turnId);
   }
 
   /* authorization（固定 stage）：参数已冻结，从这里起不可再改；authorization 只能决定。
@@ -557,7 +581,7 @@ async function runOneTool(
     const raw = await raceAbort(Promise.resolve(config.permission.authorize(authInput)), signal);
     if (raw.kind === "aborted") {
       const message = "The run was aborted while waiting for authorization";
-      probe({ kind: "tool_rejected", toolCallId: use.id, toolName: use.name, stage: "permission", cause: "aborted", reason: message }, turnId);
+      probe({ kind: "decision", decision: decide({ point: TOOL_PERMISSION, outcome: "reject", reason: "aborted", ...subject, note: message }) }, turnId);
       await notify(hooks, config, { type: "toolUseFailed", toolCallId: use.id, toolName: use.name, cause: "aborted", message });
       return toolResultMessage(use.id, use.name, message, true);
     }
@@ -611,12 +635,12 @@ async function runOneTool(
       // 是插话撤掉的（run 还在跑）：不是「中止」，是「改方向，这件不跑了」
       if (skipCauseOf(deps, steered) === "superseded") return skipTool(use, "superseded", deps, turnId);
       const message = `Aborted while waiting for approval (${settled.reason})`;
-      probe({ kind: "tool_rejected", toolCallId: use.id, toolName: use.name, stage: "permission", cause: "cancelled", reason: message }, turnId);
+      probe({ kind: "decision", decision: decide({ point: TOOL_PERMISSION, outcome: "reject", reason: "cancelled", ...subject, note: message }) }, turnId);
       await notify(hooks, config, { type: "toolUseFailed", toolCallId: use.id, toolName: use.name, cause: "aborted", message });
       return toolResultMessage(use.id, use.name, message, true);
     }
     if (settled.kind === "deny") {
-      probe({ kind: "tool_rejected", toolCallId: use.id, toolName: use.name, stage: "permission", cause: "denied", decidedBy: settled.decidedBy, reason: settled.reason }, turnId);
+      probe({ kind: "decision", decision: decide({ point: TOOL_PERMISSION, outcome: "reject", reason: "denied", by: settled.decidedBy, ...subject, note: settled.reason }) }, turnId);
       await notify(hooks, config, {
         type: "permissionDenied",
         permissionId,
@@ -628,19 +652,22 @@ async function runOneTool(
       await notify(hooks, config, { type: "toolUseDenied", toolCallId: use.id, toolName: use.name, by: "permission", reason: settled.reason });
       return toolResultMessage(use.id, use.name, settled.reason, true);
     }
+    probe({ kind: "decision", decision: decide({ point: TOOL_PERMISSION, outcome: "pass", by: "human", ...subject }) }, turnId);
     await notify(hooks, config, { type: "permissionGranted", permissionId, toolCallId: use.id, decidedBy: "human" });
   } else if (verdict.kind === "deny") {
-    probe({ kind: "tool_rejected", toolCallId: use.id, toolName: use.name, stage: "permission", cause: "denied", decidedBy: "policy", reason: verdict.reason }, turnId);
+    probe({ kind: "decision", decision: decide({ point: TOOL_PERMISSION, outcome: "reject", reason: "denied", by: "policy", ...subject, note: verdict.reason }) }, turnId);
     await notify(hooks, config, { type: "permissionDenied", toolCallId: use.id, toolName: use.name, reason: verdict.reason, decidedBy: "policy" });
     await notify(hooks, config, { type: "toolUseDenied", toolCallId: use.id, toolName: use.name, by: "permission", reason: verdict.reason });
     return toolResultMessage(use.id, use.name, verdict.reason, true);
   } else {
+    probe({ kind: "decision", decision: decide({ point: TOOL_PERMISSION, outcome: "pass", by: "policy", ...subject }) }, turnId);
     await notify(hooks, config, { type: "permissionGranted", toolCallId: use.id, decidedBy: "policy" });
   }
 
   // 启动前最后一次：hook 与授权的这段里 run 停了、或收下了插话 → 不启动
   const skipBeforeStart = skipCauseOf(deps, steered);
   if (skipBeforeStart !== null) return skipTool(use, skipBeforeStart, deps, turnId);
+  probe({ kind: "decision", decision: decide({ point: TOOL_START, outcome: "pass", ...subject }) }, turnId);
 
   probe({ kind: "tool_started", toolCallId: use.id, toolName: use.name, params }, turnId);
   await emit({ type: "tool_execution_start", toolCallId: use.id, toolName: use.name, params });
@@ -699,7 +726,7 @@ async function runOneTool(
   if (post.decision === "block") {
     const reason = post.reason ?? "Blocked by a hook";
     // 工具已经跑过：这条拦截发生在 tool_started 之后、tool_ended 之前，结果被换成了拦截原因
-    probe({ kind: "tool_rejected", toolCallId: use.id, toolName: use.name, stage: "postToolUse", cause: "blocked", decidedBy: "hook", reason }, turnId);
+    probe({ kind: "decision", decision: decide({ point: TOOL_POST_TOOL_USE, outcome: "reject", reason: "blocked", by: "hook", ...subject, note: reason }) }, turnId);
     await notify(hooks, config, { type: "toolUseDenied", toolCallId: use.id, toolName: use.name, by: "hook", reason });
     const denied: AgentToolResult = { content: reason, isError: true, metadata: null };
     probe({ kind: "tool_ended", toolCallId: use.id, toolName: use.name, result: denied }, turnId);
@@ -709,6 +736,8 @@ async function runOneTool(
   // hook 改写出来的结果同样验形。写坏的（null、content 不是字符串）当这条 hook 没说话、用工具自己的那份：
   // postToolUse 是 fail-open，一条写坏的 patch 不能打死这个 run，更不能进 transcript
   const finalResult = toolResultProblem(post.event.result) === null ? post.event.result : result;
+  // 改写结果、写坏了退回工具自己的那份，归 hook 一族、还没记（决策记录 §7）；原样过的才是放行
+  if (post.event.result === result) probe({ kind: "decision", decision: decide({ point: TOOL_POST_TOOL_USE, outcome: "pass", ...subject }) }, turnId);
 
   probe({ kind: "tool_ended", toolCallId: use.id, toolName: use.name, result: finalResult }, turnId);
   await emit({ type: "tool_execution_end", toolCallId: use.id, toolName: use.name, result: finalResult });
