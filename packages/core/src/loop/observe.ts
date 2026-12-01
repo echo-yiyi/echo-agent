@@ -36,8 +36,16 @@ export const LOOP_INSTRUMENTATION = { name: "echo.loop", version: "2" } as const
  * 工具调用在执行前后的几道门，按经过的顺序。放行都填 `drop`：放行的调用后面有 `tool.execute`。
  * 执行前被拦的调用**不发 tool_started / tool_ended**——拦在哪、为什么，只看这几条决定。
  */
-/** 本轮快照里找这个名字：不存在 / 存在但模型不该点（InternalTool）。 */
-export const TOOL_LOOKUP = { id: "tool.lookup", reasons: ["not_found", "not_visible"], pass: "drop" } as const satisfies DecisionPoint;
+/**
+ * 本轮快照里找这个名字。找不到分五种（2026-12-01 起，此前都记 `not_found`）：`unknown`（开头的名字表里就没有）、
+ * `unloaded`（开头有、池里没了）、`disabled` / `deferred`（来源禁用 / 还没取 schema）、`not_yet_available`（中途才可用，下一轮有）；
+ * 找到了但模型不该点（InternalTool）是 `not_visible`。
+ */
+export const TOOL_LOOKUP = {
+  id: "tool.lookup",
+  reasons: ["unknown", "unloaded", "disabled", "deferred", "not_yet_available", "not_visible"],
+  pass: "drop",
+} as const satisfies DecisionPoint;
 /** 修参归一并冻结：模型给的参数不合法。 */
 export const TOOL_ARGUMENTS = { id: "tool.arguments", reasons: ["bad_params"], pass: "drop" } as const satisfies DecisionPoint;
 /**

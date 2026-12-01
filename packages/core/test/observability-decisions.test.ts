@@ -78,12 +78,12 @@ async function recordsOf(echo: Echo, runId: string): Promise<readonly Observatio
 /** 工具那几道门的决定记录（`tool.*`）。 */
 const toolDecisions = (records: readonly ObservationEnvelope[]) => records.filter((e) => e.name === "decision" && String(e.attributes.point).startsWith("tool."));
 
-test("模型点了一个不存在的工具：记 tool.lookup 的拒绝（not_found），不发 tool.execute", async () => {
+test("模型点了一个不存在的工具：记 tool.lookup 的拒绝（unknown），不发 tool.execute", async () => {
   const { echo } = await echoWith({ turns: [toolTurn("c1", "nope", {}), textTurn("ok")], tools: [ping({ n: 0 })] });
   const r = await echo.send("go");
   const records = await recordsOf(echo, r.runId);
   const rejected = toolDecisions(records);
-  expect(rejected.map((e) => e.attributes)).toEqual([{ toolName: "nope", point: "tool.lookup", outcome: "reject", reason: "not_found", toolCallId: "c1" }]);
+  expect(rejected.map((e) => e.attributes)).toEqual([{ toolName: "nope", point: "tool.lookup", outcome: "reject", reason: "unknown", toolCallId: "c1" }]);
   expect(rejected[0]!.scope.toolCallId).toBe("c1");
   expect(records.some((e) => e.name === "tool.execute")).toBe(false);
 });
@@ -111,9 +111,9 @@ test("放行不过线程：投影对点声明了 drop 的放行返回 null，交
     offer(decide({ point, outcome: "pass", attrs: { toolName: "ping" }, links: { toolCallId: "c1" } }));
   }
   expect(handed).toEqual([]);
-  offer(decide({ point: TOOL_LOOKUP, outcome: "reject", reason: "not_found", attrs: { toolName: "nope" }, links: { toolCallId: "c1" }, note: "Unknown tool 'nope'" }));
+  offer(decide({ point: TOOL_LOOKUP, outcome: "reject", reason: "unknown", attrs: { toolName: "nope" }, links: { toolCallId: "c1" }, note: "Unknown tool 'nope'" }));
   expect(handed.map((p) => [p.name, p.attributes, p.scope])).toEqual([
-    ["decision", { toolName: "nope", point: "tool.lookup", outcome: "reject", reason: "not_found", toolCallId: "c1" }, { runId: "r1", turnId: "r1/1/1", toolCallId: "c1" }],
+    ["decision", { toolName: "nope", point: "tool.lookup", outcome: "reject", reason: "unknown", toolCallId: "c1" }, { runId: "r1", turnId: "r1/1/1", toolCallId: "c1" }],
   ]);
   expect((handed[0]!.body as { note?: string }).note).toBe("Unknown tool 'nope'");
 });
@@ -344,8 +344,20 @@ test("中断落在一批工具中间：没启动的那个记 tool.start 的跳�
 
 /* ── 模型调用失败之后（model.retry，2026-12-01）：每个出口各交一个决定，reason 是为什么走这一支，错误码在 errorCode ── */
 
-/** 直接跑一个 turn：compactor 是假的，`recover` 返回什么由用例定。 */
-async function retryTurn(opts: { turns: ScriptedTurn[]; maxAttempts?: number; backoffMs?: number; recover?: boolean; abortAfterMs?: number }) {
+/**
+ * 直接跑一个 turn：compactor 是假的，`recover` 返回什么由用例定；本轮开头的名字表（`known`）与 `resolveTool` 也由用例给。
+ * 收的是 `point` 那个决定点的决定（缺省 model.retry）。
+ */
+async function retryTurn(opts: {
+  turns: ScriptedTurn[];
+  maxAttempts?: number;
+  backoffMs?: number;
+  recover?: boolean;
+  abortAfterMs?: number;
+  known?: readonly string[];
+  resolveTool?: AgentLoopConfig["resolveTool"];
+  point?: string;
+}) {
   const facts: LoopFact[] = [];
   const controller = new AbortController();
   if (opts.abortAfterMs !== undefined) setTimeout(() => controller.abort(), opts.abortAfterMs);
@@ -354,8 +366,8 @@ async function retryTurn(opts: { turns: ScriptedTurn[]; maxAttempts?: number; ba
     runId: "run:r",
     convertToLlm: defaultConvertToLlm,
     getTools: () => [],
-    knownToolNames: () => [],
-    resolveTool: () => ({ ok: false, reason: "not_found" }),
+    knownToolNames: () => opts.known ?? [],
+    resolveTool: opts.resolveTool ?? (() => ({ ok: false, reason: "not_found" })),
     hooks: new HookRuntime(),
     hookContext: { origin: "model", hookId: "test" },
     permission: {
@@ -384,10 +396,27 @@ async function retryTurn(opts: { turns: ScriptedTurn[]; maxAttempts?: number; ba
     compactor,
   };
   const result = await runTurn(deps, "run:r/1", 1, "input");
-  const decisions = facts.flatMap((f) => (f.kind === "decision" && f.decision.point.id === "model.retry" ? [f.decision] : []));
+  const point = opts.point ?? "model.retry";
+  const decisions = facts.flatMap((f) => (f.kind === "decision" && f.decision.point.id === point ? [f.decision] : []));
   return { result, decisions };
 }
 const brief = (d: Decision) => [`${d.outcome}:${d.reason}`, d.attrs ?? {}];
+
+test("找不到工具分五种原因（2026-12-01）：开头就没有 / 池里没了 / 禁用 / 还没取 schema / 中途才可用；给模型的话从原因派生、一字不变", async () => {
+  const live = { kind: "model", name: "x", label: "x", description: "x", parameters: { type: "object", properties: {} }, execute: async () => toolOk("ok") } as ModelTool;
+  const cases: [string, readonly string[], AgentLoopConfig["resolveTool"], string, string][] = [
+    ["unknown", [], () => ({ ok: false, reason: "not_found" }), "unknown", "Unknown tool 'x'"],
+    ["unloaded", ["x"], () => ({ ok: false, reason: "not_found" }), "unloaded", "Tool 'x' has been unloaded"],
+    ["disabled", ["x"], () => ({ ok: false, reason: "disabled", message: "x 被策略禁用" }), "disabled", "x 被策略禁用"],
+    ["deferred", ["x"], () => ({ ok: false, reason: "deferred", message: "load x with tool_search first" }), "deferred", "load x with tool_search first"],
+    ["not_yet_available", ["x"], () => ({ ok: true, tool: live }), "not_yet_available", "Tool 'x' was unavailable when this turn started; it is available from the next turn"],
+  ];
+  for (const [name, known, resolveTool, reason, text] of cases) {
+    const { decisions, result } = await retryTurn({ turns: [toolTurn("c1", "x", {})], known, resolveTool, point: "tool.lookup" });
+    expect(decisions.map((d) => [d.outcome, d.reason, d.note]), name).toEqual([["reject", reason, text]]);
+    expect(result.toolResults[0]?.content, name).toBe(text);
+  }
+});
 
 test("模型调用失败之后每个出口各交一个 model.retry 决定：重试 / 次数到顶 / 不可重试 / 应急压缩后再来 / 压不动 / run 被停", async () => {
   // 不可重试：一次就放弃

@@ -523,11 +523,12 @@ async function runOneTool(
   // 本次调用经过的每道门都交一个决定（放行也交，记不记由点声明定）；这几样每道门都一样
   const subject = { attrs: { toolName: use.name }, links: { toolCallId: use.id } } as const;
   if (tool === undefined) {
-    const reason = explainMissingTool(config, workset.knownToolNames, use.name);
-    probe({ kind: "decision", decision: decide({ point: TOOL_LOOKUP, outcome: "reject", reason: "not_found", ...subject, note: reason }) }, turnId);
-    await notify(hooks, config, { type: "toolUseFailed", toolCallId: use.id, toolName: use.name, cause: "not_found", message: reason });
+    // 找不到的五种原因是一个结构化的值，给模型的话从它派生；给壳的事件仍并成 not_found（事件协议不动）
+    const miss = explainMissingTool(config, workset.knownToolNames, use.name);
+    probe({ kind: "decision", decision: decide({ point: TOOL_LOOKUP, outcome: "reject", reason: miss.reason, ...subject, note: miss.text }) }, turnId);
+    await notify(hooks, config, { type: "toolUseFailed", toolCallId: use.id, toolName: use.name, cause: "not_found", message: miss.text });
     invalid.push("not_found");
-    return toolResultMessage(use.id, use.name, reason, true);
+    return toolResultMessage(use.id, use.name, miss.text, true);
   }
   if (!isModelVisible(tool)) {
     // 存在但不是模型可调的（InternalTool 不上模型菜单，模型不该点它的名）
@@ -816,12 +817,22 @@ function toolResultProblem(result: unknown): string | null {
   return null;
 }
 
-function explainMissingTool(config: AgentLoopConfig, known: ReadonlySet<string>, name: string): string {
-  if (!known.has(name)) return `Unknown tool '${name}'`;
+/**
+ * 本轮快照里找不到这个名字时，为什么找不到（`TOOL_LOOKUP` 的原因）与给模型的那句话（从原因派生）：
+ *   · `unknown`：这一轮开头的名字表里就没有（编的名字、被角色收紧掉的、本轮中途才注册的）；
+ *   · `unloaded`：开头有、现在池里没了；
+ *   · `disabled` / `deferred`：来源说禁用了 / 还没经 tool_search 取过 schema，话用来源给的；
+ *   · `not_yet_available`：开头不可用、现在可用了（中途装上或启用），下一轮才有。
+ */
+function explainMissingTool(
+  config: AgentLoopConfig,
+  known: ReadonlySet<string>,
+  name: string,
+): Readonly<{ reason: "unknown" | "unloaded" | "disabled" | "deferred" | "not_yet_available"; text: string }> {
+  if (!known.has(name)) return { reason: "unknown", text: `Unknown tool '${name}'` };
   const r = config.resolveTool(name);
-  // 禁用 / 延迟未加载都带着来源给的话；只有真从池里没了才说「已卸载」
-  if (!r.ok) return r.reason === "not_found" ? `Tool '${name}' has been unloaded` : r.message;
-  return `Tool '${name}' was unavailable when this turn started; it is available from the next turn`;
+  if (!r.ok) return r.reason === "not_found" ? { reason: "unloaded", text: `Tool '${name}' has been unloaded` } : { reason: r.reason, text: r.message };
+  return { reason: "not_yet_available", text: `Tool '${name}' was unavailable when this turn started; it is available from the next turn` };
 }
 
 /**

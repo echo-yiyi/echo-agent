@@ -220,7 +220,11 @@ export const DECISION_POINTS: Readonly<Record<string, Term>> = {
 
 export const DECISION_REASONS: Readonly<Record<string, Readonly<Record<string, Term>>>> = {
   "tool.lookup": {
-    not_found: { zh: "没有这个工具", en: "not_found", tone: "caution", hint: "本轮快照里找不到这个名字；不存在、已卸载、被禁用还是下一轮才有，写在说明里" },
+    unknown: { zh: "没有这个工具", en: "unknown", tone: "caution", hint: "这一轮开头的工具名单里就没有：编的名字、被角色收紧掉的，或本轮中途才注册的" },
+    unloaded: { zh: "已卸载", en: "unloaded", tone: "caution", hint: "这一轮开头有，现在池里已经没了" },
+    disabled: { zh: "被禁用", en: "disabled", tone: "caution", hint: "来源把它禁用了；给模型的话是来源给的那句" },
+    deferred: { zh: "还没加载", en: "deferred", tone: "caution", hint: "延迟加载的工具，还没经 tool_search 取过 schema；给模型的话教它先去取" },
+    not_yet_available: { zh: "下一轮才有", en: "not_yet_available", tone: "caution", hint: "这一轮开头不可用，中途装上或启用了；下一轮的菜单上就有" },
     not_visible: { zh: "模型不该点", en: "not_visible", tone: "caution", hint: "这个工具存在，但它是内部工具，不在模型的菜单上" },
   },
   "tool.arguments": {
