@@ -576,3 +576,25 @@ test("受理（2026-12-02）：请求被拒记 agent.request 的拒绝，入口�
     await reader.close();
   }
 });
+
+test("admission（2026-12-02）：run.accepted 的 body 带排队时长 waitedMs；admission 关门后提交的 run 记 run.admission 的拒绝（lease_lost，source user）", async () => {
+  const { echo, stateDir } = await echoWith({ turns: [textTurn("ok"), textTurn("不该到")] });
+  const r = await echo.send("go");
+  const accepted = (await recordsOf(echo, r.runId)).find((e) => e.name === "run.accepted")!;
+  const waited = (accepted.body as { waitedMs?: number }).waitedMs;
+  expect(typeof waited).toBe("number");
+  expect(waited).toBeGreaterThanOrEqual(0);
+
+  // 丢锁时 admission 以 lease-lost 关门；这里直接关 admission（不走丢锁的整套善后），之后提交的 run 在 admission 被拒
+  const agent = agentOf(echo);
+  await (agent as unknown as { admission: { close(reason: "stopping" | "lease-lost"): Promise<void> } }).admission.close("lease-lost");
+  await expect(agent.prompt("again")).rejects.toThrow("run 被 admission 拒绝：lease-lost");
+  await echo.observations.flush();
+  const reader = await openObservationReader({ stateRoot: stateDir });
+  try {
+    const rejected = [...(await reader.recentActivity({ limit: 500 }))].filter((e) => e.name === "decision" && e.attributes.point === "run.admission");
+    expect(rejected.map((e) => [e.attributes.outcome, e.attributes.reason, e.attributes.source])).toEqual([["reject", "lease_lost", "user"]]);
+  } finally {
+    await reader.close();
+  }
+});

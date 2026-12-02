@@ -215,6 +215,7 @@ export const DECISION_POINTS: Readonly<Record<string, Term>> = {
   "context.compact": { zh: "压缩判断", en: "context.compact", tone: "neutral", hint: "判一次要不要压：没到线就放行，几种跳过，或开压；带当时的占用、触发线与目标" },
   "memory.extract": { zh: "记忆提取", en: "memory.extract", tone: "neutral", hint: "回复收尾后要不要起一次记忆提取：只记没起的原因，起了的提取自己是一个 run" },
   "memory.dream": { zh: "记忆整理", en: "memory.dream", tone: "neutral", hint: "回到空闲后对每一层判要不要整理：开整（链到那次整理的 run）或跳过的原因" },
+  "run.admission": { zh: "排队受理", en: "run.admission", tone: "neutral", hint: "一个 run 在 admission 被拒：关门之后提交的、或排着队被清掉的（收摊 / 丢锁）；source 是哪种 run" },
   "agent.request": { zh: "受理", en: "agent.request", tone: "neutral", hint: "一个请求（prompt、continue、steer、followUp、compact、reload、换装备、reset、watchInbox）现在收不收；入口在 method，只记拒绝" },
   "input.userPromptSubmit": { zh: "userPromptSubmit 钩子", en: "input.userPromptSubmit", tone: "neutral", hint: "一条用户输入进 transcript 之前的 hook：拦下、改了这句话，或 hook 自己出错而被当作没说话" },
 };
@@ -252,6 +253,11 @@ export const DECISION_REASONS: Readonly<Record<string, Readonly<Record<string, T
     patched: { zh: "hook 改了结果", en: "patched", tone: "info", hint: "postToolUse hook 改了工具结果，送进对话的是改后的那份" },
     bad_patch: { zh: "hook 改坏了结果", en: "bad_patch", tone: "caution", hint: "hook 改出来的结果形状不对，当它没说话，送进对话的是工具自己的那份" },
     hook_failed: { zh: "hook 出错", en: "hook_failed", tone: "caution", hint: "postToolUse hook 抛错或超时；这个点是 fail-open，当它没说话，出错的 hook 在 failedHooks" },
+  },
+  "run.admission": {
+    stopping: { zh: "正在收摊", en: "stopping", tone: "neutral", hint: "admission 已关门（收摊），这个 run 没拿到 permit" },
+    lease_lost: { zh: "丢了锁", en: "lease_lost", tone: "critical", hint: "admission 因为丢锁关门，这个 run 没拿到 permit" },
+    paused: { zh: "暂停中", en: "paused", tone: "neutral", hint: "admission 暂停时提交的 run 被拒（类型里声明了，standalone 今天不产生）" },
   },
   "agent.request": {
     busy: { zh: "正忙", en: "busy", tone: "caution", hint: "上一个任务还在跑或已排着；新任务要等它跑完，插话用 steer / followUp" },

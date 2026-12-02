@@ -46,7 +46,8 @@ export type AdmissionDeps = Readonly<{
    * Host 保证不抛；这里再兜一层，观测层的异常不改变业务结算。
    */
   observe?: Readonly<{
-    accepted(input: { runId: string; source: RunSource; purpose: "foreground"; modelBinding: RunModelBinding }): void;
+    /** `waitedMs`：从入队到拿到 permit 等了多久（2026-12-02，记进 `run.accepted` 的 body）。 */
+    accepted(input: { runId: string; source: RunSource; purpose: "foreground"; modelBinding: RunModelBinding; waitedMs: number }): void;
     closed(input: { runId: string; result: AgentAdmissionResult }): void;
   }>;
 }>;
@@ -57,6 +58,8 @@ type Slot = {
   readonly purpose: "foreground";
   readonly execute: (scope: AgentAdmissionExecuteScope) => Promise<LoopResult>;
   readonly settle: (result: AgentAdmissionResult) => void;
+  /** 入队的时刻（`Date.now()`）：拿到 permit 时算出等了多久。 */
+  readonly enqueuedAt: number;
 };
 
 type Active = {
@@ -128,7 +131,7 @@ export class StandaloneRunAdmission implements AgentAdmissionPort {
     const settled = new Promise<AgentAdmissionResult<TResult>>((resolve) => {
       settle = resolve as (r: AgentAdmissionResult) => void;
     });
-    const slot: Slot = { requestId, source, purpose: "foreground", execute, settle };
+    const slot: Slot = { requestId, source, purpose: "foreground", execute, settle, enqueuedAt: Date.now() };
     if (this.closed !== null) {
       settle({ kind: "rejected", reason: this.closed });
       return { requestId, settled };
@@ -175,7 +178,7 @@ export class StandaloneRunAdmission implements AgentAdmissionPort {
         const binding = this.deps.binding({ source: slot.source, purpose: slot.purpose });
         // run.accepted 只预留、不等、不裁决：观测层永远拦不住也拖不住 run（Host 保证不抛，这里再兜一层）
         try {
-          this.deps.observe?.accepted({ runId, source: slot.source, purpose: slot.purpose, modelBinding: binding });
+          this.deps.observe?.accepted({ runId, source: slot.source, purpose: slot.purpose, modelBinding: binding, waitedMs: Math.max(0, Date.now() - slot.enqueuedAt) });
         } catch {
           // 观测层的异常不进业务结算
         }

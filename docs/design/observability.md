@@ -192,7 +192,7 @@ Sequencer 的契约没变：一批几个 run 的记录与 RunIndex 在同一个�
 | 闹钟 | `schedule/observe.ts` | 排程、触发、取消 |
 | 收件 | `inbox/observe.ts` | accepted / rejected / restored / consumed / acked / released / sealed |
 
-run 的三条边界 + `run.assembly` 由 `ObservationRuntime` 独家发，不走 descriptor。调它的有两处：admission 颁发的 run 由 permit 的 executor / finalizer 调；隔离子循环由派出它的 [`Agent.runSubagent`](../../packages/core/src/agent.ts#symbol=Agent.runSubagent) 调（见下面「子循环」）。
+run 的三条边界 + `run.assembly` 由 `ObservationRuntime` 独家发，不走 descriptor。调它的有两处：admission 颁发的 run 由 permit 的 executor / finalizer 调；隔离子循环由派出它的 [`Agent.runSubagent`](../../packages/core/src/agent.ts#symbol=Agent.runSubagent) 调（见下面「子循环」）。`run.accepted` 的 body 是固定键集 `{ header, waitedMs? }`（[`RunAcceptedBodyV1`](../../packages/core/src/observability/draft.ts#symbol=RunAcceptedBodyV1)）：`waitedMs` 是 admission 颁发的 run 从入队到拿到 permit 等了多久（2026-12-02；入队时记时刻，颁发时减），隔离子循环不排队、不带。admission 拒掉的 run 没有边界记录，记的是决定点 `run.admission` 的拒绝（关门之后提交的、或排着队被清掉的：收摊 / 丢锁；`source` 是 user 还是 inbox）。
 
 几类事实值得单说：
 

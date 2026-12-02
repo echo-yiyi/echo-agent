@@ -892,7 +892,10 @@ export class ObservationSequencer implements ObservationIngest, SequencerFinaliz
     switch (name) {
       case "run.accepted": {
         const keys = keysOf(body);
-        if (keys === undefined || keys.length !== 1 || keys[0] !== "header") return "run.accepted body 必须恰好是 { header }";
+        // 固定键集 `{ header, waitedMs? }`（2026-12-02 加 waitedMs：从入队到拿到 permit 等了多久）
+        if (keys === undefined || !keys.includes("header") || keys.some((k) => k !== "header" && k !== "waitedMs")) return "run.accepted body 必须恰好是 { header, waitedMs? }";
+        const waited = (body as Record<string, unknown>).waitedMs;
+        if (waited !== undefined && (typeof waited !== "number" || !Number.isFinite(waited) || waited < 0)) return "run.accepted body.waitedMs 必须是非负有限数";
         const header = (body as Record<string, unknown>).header;
         if (!isRecord(header)) return "run.accepted body.header 必须是对象";
         return this.headerViolation(header, runId);

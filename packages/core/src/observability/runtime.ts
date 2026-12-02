@@ -62,6 +62,8 @@ export type RunAcceptInput = Readonly<{
   agentInstanceId: string;
   sessionId: string | null;
   modelBinding: RunModelBinding;
+  /** 从入队到拿到 permit 等了多久（admission 颁发的 run 才有；隔离子循环不排队，不带）。 */
+  waitedMs?: number;
 }>;
 
 export type RunCloseInput = Readonly<{
@@ -189,6 +191,7 @@ export class ObservationRuntime {
       at: this.clock.now(),
       runId: input.runId,
       source: input.source,
+      ...(input.waitedMs !== undefined ? { waitedMs: input.waitedMs } : {}),
       identity: { agentId: input.agentId, agentInstanceId: input.agentInstanceId, sessionId: input.sessionId },
       model: {
         provider: model.provider,

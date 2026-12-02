@@ -515,7 +515,7 @@ class ThreadRuntime {
       acceptedAt: work.at,
     };
     const scope = this.runScope(work.runId, work.identity);
-    const accepted: RunAcceptedBodyV1 = { header };
+    const accepted: RunAcceptedBodyV1 = { header, ...(work.waitedMs !== undefined ? { waitedMs: work.waitedMs } : {}) };
     this.fireBoundary(this.boundary("run.accepted", "event", scope, work.at, accepted));
     let assembly: RunAssemblyBodyV1;
     try {

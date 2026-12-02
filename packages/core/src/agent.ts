@@ -42,7 +42,7 @@ import { attachTaskObserver, taskFactDescriptor } from "./task/observe.ts";
 import { scheduleFactDescriptor } from "./schedule/observe.ts";
 import { loopFactDescriptor, loopProbeFor } from "./loop/observe.ts";
 import { compactionFactDescriptor } from "./compaction/observe.ts";
-import { AGENT_REQUEST, agentFactDescriptor, INPUT_USER_PROMPT_SUBMIT, probeAgent, type AgentProbe, type RequestRefusalReason } from "./agent-observe.ts";
+import { AGENT_REQUEST, agentFactDescriptor, INPUT_USER_PROMPT_SUBMIT, probeAgent, RUN_ADMISSION, type AgentProbe, type RequestRefusalReason } from "./agent-observe.ts";
 
 /** 接不接新工作的那份判据拒了：原因码与给调用方的那句话（`Agent.refuseWorkReason`）。 */
 type WorkRefusal = Readonly<{ reason: "busy" | "inbox_pending" | "inbox_failed" | "lease_lost" | "stopping" | "stopped" | "not_running" | "no_responder"; text: string }>;
@@ -1647,6 +1647,7 @@ export class Agent {
       const settled = await ticket.settled;
       if (settled.kind === "rejected") {
         // 任一正常 rejected：整批放回（durable facts 一个不丢），不 ack 半批
+        this.noteAdmissionRejected("inbox", settled.reason);
         this.inbox.releaseBatch(batch.reservationId, "run-rejected");
         return null;
       }
@@ -3048,6 +3049,15 @@ export class Agent {
     probeAgent(this.agentProbeNow(), { kind: "decision", decision: decide({ point: AGENT_REQUEST, outcome: "reject", reason, attrs: { ...attrs, method }, note: text }) });
   }
 
+  /**
+   * admission 拒了一个 run（`RUN_ADMISSION`）：关门（收摊 / 丢锁）之后提交的、或排着队被清掉的。admission 自己没有探针，
+   * 拒绝都回到这里与 `consumeInbox`，所以在这两处记；`source` 是哪种 run（用户的、还是收件消费的）。
+   */
+  private noteAdmissionRejected(source: "user" | "inbox", reason: Extract<AgentAdmissionResult, { kind: "rejected" }>["reason"]): void {
+    const why = reason === "lease-lost" ? "lease_lost" : reason;
+    probeAgent(this.agentProbeNow(), { kind: "decision", decision: decide({ point: RUN_ADMISSION, outcome: "reject", reason: why, attrs: { source } }) });
+  }
+
   /** 用户 run：经 admission 取 permit、等 ticket 结算。rejected 只来自关门（stopping / lease-lost），抛出来。 */
   private async admitUserRun(executor: RunExecutor): Promise<AgentRunResult> {
     this.userRunPending = true;
@@ -3055,7 +3065,10 @@ export class Agent {
     try {
       const ticket = this.admission.admitUser((scope) => this.executeAdmitted(scope, executor));
       const settled = await ticket.settled;
-      if (settled.kind === "rejected") throw new Error(`run 被 admission 拒绝：${settled.reason}`);
+      if (settled.kind === "rejected") {
+        this.noteAdmissionRejected("user", settled.reason);
+        throw new Error(`run 被 admission 拒绝：${settled.reason}`);
+      }
       // permit 已 close、ticket 已结算——这时才归 idle、才排 Inbox / Dream。
       // 先清 pending 标记再 finishRun：它里面的 consumeInbox() 看到 userRunPending 还是 true 就会直接返回（实测漏消费）。
       this.userRunPending = false;
@@ -4708,8 +4721,8 @@ export class Agent {
   }
 
   /** admission 颁发 permit 时：交给观测线程就返回——观测层永远拦不住也拖不住 run。 */
-  private observeRunAccepted(input: { runId: string; source: RunSource; modelBinding: RunModelBinding }): void {
-    this.observationRuntime()?.acceptRun({ runId: input.runId, source: input.source, ...this.observationIdentity(), modelBinding: input.modelBinding });
+  private observeRunAccepted(input: { runId: string; source: RunSource; modelBinding: RunModelBinding; waitedMs: number }): void {
+    this.observationRuntime()?.acceptRun({ runId: input.runId, source: input.source, ...this.observationIdentity(), modelBinding: input.modelBinding, waitedMs: input.waitedMs });
   }
 
   /**

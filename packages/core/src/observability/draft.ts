@@ -24,7 +24,11 @@ export type RunObservationHeaderSeed = Readonly<
 >;
 
 /** `run.accepted` 的 body：恰好 `{ header }`，Sequencer 据此建 RunIndex。 */
-export type RunAcceptedBodyV1 = Readonly<{ header: RunObservationHeaderSeed }>;
+/**
+ * `run.accepted` 的 body：RunIndex 种子 `header`，以及 admission 颁发的 run 从入队到拿到 permit 等了多久（`waitedMs`，
+ * 2026-12-02；隔离子循环不排队，不带）。别的键 Sequencer 一律拒。
+ */
+export type RunAcceptedBodyV1 = Readonly<{ header: RunObservationHeaderSeed; waitedMs?: number }>;
 
 /**
  * `run.started`：真正进入 loop 的那一拍，只记是谁进的。`permit-executor` = admission 颁发的 run 由 permit executor 进入；
@@ -39,7 +43,7 @@ export type RunBoundaryName = (typeof RUN_BOUNDARY_NAMES)[number];
 
 /**
  * `run.accepted` 之后紧跟的一条 boundary snapshot：本 run 冻结的 sealed AgentAssembly 与 RunModelBinding。
- * 不塞进 `run.accepted` body——那个 body 被 Sequencer 钉死为恰好 `{ header }`（RunIndex 种子）。同一 owner（admission）发。
+ * 不塞进 `run.accepted` body——那个 body 被 Sequencer 钉死为 `{ header, waitedMs? }`（RunIndex 种子与排队时长）。同一 owner（admission）发。
  */
 export const RUN_ASSEMBLY_RECORD = "run.assembly";
 

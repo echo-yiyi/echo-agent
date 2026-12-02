@@ -1370,13 +1370,17 @@ describe("boundary body 是固定 schema，不是 producer 的自由字段区（
     expect(bad.seq.health().capture.canonicalGapCount).toBe(before + 1);
   });
 
-  test("run.accepted body 必须恰好是 { header }：多一个键就判红并留痕", async () => {
+  test("run.accepted body 必须恰好是 { header, waitedMs? }：多一个键、或 waitedMs 不是非负有限数就判红并留痕；合法的 waitedMs 照收", async () => {
     const h = harness();
     const before = h.seq.health().capture.canonicalGapCount;
     expect((await append(h, boundary("run.accepted", { ...acceptedBody("r4"), extra: SECRET }, "r4"))).kind).toBe("hole");
+    expect((await append(h, boundary("run.accepted", { ...acceptedBody("r6"), waitedMs: -1 }, "r6"))).kind).toBe("hole");
+    expect((await append(h, boundary("run.accepted", { ...acceptedBody("r7"), waitedMs: "12" }, "r7"))).kind).toBe("hole");
+    expect((await append(h, boundary("run.accepted", { ...acceptedBody("r8"), waitedMs: 12 }, "r8"))).kind).not.toBe("hole");
     await h.flush();
-    expect(h.seq.health().capture.canonicalGapCount).toBe(before + 1);
+    expect(h.seq.health().capture.canonicalGapCount).toBe(before + 3);
     expect(JSON.stringify(h.seq.committedRecords())).not.toContain("sk-secret");
+    expect((h.seq.committedRecords().find((r) => r.name === "run.accepted" && r.scope.runId === "r8")?.body as { waitedMs?: number } | undefined)?.waitedMs).toBe(12);
   });
 
   test("生命周期错仍是 pre-reservation 拒（不留痕）——那是调用方协议错，不是数据失败", async () => {

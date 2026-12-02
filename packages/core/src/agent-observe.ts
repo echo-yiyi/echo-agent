@@ -47,8 +47,15 @@ export const AGENT_REQUEST = {
 } as const satisfies DecisionPoint;
 export type RequestRefusalReason = (typeof AGENT_REQUEST.reasons)[number];
 
+/**
+ * admission 拒了一个 run（决定点，2026-12-02）：关门之后提交的、或排着队被清掉的——收摊（`stopping`）或丢锁（`lease_lost`）；
+ * `paused` 在 `AgentAdmissionResult` 里声明了、standalone 今天不产生。attrs 的 `source` 是哪种 run（`user` / `inbox`）。
+ * 放行不记：拿到 permit 的 run 有 `run.accepted`（body 带 `waitedMs`，排队等了多久）。
+ */
+export const RUN_ADMISSION = { id: "run.admission", reasons: ["stopping", "lease_lost", "paused"], pass: "drop" } as const satisfies DecisionPoint;
+
 /** Agent 自身声明的决定点（公开读面 `DECISION_POINTS` 从这里汇总）。 */
-export const AGENT_DECISION_POINTS: readonly DecisionPoint[] = [INPUT_USER_PROMPT_SUBMIT, AGENT_REQUEST];
+export const AGENT_DECISION_POINTS: readonly DecisionPoint[] = [INPUT_USER_PROMPT_SUBMIT, AGENT_REQUEST, RUN_ADMISSION];
 
 export type AgentFactBody =
   /**
