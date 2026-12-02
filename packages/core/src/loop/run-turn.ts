@@ -697,7 +697,9 @@ async function runOneTool(
     probe({ kind: "decision", decision: decide({ point: TOOL_PERMISSION, outcome: "pass", by: "human", ...subject }) }, turnId);
     await notify(hooks, config, { type: "permissionGranted", permissionId, toolCallId: use.id, decidedBy: "human" });
   } else if (verdict.kind === "deny") {
-    probe({ kind: "decision", decision: decide({ point: TOOL_PERMISSION, outcome: "reject", reason: denial, by: "policy", ...subject, note: verdict.reason }) }, turnId);
+    // stage 替策略定的那几种拒绝（`PermissionDenyCause`：没有应答方 / 没有订阅者 / 安全分类器）按它的分类记
+    const reason = denial === "denied" && verdict.cause !== undefined ? verdict.cause : denial;
+    probe({ kind: "decision", decision: decide({ point: TOOL_PERMISSION, outcome: "reject", reason, by: "policy", ...subject, note: verdict.reason }) }, turnId);
     await notify(hooks, config, { type: "permissionDenied", toolCallId: use.id, toolName: use.name, reason: verdict.reason, decidedBy: "policy" });
     await notify(hooks, config, { type: "toolUseDenied", toolCallId: use.id, toolName: use.name, by: "permission", reason: verdict.reason });
     return toolResultMessage(use.id, use.name, verdict.reason, true);

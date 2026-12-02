@@ -4386,6 +4386,8 @@ export class Agent {
         if (verdict.kind === "allow" && this.safetyClassifier?.covers(input.toolName) === true) {
           const judged = await this.safetyClassifier.judge(policyInput);
           verdict = normalizeVerdict(judged.verdict);
+          // 分类器判拦：拒绝的分类标成 safety_classifier（观测用，给模型的话不变）
+          if (verdict.kind === "deny") verdict = { ...verdict, cause: "safety_classifier" };
           // 判拦到上限、又没人能答「问人」（全自动）：这一步拒掉，这个 run 在下一轮开头停下，结局 `error{safety_stopped}`——
           // 不让模型对着一路被拒的工具接着跑，调用方拿到的是明确的安全终止原因（2026-11-16）。有人能答时照旧：余下的动作改问人
           const unanswerable = policy.responder === "none" || (policy.responder === "host" && policy.askTimeoutMs === null && !this.hooks.hasSubscribers());
@@ -4395,16 +4397,16 @@ export class Agent {
               input.runId,
               agentError("internal", "safety_stopped", `安全分类器在这次请求里${times}，没有人能确认，请求停在这里。最后一次是 ${input.toolName}：${verdict.reason}`, false),
             );
-            verdict = { kind: "deny", reason: verdict.reason };
+            verdict = { kind: "deny", reason: verdict.reason, cause: "safety_classifier" };
           }
         }
         if (verdict.kind === "ask" && policy.responder === "none") {
-          return { kind: "deny", reason: `${verdict.reason} (the policy asks for approval, but no responder is configured: ask counts as deny)` };
+          return { kind: "deny", reason: `${verdict.reason} (the policy asks for approval, but no responder is configured: ask counts as deny)`, cause: "no_responder" };
         }
         // 「宿主会回答」但此刻没有任何订阅者——不开 ask（开了就是永久 pending），当场拒。
         // 放在 stage 里而不只在 run 入口：Dream 等不经 runWithLifecycle 的路径也走这条 stage。
         if (verdict.kind === "ask" && policy.responder === "host" && policy.askTimeoutMs === null && !this.hooks.hasSubscribers()) {
-          return { kind: "deny", reason: `${verdict.reason}（声明了 responder:"host" 但没有 subscribeLifecycle 订阅者：无人回答，拒绝）` };
+          return { kind: "deny", reason: `${verdict.reason}（声明了 responder:"host" 但没有 subscribeLifecycle 订阅者：无人回答，拒绝）`, cause: "no_subscriber" };
         }
         return verdict;
       },

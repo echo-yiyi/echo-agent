@@ -123,6 +123,7 @@ export type {
   PermissionAuthorizer,
   PermissionPolicy,
   PermissionPolicyConfig,
+  PermissionDenyCause,
   PermissionSettlement,
   PermissionStage,
   PermissionVerdict,

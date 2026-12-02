@@ -917,3 +917,46 @@ test("tool.execute 结束的两个标记（2026-12-02）：工具抛了记 crash
     ["ping", false, null, null],
   ]);
 });
+
+test("授权拒绝的分类（2026-12-02，PermissionVerdict.cause）：没有应答方记 no_responder、安全分类器拦下记 safety_classifier；裁决带的 cause 只认封闭集", async () => {
+  // 没有应答方：策略要问人、声明了 responder none → Agent 的 stage 问即拒
+  {
+    const ran = { n: 0 };
+    const permission: PermissionPolicy = { authorize: () => ({ kind: "ask", reason: "要问人" }), askTimeoutMs: null, responder: "none" };
+    const { echo } = await echoWith({ turns: [toolTurn("c1", "ping", {}), textTurn("ok")], tools: [ping(ran)], permission, capture: "content" });
+    const r = await echo.send("go");
+    const rejected = toolDecisions(await recordsOf(echo, r.runId));
+    expect(rejected.map((e) => [e.attributes.reason, e.attributes.by])).toEqual([["no_responder", "policy"]]);
+    expect((rejected[0]!.body as { note?: string }).note).toBe("要问人 (the policy asks for approval, but no responder is configured: ask counts as deny)");
+    expect(ran.n).toBe(0);
+  }
+  // 安全分类器拦下（分类器用本会话的模型判：脚本里那两句就是它的回答）
+  {
+    const ran = { n: 0 };
+    const dir = await mkdtemp(join(tmpdir(), "echo-obs-decisions-"));
+    temps.push(dir);
+    const echo = await createEcho({
+      provider: scripted([toolTurn("c1", "ping", {}), textTurn("BLOCK"), textTurn("BLOCK: not asked for"), textTurn("ok")]),
+      allowNetwork: false,
+      stateDir: join(dir, "state"),
+      extensionDirs: [],
+      withoutMemory: true,
+      agent: { tools: [ping(ran)] },
+      safetyClassifier: true,
+    });
+    running.push(echo);
+    await echo.start();
+    const r = await echo.send("修好测试");
+    const rejected = toolDecisions(await recordsOf(echo, r.runId));
+    expect(rejected.map((e) => [e.attributes.point, e.attributes.reason])).toEqual([["tool.permission", "safety_classifier"]]);
+    expect(ran.n).toBe(0);
+  }
+  // 循环照裁决的 cause 记；不认识的 cause 丢掉，照常是 denied
+  for (const [cause, expected] of [["no_subscriber", "no_subscriber"], ["made_up", "denied"]] as const) {
+    const permission: PermissionPolicy = { authorize: () => ({ kind: "deny", reason: "不行", cause }) as never, askTimeoutMs: 1000 };
+    const { echo } = await echoWith({ turns: [toolTurn("c1", "ping", {}), textTurn("ok")], tools: [ping({ n: 0 })], permission });
+    const r = await echo.send("go");
+    const rejected = toolDecisions(await recordsOf(echo, r.runId));
+    expect(rejected.map((e) => e.attributes.reason), cause).toEqual([expected]);
+  }
+});

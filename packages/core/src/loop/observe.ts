@@ -55,11 +55,15 @@ export const TOOL_ARGUMENTS = { id: "tool.arguments", reasons: ["bad_params"], p
 export const TOOL_PRE_TOOL_USE = { id: "tool.preToolUse", reasons: ["blocked", "bad_params", "hook_failed", "patched"], pass: "drop" } as const satisfies DecisionPoint;
 /**
  * 授权：拒绝 · `denied`（策略 / 人 / 超时说拒，`by` 是谁）/ `invalid_verdict`（裁决形状不对，fail-closed，2026-12-02）/
- * `authorize_threw`（authorize 抛了，fail-closed，2026-12-02）/ `cancelled`（等人时被撤掉）/ `aborted`（等授权时 run 被中止）。
- * Agent 的 stage 里「没有应答方」「声明了宿主却没人订阅」「安全分类器拦下」今天折成策略拒绝（`denied`，by policy）：
- * 要分开得让 `PermissionStage` 的裁决带上原因，那是公开类型的改动，待拍板。
+ * `authorize_threw`（authorize 抛了，fail-closed，2026-12-02）/ `cancelled`（等人时被撤掉）/ `aborted`（等授权时 run 被中止）/
+ * `no_responder` / `no_subscriber` / `safety_classifier`（Agent 的 stage 替策略定的拒绝，裁决的 `cause` 带过来，by policy；
+ * 2026-12-02 用户拍板「按推荐」给公开的 `PermissionVerdict` 加可选的 `cause`）。
  */
-export const TOOL_PERMISSION = { id: "tool.permission", reasons: ["denied", "invalid_verdict", "authorize_threw", "cancelled", "aborted"], pass: "drop" } as const satisfies DecisionPoint;
+export const TOOL_PERMISSION = {
+  id: "tool.permission",
+  reasons: ["denied", "invalid_verdict", "authorize_threw", "no_responder", "no_subscriber", "safety_classifier", "cancelled", "aborted"],
+  pass: "drop",
+} as const satisfies DecisionPoint;
 /** 启动前：run 停了、被中断、插话改了方向——系统没去跑它，记 `skip`。 */
 export const TOOL_START = { id: "tool.start", reasons: ["aborted", "interrupted", "superseded"], pass: "drop" } as const satisfies DecisionPoint;
 /**

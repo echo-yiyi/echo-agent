@@ -7,7 +7,7 @@
 # 按 exports 入口分组，入口内按**声明来源模块**分组——划根入口与子路径读的就是这一层。
 
 == 入口 "." → src/index.ts ==
-符号 381（value 135 · type 229 · both 17）
+符号 382（value 135 · type 230 · both 17）
 
 -- src/admission/model-snapshot.ts (2) --
 both   ModelSnapshotError
@@ -334,13 +334,14 @@ value  permissionPolicyFromRules
 type   PermissionRule
 type   PermissionRules
 
--- src/permission/types.ts (12) --
+-- src/permission/types.ts (13) --
 type   PermissionAnswer
 type   PermissionAnswerResult
 type   PermissionAsk
 type   PermissionAskHandle
 type   PermissionAuthorizeInput
 type   PermissionAuthorizer
+type   PermissionDenyCause
 type   PermissionPolicy
 type   PermissionPolicyConfig
 type   PermissionPolicyInput

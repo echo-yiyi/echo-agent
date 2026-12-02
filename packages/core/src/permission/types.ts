@@ -59,10 +59,18 @@ export type PermissionAuthorizeInput = Readonly<{
   params: unknown;
 }>;
 
+/**
+ * 拒绝不是策略本身说的、而是 Agent 的授权 stage 替它定的那几种（2026-12-02，观测白盒化 §5「工具」）：
+ * `no_responder` = 策略要问人，但声明了没有应答方（`responder: "none"`），问即拒；
+ * `no_subscriber` = 声明了宿主会答、又不超时，可此刻没有任何订阅者，开了 ask 就永远等不到，当场拒；
+ * `safety_classifier` = 安全分类器判拦。只给观测分类用（决定点 `tool.permission` 的原因），给模型的仍是 `reason` 那句话。
+ */
+export type PermissionDenyCause = "no_responder" | "no_subscriber" | "safety_classifier";
+
 /** authorization 的裁决。**只能决定，不能改参数**——这里没有 patch 位。 */
 export type PermissionVerdict =
   | Readonly<{ kind: "allow" }>
-  | Readonly<{ kind: "deny"; reason: string }>
+  | Readonly<{ kind: "deny"; reason: string; cause?: PermissionDenyCause }>
   | Readonly<{ kind: "ask"; reason: string }>;
 
 /**
