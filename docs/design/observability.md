@@ -24,7 +24,7 @@
 **待拍板 / 实施中。** 两条，本文只指过去、不复述：
 
 - [观测的公开线](../decisions/proposed/2026-09-07-observation-public-face.md)——B 已于 2026-09-07 拍板（读面与 extension 发口公开、写面内部），**未实现**；本文按实现前的现状写。**本文是那条记录说的「形态的家」**：接口形状在这里，取舍留在记录里。
-- [观测白盒化](../decisions/proposed/2026-11-03-observation-white-box.md)——2026-11-08 拍板、分期实施中。**已落地**：上下文的构成（§7「用了什么」：`prompt.assembled`、`context.built` 的 metadata 档、压缩判断）；正文存储（`content` 档下送进模型的 system / 视图 / 工具 schema 存成 blob，可逐字节还原，§4、§5）；面板与 `observe show --context` 里看得到这些（§6）；记忆后台的门与写进去的正文（§7）。**还没有**：其余决定点的原因码（按 [决定点交同一种 Decision](../decisions/implemented/2026-11-30-decision-points-one-record.md) 的机制逐族补）、因果链、诊断入账。
+- [观测白盒化](../decisions/proposed/2026-11-03-observation-white-box.md)——2026-11-08 拍板、分期实施中。**已落地**：上下文的构成（§7「用了什么」：`prompt.assembled`、`context.built` 的 metadata 档、压缩判断）；正文存储（`content` 档下送进模型的 system / 视图 / 工具 schema 存成 blob，可逐字节还原，§4、§5）；面板与 `observe show --context` 里看得到这些（§6）；记忆后台的门与写进去的正文（§7）；决定点的原因码（按 [决定点交同一种 Decision](../decisions/implemented/2026-11-30-decision-points-one-record.md) 的机制，工具的几道门、模型重试、`preToolUse` / `postToolUse` / `userPromptSubmit` 三种 hook、受理与 admission、收件、定时都已补上，2026-12-02）。**还没有**：`contextBeforeBuild` / `stop` / `preCompact` 三种 hook 的决定、因果链、诊断入账。
 
 **验收判据（机器可判）。** 现有门，全部已绿，改这一层时它们必须仍绿：
 
@@ -189,7 +189,7 @@ Sequencer 的契约没变：一批几个 run 的记录与 RunIndex 在同一个�
 | extension | [extension/observe.ts](../../packages/core/src/extension/observe.ts#symbol=extensionFactDescriptor) | 一代装上（每个 extension 提供了什么、依赖的服务实际连到了谁）/ 没装上（prepare 被拒或 apply 抛错并回滚）/ 卸下 / 卸载被拒 |
 | 记忆 | `memory/observe.ts` | 回忆（`memory.compose`，`reused` = 沿用会话里冻结的那份）、写入（`content` 档带写成的整份与写之前的那份，存成正文）、**跑了的提取怎么结束的**（`memory.extract.finished`）；决定点：**提取没跑的原因**（`memory.extract`）、**整理每层判了什么**（`memory.dream`） |
 | 任务 | `task/observe.ts` | 状态变更、落盘 |
-| 闹钟 | `schedule/observe.ts` | 排程、触发、取消 |
+| 闹钟 | `schedule/observe.ts` | 排程、触发、取消、投递之后簿记落盘失败；决定点：**建不建**（`schedule.add`：创建闸与 `schedule_create` 工具的前置校验，给模型的那句英文只进 content 档）、**这一拍走不走**（`schedule.tick`：上一拍卡在投递上就跳过，只记变化）、**到期的这条投不投**（`schedule.fire`：周期任务的欠账超了窗是跳过 · 错过；2026-12-02 前是 `schedule.missed`） |
 | 收件 | `inbox/observe.ts` | accepted / rejected（只表示落盘失败）/ restored / consumed / acked / released / sealed；决定点：**一条投递收不收**（`inbox.ingress`：生命周期闸与校验的拒绝，同一个 dedupeKey 没处理完是跳过 · 重复）、**轮询这一拍扫不扫**（`inbox.poll`，经 Agent 的探针交）、**扫盘时没收进来的记录**（`inbox.refresh`）；会话面的决定点 **发给另一段会话被拒**（`session.send`，声明在 `session/observe.ts`）也经 Agent 的探针交 |
 
 run 的三条边界 + `run.assembly` 由 `ObservationRuntime` 独家发，不走 descriptor。调它的有两处：admission 颁发的 run 由 permit 的 executor / finalizer 调；隔离子循环由派出它的 [`Agent.runSubagent`](../../packages/core/src/agent.ts#symbol=Agent.runSubagent) 调（见下面「子循环」）。`run.accepted` 的 body 是固定键集 `{ header, waitedMs? }`（[`RunAcceptedBodyV1`](../../packages/core/src/observability/draft.ts#symbol=RunAcceptedBodyV1)）：`waitedMs` 是 admission 颁发的 run 从入队到拿到 permit 等了多久（2026-12-02；入队时记时刻，颁发时减），隔离子循环不排队、不带。admission 拒掉的 run 没有边界记录，记的是决定点 `run.admission` 的拒绝（关门之后提交的、或排着队被清掉的：收摊 / 丢锁；`source` 是 user 还是 inbox）。

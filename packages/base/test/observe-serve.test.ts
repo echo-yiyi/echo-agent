@@ -460,7 +460,7 @@ const EMITTED_RECORD_NAMES = [
   "memory.compose", "memory.mutation.committed", "memory.mutation.rejected", "memory.mutation.failed", "memory.mutation.partial",
   "memory.extract.finished",
   "task.state.committed", "task.store.saved", "task.store.failed",
-  "schedule.created", "schedule.cancelled", "schedule.delivered", "schedule.bookkeeping-failed", "schedule.missed",
+  "schedule.created", "schedule.cancelled", "schedule.delivered", "schedule.bookkeeping-failed",
   "inbox.accepted", "inbox.rejected", "inbox.restored", "inbox.consumed", "inbox.acked", "inbox.released", "inbox.sealed",
   "extension.generation.mounted", "extension.generation.mount_failed", "extension.generation.unmounted", "extension.generation.unmount_refused",
 ];

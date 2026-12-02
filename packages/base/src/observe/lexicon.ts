@@ -127,7 +127,6 @@ export const RECORD_TERMS: Readonly<Record<string, Term>> = {
   "schedule.created": { zh: "闹钟登记", en: "schedule.created", tone: "neutral", hint: "add 之后 save 成功" },
   "schedule.cancelled": { zh: "闹钟取消", en: "schedule.cancelled", tone: "neutral", hint: "cancel 之后 save 成功" },
   "schedule.delivered": { zh: "闹钟投递", en: "schedule.delivered", tone: "positive", hint: "到期投进 inbox 并被接受" },
-  "schedule.missed": { zh: "闹钟错过", en: "schedule.missed", tone: "caution", hint: "重启补跑判定错过：过期删除或跳过欠账" },
   "schedule.bookkeeping-failed": { zh: "闹钟簿记失败", en: "schedule.bookkeeping-failed", tone: "critical", hint: "投递之后落盘失败，下次 tick 会再投" },
   "inbox.accepted": { zh: "收件", en: "inbox.accepted", tone: "neutral", hint: "一条投递进了 inbox 账本；via=refresh 是别的进程（另一段会话）写进来的" },
   "inbox.rejected": { zh: "收件落盘失败", en: "inbox.rejected", tone: "caution", hint: "过了校验、写盘失败（写不进去、序号溢出），这条没进账本；收不收的判断记在决定点「投递受理」" },
@@ -222,6 +221,9 @@ export const DECISION_POINTS: Readonly<Record<string, Term>> = {
   "inbox.poll": { zh: "收件轮询", en: "inbox.poll", tone: "neutral", hint: "每秒一拍看盘上有没有别人写进来的：这一拍为什么没扫。只记变化，忙着的那几十秒只有头一条" },
   "inbox.refresh": { zh: "收件刷新", en: "inbox.refresh", tone: "neutral", hint: "扫盘时没收进来的记录：读不出来、旧格式、或同一个 dedupeKey 正在 ack。按记录只记变化" },
   "session.send": { zh: "发给会话", en: "session.send", tone: "neutral", hint: "发给另一段会话的消息没发出去：收件人不合法、没有这段会话、已经关了、或叫不起来；只记拒绝" },
+  "schedule.add": { zh: "建闹钟", en: "schedule.add", tone: "neutral", hint: "一条定时任务没建成：创建闸的六条，或 schedule_create 工具自己的前置校验；给模型的那句英文只在 content 档；只记拒绝" },
+  "schedule.tick": { zh: "闹钟这一拍", en: "schedule.tick", tone: "neutral", hint: "定时器每秒一拍：上一拍还卡在投递上就跳过这一拍。只记变化，卡住的那一段只有头一条" },
+  "schedule.fire": { zh: "闹钟到期", en: "schedule.fire", tone: "neutral", hint: "到期的这条投不投：周期任务欠着的那次超了窗就跳过欠账、对齐到下次；投进去的另有「闹钟投递」" },
 };
 
 export const DECISION_REASONS: Readonly<Record<string, Readonly<Record<string, Term>>>> = {
@@ -313,6 +315,23 @@ export const DECISION_REASONS: Readonly<Record<string, Readonly<Record<string, T
     not_found: { zh: "没有这段会话", en: "not_found", tone: "caution", hint: "收件人在会话目录里不存在" },
     closed: { zh: "会话已关", en: "closed", tone: "caution", hint: "那段会话已经关了" },
     unreachable: { zh: "叫不起来", en: "unreachable", tone: "critical", hint: "那段会话没在跑，宿主也没能把它叫起来；消息没投，免得躺在没人读的收件箱里" },
+  },
+  "schedule.add": {
+    duplicate_id: { zh: "id 重复", en: "duplicate_id", tone: "caution", hint: "已经有一条同 id 的定时任务" },
+    limit_reached: { zh: "数量到顶", en: "limit_reached", tone: "caution", hint: "定时任务数已到上限，要先取消一些" },
+    empty_prompt: { zh: "提示词为空", en: "empty_prompt", tone: "caution", hint: "到点要投的那句话是空的" },
+    interval_too_short: { zh: "间隔太短", en: "interval_too_short", tone: "caution", hint: "周期任务的间隔低于下限（防空转）" },
+    in_past: { zh: "时间已过", en: "in_past", tone: "caution", hint: "一次性任务的触发时刻已经过去了" },
+    bad_cron: { zh: "cron 写错", en: "bad_cron", tone: "caution", hint: "cron 表达式不合法，具体哪里错在 note 里" },
+    bad_trigger: { zh: "触发方式不对", en: "bad_trigger", tone: "caution", hint: "schedule_create：at / every_seconds / cron 没给，或给了不止一种" },
+    bad_time: { zh: "时间解析不了", en: "bad_time", tone: "caution", hint: "schedule_create：at 不是能解析的时间戳" },
+    bad_interval: { zh: "间隔不是数", en: "bad_interval", tone: "caution", hint: "schedule_create：every_seconds 不是有限的秒数" },
+  },
+  "schedule.tick": {
+    in_flight: { zh: "上一拍没走完", en: "in_flight", tone: "neutral", hint: "上一拍还卡在投递上，这一拍不重入；条目与簿记都没动，下一拍照样判到期" },
+  },
+  "schedule.fire": {
+    missed: { zh: "错过了", en: "missed", tone: "caution", hint: "周期任务欠着的那次超了窗：不投、不补，every 对齐到下次、cron 游标跳到现在；via 说是正常一拍还是重启补跑" },
   },
   "input.userPromptSubmit": {
     blocked: { zh: "hook 拦下", en: "blocked", tone: "caution", hint: "userPromptSubmit hook 拦下了这句话，它没进 transcript；给宿主另有诊断 user_prompt_blocked" },

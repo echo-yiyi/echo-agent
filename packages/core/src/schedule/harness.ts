@@ -15,7 +15,8 @@ import { environmentMessage, type AgentMessage } from "../messages.ts";
 import { systemClock, type Clock } from "./clock.ts";
 import type { StorageDir } from "../storage/types.ts";
 import type { CapabilityFactSink } from "../observability/fact-sink.ts";
-import type { ScheduleFact } from "./observe.ts";
+import { SCHEDULE_ADD, SCHEDULE_FIRE, SCHEDULE_TICK, type ScheduleFact, type ScheduleLedgerFact } from "./observe.ts";
+import { decide, type Decision } from "../observability/decision.ts";
 import { latestMatchBefore, nextMatchAfter, validateCron } from "./cron.ts";
 import {
   CRON_GRACE_MS,
@@ -40,17 +41,40 @@ export const SCHEDULE_FILE = "schedules.json";
 export type ScheduleDeps = {
   deliver?: (m: AgentMessage) => Promise<void> | void;
   report?: (d: Diagnostic) => void;
-  /** 领域观测 sink（module-local、永不抛）：created / cancelled / delivered / bookkeeping-failed / missed 各在唯一 settle 点发一次。 */
+  /** 领域观测 sink（module-local、永不抛）：created / cancelled / delivered / bookkeeping-failed 各在唯一 settle 点发一次，决定点在各自的判断处交。 */
   observe?: CapabilityFactSink<ScheduleFact>;
 };
 
 /** sink 按契约永不抛；这里再兜一层，观测层的异常不进 schedule 状态机。 */
-function observe(ctx: ScheduleDeps, fact: Omit<ScheduleFact, "occurredAt">, at: number): void {
+function observe(ctx: ScheduleDeps, fact: Omit<ScheduleLedgerFact, "occurredAt">, at: number): void {
   try {
     ctx.observe?.offer({ ...fact, occurredAt: at });
   } catch {
     // 见上
   }
+}
+
+/** 一个决定点的判断交给同一个观测出口（同样再兜一层）。 */
+function decided(ctx: ScheduleDeps, decision: Decision, at: number): void {
+  try {
+    ctx.observe?.offer({ kind: "decision", decision, occurredAt: at });
+  } catch {
+    // 见上
+  }
+}
+
+/**
+ * 建定时任务被拒（`SCHEDULE_ADD`）：记一条决定，返回要抛的错误。错误文字是给模型的那句英文、一字不变，它也进决定的 note。
+ * `schedule_create` 工具的前置校验也经它（在工具的 try 里抛，照旧变成 error 结果）。
+ */
+export function refuseSchedule(
+  ctx: AgentSchedule,
+  reason: (typeof SCHEDULE_ADD.reasons)[number],
+  text: string,
+  attrs: Readonly<{ scheduleKind?: Schedule["kind"] }> = {},
+): Error {
+  decided(ctx, decide({ point: SCHEDULE_ADD, outcome: "reject", reason, attrs, note: text }), ctx.clock.now());
+  return new Error(text);
 }
 
 export type ScheduleOptions = {
@@ -94,19 +118,21 @@ export async function addSchedule(ctx: AgentSchedule, schedule: Schedule, at?: n
   await ensureLoaded(ctx);
   const max = ctx.maxSchedules ?? DEFAULT_SCHEDULE_LIMITS.maxSchedules;
   const minInterval = ctx.minIntervalMs ?? DEFAULT_SCHEDULE_LIMITS.minIntervalMs;
-  // 这几条经 `toolError(errText(e))` 原样交给模型，是模型面——英文（2026-09-01「模型面全英文」）
-  if (ctx.entries.has(schedule.id)) throw new Error(`Schedule '${schedule.id}' already exists`);
-  if (ctx.entries.size >= max) throw new Error(`Schedule limit reached (${max}); cancel some with schedule_cancel first`);
-  if (schedule.prompt.trim() === "") throw new Error("prompt must not be empty");
+  // 这几条经 `toolError(errText(e))` 原样交给模型，是模型面——英文（2026-09-01「模型面全英文」）；
+  // 每条拒绝同时是决定点 `SCHEDULE_ADD` 的一个原因（2026-12-02）
+  const kind = { scheduleKind: schedule.kind };
+  if (ctx.entries.has(schedule.id)) throw refuseSchedule(ctx, "duplicate_id", `Schedule '${schedule.id}' already exists`, kind);
+  if (ctx.entries.size >= max) throw refuseSchedule(ctx, "limit_reached", `Schedule limit reached (${max}); cancel some with schedule_cancel first`, kind);
+  if (schedule.prompt.trim() === "") throw refuseSchedule(ctx, "empty_prompt", "prompt must not be empty", kind);
   // fail-closed 的写法：`!(x >= min)` 让 NaN / undefined 一并被拒（`x < min` 对 NaN 为 false，会放过去），
   // `addSchedule` 是公共入口，宿主直接调时形状不经工具那道验（review 2026-09-07）
   if (schedule.kind === "every" && !(Number.isFinite(schedule.everyMs) && schedule.everyMs >= minInterval)) {
-    throw new Error(`Interval must be at least ${Math.floor(minInterval / 1000)} seconds (prevents busy loops)`);
+    throw refuseSchedule(ctx, "interval_too_short", `Interval must be at least ${Math.floor(minInterval / 1000)} seconds (prevents busy loops)`, kind);
   }
-  if (schedule.kind === "at" && schedule.at < now - ONESHOT_GRACE_MS) throw new Error("The trigger time is already in the past");
+  if (schedule.kind === "at" && schedule.at < now - ONESHOT_GRACE_MS) throw refuseSchedule(ctx, "in_past", "The trigger time is already in the past", kind);
   if (schedule.kind === "cron") {
     const err = validateCron(schedule.cron);
-    if (err !== null) throw new Error(err);
+    if (err !== null) throw refuseSchedule(ctx, "bad_cron", err, kind);
   }
   ctx.entries.set(schedule.id, { schedule, lastFiredAt: null });
   await save(ctx);
@@ -177,8 +203,13 @@ export async function tickSchedule(ctx: AgentSchedule, at?: number): Promise<voi
   // **不许重入**：`deliver` 变成可等之后，一拍还没走完（还卡在投递上）时下一拍就来了，
   // 那时 `lastFiredAt` 还没更新，`dueMark` 又判到期——同一条会投两次（实测 FakeClock 下必现）。
   // 跳过本拍是对的：条目还在，簿记也没动，下一拍照样判到期。
+  // 每拍都交一个决定（`SCHEDULE_TICK`）：跳过或放行；点声明了只记变化，卡在投递上的那一段只有头一条
   const inFlight = ticking.get(ctx);
-  if (inFlight !== undefined) return;
+  if (inFlight !== undefined) {
+    decided(ctx, decide({ point: SCHEDULE_TICK, outcome: "skip", reason: "in_flight" }), at ?? ctx.clock.now());
+    return;
+  }
+  decided(ctx, decide({ point: SCHEDULE_TICK, outcome: "pass" }), at ?? ctx.clock.now());
   const run = tickOnce(ctx, at).finally(() => {
     if (ticking.get(ctx) === run) ticking.delete(ctx);
   });
@@ -218,6 +249,7 @@ async function tickOnce(ctx: AgentSchedule, at?: number): Promise<void> {
         continue;
       }
       // **等接受成功再簿记**：投递抛错时下面几行不执行，条目原样留着，下一 tick 重来。
+      fireDecision(ctx, entry.schedule, "pass", "tick", now);
       await ctx.deliver?.(environmentMessage(renderFire(entry.schedule, now), SCHEDULE_KIND, entry.schedule.id));
       // deliver 返回 = 投递被接受：这是 delivered 的唯一 emission point
       observe(ctx, { kind: "delivered", id: entry.schedule.id, scheduleKind: entry.schedule.kind, via: "tick" }, now);
@@ -309,7 +341,7 @@ async function catchUp(ctx: AgentSchedule, now: number): Promise<void> {
         const due = (entry.lastFiredAt ?? s.createdAt) + s.everyMs;
         if (due <= now && now - due > graceMs(s.everyMs)) {
           ctx.entries.set(s.id, { ...entry, lastFiredAt: now }); // 超窗:跳过欠账,对齐下次
-          observe(ctx, { kind: "missed", id: s.id, scheduleKind: s.kind, via: "catch-up", reason: "skipped-backlog" }, now);
+          fireDecision(ctx, s, "missed", "catch-up", now);
           dirty = true;
         }
         continue; // 窗口内的交给首次 tick(dueMark 判到期)正常触发
@@ -321,6 +353,7 @@ async function catchUp(ctx: AgentSchedule, now: number): Promise<void> {
         dirty = true;
       } else if (due !== null) {
         // 补跑同样：接受成功才记 fired，否则下次启动还会补
+        fireDecision(ctx, s, "pass", "catch-up", now);
         await ctx.deliver?.(environmentMessage(renderFire(s, now), SCHEDULE_KIND, s.id));
         observe(ctx, { kind: "delivered", id: s.id, scheduleKind: s.kind, via: "catch-up" }, now);
         fired.push(s);
@@ -420,11 +453,16 @@ function cronDue(entry: ScheduleEntry, s: CronSchedule, now: number): number | "
   return latestMatchBefore(s.cron, now, CRON_GRACE_MS / 60_000) ?? "missed";
 }
 
-/** cron 超宽限:不投,游标跳到 now(之前的匹配全部作废),留一条 missed。调用方负责落盘。 */
+/** cron 超宽限:不投,游标跳到 now(之前的匹配全部作废),记 `SCHEDULE_FIRE` 的跳过 · missed。调用方负责落盘。 */
 function skipMissedCron(ctx: AgentSchedule, entry: ScheduleEntry, now: number, via: "tick" | "catch-up"): void {
-  const s = entry.schedule;
-  ctx.entries.set(s.id, { ...entry, lastFiredAt: now });
-  observe(ctx, { kind: "missed", id: s.id, scheduleKind: s.kind, via, reason: "skipped-backlog" }, now);
+  ctx.entries.set(entry.schedule.id, { ...entry, lastFiredAt: now });
+  fireDecision(ctx, entry.schedule, "missed", via, now);
+}
+
+/** 到期的这条投不投（`SCHEDULE_FIRE`）：放行（接着投递；投进去的另有 `schedule.delivered`），或跳过 · missed（欠账超了窗）。 */
+function fireDecision(ctx: AgentSchedule, s: Schedule, outcome: "pass" | "missed", via: "tick" | "catch-up", now: number): void {
+  const attrs = { scheduleId: s.id, scheduleKind: s.kind, via };
+  decided(ctx, outcome === "pass" ? decide({ point: SCHEDULE_FIRE, outcome: "pass", attrs }) : decide({ point: SCHEDULE_FIRE, outcome: "skip", reason: "missed", attrs }), now);
 }
 
 /** 迟到到这个份上才在正文里说一句——正常一拍(1s)内的抖动不值得写进给模型的话。 */

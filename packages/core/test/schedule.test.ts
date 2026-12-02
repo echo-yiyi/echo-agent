@@ -29,6 +29,12 @@ import { FileDir } from "../src/storage/file-dir.ts";
 import type { StorageDir } from "../src/storage/types.ts";
 import { cronMatches, nextMatchAfter, validateCron } from "../src/schedule/cron.ts";
 import type { ScheduleFact } from "../src/schedule/observe.ts";
+import type { Decision } from "../src/observability/decision.ts";
+
+/** 跳过欠账的决定（`schedule.fire` 的跳过 · missed）。 */
+function missedOf(facts: readonly ScheduleFact[]): Decision[] {
+  return facts.flatMap((f) => (f.kind === "decision" && f.decision.point.id === "schedule.fire" && f.decision.outcome === "skip" ? [f.decision] : []));
+}
 import {
   createAgentSchedule, addSchedule, cancelSchedule, listSchedules, tickSchedule,
   startSchedule, stopSchedule, disposeSchedule, SCHEDULE_FILE, type AgentSchedule,
@@ -290,7 +296,7 @@ describe("tick", () => {
     expect(delivered.length).toBe(1);
   });
 
-  test("cron 欠着的那次超过宽限仍投不进去:不投、游标跳到 now、发 missed(tick),下一次照常", async () => {
+  test("cron 欠着的那次超过宽限仍投不进去:不投、游标跳到 now、记 schedule.fire 跳过 · missed(tick),下一次照常", async () => {
     const { h, delivered } = harness();
     const facts: ScheduleFact[] = [];
     let accepting = false;
@@ -304,11 +310,11 @@ describe("tick", () => {
     const at = (s: string) => Date.parse(`2026-08-05T${s}`);
     await addSchedule(h, sched({ kind: "cron", cron: "0 9 * * *", createdAt: at("08:00:00") } as never, "daily"), at("08:00:00"));
     await tickSchedule(h, at("10:59:30")); // 距 09:00 不到 2h:还欠着,继续试
-    expect(facts.some((f) => f.kind === "missed")).toBe(false);
+    expect(missedOf(facts)).toEqual([]);
     accepting = true;
     await tickSchedule(h, at("11:00:30")); // 超宽限:恢复了也不补这一次
     expect(delivered.length).toBe(0);
-    expect(facts.at(-1)).toMatchObject({ kind: "missed", id: "daily", scheduleKind: "cron", via: "tick", reason: "skipped-backlog" });
+    expect(missedOf(facts)).toMatchObject([{ outcome: "skip", reason: "missed", attrs: { scheduleId: "daily", scheduleKind: "cron", via: "tick" } }]);
     expect((await listSchedules(h))[0]!.lastFiredAt).toBe(at("11:00:30"));
     await tickSchedule(h, Date.parse("2026-08-06T09:00:05"));
     expect(delivered.length).toBe(1);
@@ -399,7 +405,7 @@ describe("重启接续(同一 dir 建新 harness)", () => {
     expect(d.delivered.length).toBe(1);
   });
 
-  test("cron 停机超过宽限:补跑不投、发 missed(catch-up),此前没有任何痕迹", async () => {
+  test("cron 停机超过宽限:补跑不投、记 schedule.fire 跳过 · missed(catch-up),此前没有任何痕迹", async () => {
     const dir = new InMemoryDir();
     const a = harness(dir);
     await addSchedule(a.h, sched({ kind: "cron", cron: "0 9 * * *", createdAt: Date.parse("2026-08-05T08:00:00") } as never, "daily"));
@@ -409,7 +415,7 @@ describe("重启接续(同一 dir 建新 harness)", () => {
     await startSchedule(b.h, Date.parse("2026-08-05T12:00:00"));
     stopSchedule(b.h);
     expect(b.delivered.length).toBe(0);
-    expect(facts).toMatchObject([{ kind: "missed", id: "daily", via: "catch-up", reason: "skipped-backlog" }]);
+    expect(facts).toMatchObject([{ kind: "decision", decision: { point: { id: "schedule.fire" }, outcome: "skip", reason: "missed", attrs: { scheduleId: "daily", via: "catch-up" } } }]);
     // 游标已落盘:再重启一次不会重复报
     const c = harness(dir);
     const again: ScheduleFact[] = [];

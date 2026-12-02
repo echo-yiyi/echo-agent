@@ -5,7 +5,7 @@
 
 import { errText } from "../errors.ts";
 import { toolError, toolOk, type ModelTool } from "../tools/types.ts";
-import { addSchedule, cancelSchedule, listSchedules, nextFireAt, scheduleStatus, type AgentSchedule, type ScheduleStatus } from "./harness.ts";
+import { addSchedule, cancelSchedule, listSchedules, nextFireAt, refuseSchedule, scheduleStatus, type AgentSchedule, type ScheduleStatus } from "./harness.ts";
 import type { Schedule, ScheduleEntry } from "./types.ts";
 
 /**
@@ -83,20 +83,23 @@ function createTool(ctx: AgentSchedule): ModelTool<{ prompt: string; at?: string
     },
     async execute(params) {
       try {
+        // 这三条前置校验与创建闸同属决定点 `SCHEDULE_ADD`（2026-12-02）：`refuseSchedule` 记决定、返回原样的错误，下面的 catch 照旧转成 error 结果
         const given = [params.at, params.every_seconds, params.cron].filter((v) => v !== undefined);
-        if (given.length !== 1) return toolError("Give exactly one of at / every_seconds / cron");
+        if (given.length !== 1) throw refuseSchedule(ctx, "bad_trigger", "Give exactly one of at / every_seconds / cron");
         // 创建时刻用调度器自己的时钟：下次触发与状态都按它算，回显的才对得上（2026-11-17）
         const base = { id: newId(), prompt: params.prompt, createdAt: ctx.clock.now() };
         let schedule: Schedule;
         if (params.at !== undefined) {
           const at = Date.parse(params.at);
-          if (Number.isNaN(at)) return toolError(`Unrecognized timestamp '${params.at}' (use ISO format)`);
+          if (Number.isNaN(at)) throw refuseSchedule(ctx, "bad_time", `Unrecognized timestamp '${params.at}' (use ISO format)`, { scheduleKind: "at" });
           schedule = { ...base, kind: "at", at };
         } else if (params.every_seconds !== undefined) {
           // 非有限数（`"1h"` 这类字符串 → NaN，`1e400` → Infinity）此前绕过 60 秒下限闸、落盘成 `everyMs: null`，
           // 重启后每一拍都到期（review 2026-09-07）。在这里判形，闸那边同样按 fail-closed 写。
           const everyMs = Math.floor(Number(params.every_seconds) * 1000);
-          if (!Number.isFinite(everyMs)) return toolError(`every_seconds must be a finite number of seconds (at least 60), got '${String(params.every_seconds)}'`);
+          if (!Number.isFinite(everyMs)) {
+            throw refuseSchedule(ctx, "bad_interval", `every_seconds must be a finite number of seconds (at least 60), got '${String(params.every_seconds)}'`, { scheduleKind: "every" });
+          }
           schedule = { ...base, kind: "every", everyMs };
         } else {
           schedule = { ...base, kind: "cron", cron: params.cron! };

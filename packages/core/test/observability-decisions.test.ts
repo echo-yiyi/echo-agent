@@ -28,6 +28,11 @@ import { inboxFactDescriptor, INBOX_INGRESS, INBOX_POLL, INBOX_REFRESH } from ".
 import { InboxStore } from "../src/inbox/store.ts";
 import { createRecordIdSource, recordPath } from "../src/inbox/records.ts";
 import { FileDir } from "../src/storage/file-dir.ts";
+import { InMemoryDir } from "../src/storage/in-memory-dir.ts";
+import { FakeClock } from "../src/schedule/clock.ts";
+import { addSchedule, createAgentSchedule, startSchedule, stopSchedule, tickSchedule, type AgentSchedule } from "../src/schedule/harness.ts";
+import { makeScheduleTools } from "../src/schedule/tools.ts";
+import { scheduleFactDescriptor } from "../src/schedule/observe.ts";
 
 const temps: string[] = [];
 const running: Echo[] = [];
@@ -726,4 +731,95 @@ test("session.send（2026-12-02）：发给另一段会话被拒记 session.send
   } finally {
     await reader.close();
   }
+});
+
+/** 定时的 sink 接到真的投影上（带去重状态）：交给观测线程的决定记录按 [点, 结局, 原因, 补充] 列出来。 */
+function scheduleSink(): { ctx: AgentSchedule; clock: FakeClock; rows: () => (string | undefined)[][]; handed: ObservationFactProjection[] } {
+  const clock = new FakeClock(Date.UTC(2026, 0, 1, 12, 0, 0));
+  const ctx = createAgentSchedule(new InMemoryDir(), { clock });
+  const handed: ObservationFactProjection[] = [];
+  ctx.observe = factSinkToThread(scheduleFactDescriptor, {
+    capturePolicy: "content",
+    now: () => clock.now(),
+    scope: () => ({}),
+    handoff: { fact: (_at, _scope, p) => void handed.push(p), failed: () => { throw new Error("不该失败"); } },
+  });
+  const rows = () =>
+    handed
+      .filter((p) => p.name === "decision")
+      .map((p) => [String(p.attributes.point), String(p.attributes.outcome), p.attributes.reason === undefined ? undefined : String(p.attributes.reason), (p.body as { note?: string }).note]);
+  return { ctx, clock, rows, handed };
+}
+
+test("建定时任务被拒（2026-12-02）：创建闸与 schedule_create 工具的前置校验都记 schedule.add 的拒绝；给模型的那句英文一字不变，也进 note", async () => {
+  const { ctx, clock, rows } = scheduleSink();
+  ctx.deliver = async () => {};
+  const create = makeScheduleTools(ctx).find((t) => t.name === "schedule_create")!;
+  const run = async (params: Record<string, unknown>) => {
+    const r = await create.execute(params as never, {} as never);
+    return { isError: r.isError === true, text: String(r.content) };
+  };
+  // 工具自己的三条前置校验
+  expect(await run({ prompt: "p" })).toEqual({ isError: true, text: "Give exactly one of at / every_seconds / cron" });
+  expect(await run({ prompt: "p", at: "明天早上" })).toEqual({ isError: true, text: "Unrecognized timestamp '明天早上' (use ISO format)" });
+  expect(await run({ prompt: "p", every_seconds: "1h" })).toEqual({ isError: true, text: "every_seconds must be a finite number of seconds (at least 60), got '1h'" });
+  // 创建闸：经工具，与宿主直接调 addSchedule
+  expect(await run({ prompt: "p", every_seconds: 5 })).toEqual({ isError: true, text: "Interval must be at least 60 seconds (prevents busy loops)" });
+  await expect(addSchedule(ctx, { id: "s1", kind: "cron", cron: "nope", prompt: "p", createdAt: clock.now() })).rejects.toThrow();
+  await addSchedule(ctx, { id: "s1", kind: "every", everyMs: 60_000, prompt: "p", createdAt: clock.now() });
+  await expect(addSchedule(ctx, { id: "s1", kind: "every", everyMs: 60_000, prompt: "p", createdAt: clock.now() })).rejects.toThrow("Schedule 's1' already exists");
+
+  const refused = rows().filter((r) => r[0] === "schedule.add");
+  expect(refused.map((r) => r.slice(0, 3))).toEqual([
+    ["schedule.add", "reject", "bad_trigger"],
+    ["schedule.add", "reject", "bad_time"],
+    ["schedule.add", "reject", "bad_interval"],
+    ["schedule.add", "reject", "interval_too_short"],
+    ["schedule.add", "reject", "bad_cron"],
+    ["schedule.add", "reject", "duplicate_id"],
+  ]);
+  expect(refused[0]![3]).toBe("Give exactly one of at / every_seconds / cron");
+  expect(refused[5]![3]).toBe("Schedule 's1' already exists");
+});
+
+test("定时器这一拍（2026-12-02）：上一拍卡在投递上时每拍都交 schedule.tick 的跳过，只记头一条；走完一拍之后再卡住照记；到期放行不记", async () => {
+  const { ctx, clock, rows } = scheduleSink();
+  let release: () => void = () => {};
+  let calls = 0;
+  ctx.deliver = () => {
+    calls++;
+    return calls === 1 ? new Promise<void>((r) => (release = r)) : Promise.resolve();
+  };
+  await addSchedule(ctx, { id: "s1", kind: "every", everyMs: 60_000, prompt: "p", createdAt: clock.now() });
+  clock.advance(60_000);
+  const stuck = tickSchedule(ctx); // 卡在投递上
+  for (let i = 0; i < 3; i++) await tickSchedule(ctx); // 这三拍都跳过
+  release();
+  await stuck;
+  // 走完了：下一拍放行（没到期，什么都不投），再卡一次的话又是一条
+  await tickSchedule(ctx);
+  clock.advance(60_000);
+  let releaseAgain: () => void = () => {};
+  ctx.deliver = () => new Promise<void>((r) => (releaseAgain = r));
+  const stuckAgain = tickSchedule(ctx);
+  await tickSchedule(ctx);
+  await tickSchedule(ctx);
+  releaseAgain();
+  await stuckAgain;
+
+  expect(rows().filter((r) => r[0] === "schedule.tick" || r[0] === "schedule.fire")).toEqual([
+    ["schedule.tick", "skip", "in_flight", undefined],
+    ["schedule.tick", "skip", "in_flight", undefined],
+  ]);
+});
+
+test("跳过欠账（2026-12-02）：投影成 schedule.fire 的跳过 · missed，带 scheduleId / scheduleKind / via；不再有 schedule.missed 记录", async () => {
+  const { ctx, clock, handed } = scheduleSink();
+  ctx.deliver = async () => {};
+  await addSchedule(ctx, { id: "every-1", kind: "every", everyMs: 60_000, prompt: "p", createdAt: clock.now() - 3_600_000 });
+  await startSchedule(ctx, clock.now()); // 重启补跑：欠了一小时，超窗
+  stopSchedule(ctx);
+  const missed = handed.filter((p) => p.name === "decision" && p.attributes.point === "schedule.fire");
+  expect(missed.map((p) => p.attributes)).toEqual([{ scheduleId: "every-1", scheduleKind: "every", via: "catch-up", point: "schedule.fire", outcome: "skip", reason: "missed" }]);
+  expect(handed.some((p) => p.name === "schedule.missed")).toBe(false);
 });

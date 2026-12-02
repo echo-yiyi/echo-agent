@@ -23,7 +23,7 @@ import { applyProjectionDigests } from "../src/observability/thread-host.ts";
 import { createTasks, linkTasks, removeTask, saveTasks, unlinkTasks, updateTask, type TaskMap } from "../src/task/harness.ts";
 import { attachTaskObserver, taskFactDescriptor, type TaskFact } from "../src/task/observe.ts";
 import { addSchedule, cancelSchedule, createAgentSchedule, startSchedule, tickSchedule } from "../src/schedule/harness.ts";
-import { scheduleFactDescriptor, type ScheduleFact } from "../src/schedule/observe.ts";
+import { scheduleFactDescriptor, type ScheduleFact, type ScheduleLedgerFact } from "../src/schedule/observe.ts";
 import { agentOf, createEcho, type Echo } from "../src/create-echo.ts";
 import { createProvider } from "../src/provider/models.ts";
 import { createProviderStreams } from "../src/provider/dialect.ts";
@@ -40,6 +40,11 @@ process.env["ECHO_HOME"] = mkdtempSync(join(tmpdir(), "echo-home-"));
 // Task commit / saveTasks、Schedule tick / catchUp 路径，断言每个成功 / 拒绝 / 失败分支恰有一条事实，
 // 没有测试专属 producer。最后一段走真 createEcho：run 内 builtin memory 工具触发的事实能由 getRun(runId) 取得，
 // run 外的 Schedule 事实经 snapshot → subscribe 取得。
+
+/** 定时的账本事实（去掉决定点的判断：每一拍的 `schedule.tick` 放行、到期的 `schedule.fire` 放行也交，但不在这几条比的范围里）。 */
+function ledgerOf(facts: readonly ScheduleFact[]): ScheduleLedgerFact[] {
+  return facts.filter((f): f is ScheduleLedgerFact => f.kind !== "decision");
+}
 
 function collect<T>(): { facts: T[]; offer(f: T): void } {
   const facts: T[] = [];
@@ -258,7 +263,7 @@ describe("Task：state commit 与 store settle 两种真相分开", () => {
   });
 });
 
-describe("Schedule：created / cancelled / delivered / missed / bookkeeping-failed 各在唯一 settle 点", () => {
+describe("Schedule：created / cancelled / delivered / bookkeeping-failed 各在唯一 settle 点；跳过欠账是决定点 schedule.fire", () => {
   test("add → created；到期 tick → delivered(tick)；cancel → cancelled", async () => {
     const clock = new FakeClock(10_000_000);
     const sink = collect<ScheduleFact>();
@@ -267,19 +272,19 @@ describe("Schedule：created / cancelled / delivered / missed / bookkeeping-fail
     ctx.deliver = async (m) => void delivered.push(m.role);
     ctx.observe = sink;
     await addSchedule(ctx, { id: "s1", kind: "at", at: clock.now() + 1_000, prompt: "ping", createdAt: clock.now() });
-    expect(sink.facts).toEqual([expect.objectContaining({ kind: "created", id: "s1", scheduleKind: "at" })]);
+    expect(ledgerOf(sink.facts)).toEqual([expect.objectContaining({ kind: "created", id: "s1", scheduleKind: "at" })]);
     clock.advance(1_000);
     await tickSchedule(ctx);
     expect(delivered.length).toBe(1);
-    expect(sink.facts.at(-1)).toMatchObject({ kind: "delivered", id: "s1", via: "tick" });
+    expect(ledgerOf(sink.facts).at(-1)).toMatchObject({ kind: "delivered", id: "s1", via: "tick" });
     await addSchedule(ctx, { id: "s2", kind: "every", everyMs: 60_000, prompt: "p", createdAt: clock.now() });
     expect(await cancelSchedule(ctx, "s2")).toBe(true);
-    expect(sink.facts.at(-1)).toMatchObject({ kind: "cancelled", id: "s2", scheduleKind: "every" });
+    expect(ledgerOf(sink.facts).at(-1)).toMatchObject({ kind: "cancelled", id: "s2", scheduleKind: "every" });
     expect(await cancelSchedule(ctx, "nope")).toBe(false);
-    expect(sink.facts.length).toBe(4);
+    expect(ledgerOf(sink.facts).length).toBe(4);
   });
 
-  test("重启补跑：超窗的 every → missed(skipped-backlog)；错过的 cron → delivered(catch-up)；迟到的一次性不在补跑里裁决、首拍照投", async () => {
+  test("重启补跑：超窗的 every → 决定 schedule.fire 跳过 · missed（catch-up）；错过的 cron → delivered(catch-up)；迟到的一次性不在补跑里裁决、首拍照投", async () => {
     const dir = new InMemoryDir();
     const now = Date.UTC(2026, 0, 1, 12, 0, 0);
     await dir.write(
@@ -297,14 +302,16 @@ describe("Schedule：created / cancelled / delivered / missed / bookkeeping-fail
     ctx.observe = sink;
     await startSchedule(ctx);
     ctx.cancelTick?.();
-    const kinds = sink.facts.map((f) => `${f.id}:${f.kind}:${f.reason ?? f.via ?? ""}`);
-    expect(kinds).toContain("stale-every:missed:skipped-backlog");
-    expect(kinds).toContain("missed-cron:delivered:catch-up");
-    expect(kinds.some((k) => k.startsWith("old-at:"))).toBe(false); // 迟到的一次性在补跑里不产生任何事实
-    expect(sink.facts.length).toBe(2);
+    const kinds = sink.facts.map((f) =>
+      f.kind === "decision"
+        ? `${String(f.decision.attrs?.scheduleId)}:${f.decision.point.id}:${f.decision.outcome}:${f.decision.reason ?? ""}:${String(f.decision.attrs?.via)}`
+        : `${f.id}:${f.kind}:${f.via ?? ""}`,
+    );
+    // 补跑里只判了两条：超窗的 every 跳过欠账，错过的 cron 放行并投了进去
+    expect(kinds).toEqual(["stale-every:schedule.fire:skip:missed:catch-up", "missed-cron:schedule.fire:pass::catch-up", "missed-cron:delivered:catch-up"]);
     // 首拍照投,迟到说明在正文里
     await tickSchedule(ctx, clock.now());
-    expect(sink.facts.at(-1)).toMatchObject({ kind: "delivered", id: "old-at", scheduleKind: "at", via: "tick" });
+    expect(ledgerOf(sink.facts).at(-1)).toMatchObject({ kind: "delivered", id: "old-at", scheduleKind: "at", via: "tick" });
   });
 
   test("投递之后簿记落盘失败 → bookkeeping-failed（每条已投递的一次），错照抛", async () => {
@@ -318,8 +325,9 @@ describe("Schedule：created / cancelled / delivered / missed / bookkeeping-fail
     ctx.dir = faultyDir(base, { write: () => true });
     clock.advance(1_000);
     await expect(tickSchedule(ctx)).rejects.toThrow("EIO write");
-    expect(sink.facts.map((f) => f.kind)).toEqual(["created", "delivered", "bookkeeping-failed"]);
-    expect(scheduleFactDescriptor.project(sink.facts[2]!, "metadata")!.name).toBe("schedule.bookkeeping-failed");
+    const ledger = ledgerOf(sink.facts);
+    expect(ledger.map((f) => f.kind)).toEqual(["created", "delivered", "bookkeeping-failed"]);
+    expect(scheduleFactDescriptor.project(ledger[2]!, "metadata")!.name).toBe("schedule.bookkeeping-failed");
   });
 });
 
