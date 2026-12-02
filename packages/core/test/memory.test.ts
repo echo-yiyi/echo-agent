@@ -1362,7 +1362,7 @@ describe("覆写前核对读到的版本", () => {
     bindMemoryScopes(h, memoryScopeTable([{ def: oneLayer("project"), dir }]));
     return h;
   };
-  const T = undefined as never; // 缺省动词不看工具上下文
+  const T = { toolCallId: "call-1" } as never; // 缺省动词只读工具上下文的 toolCallId（写入的事实挂到那次调用上，2026-12-02）
 
   test("A 读完去想、B 写了一笔、A 凭旧内容整份写回：被拒，B 那一笔还在；A 重看之后再写，两边都在", async () => {
     const raw = new InMemoryDir();

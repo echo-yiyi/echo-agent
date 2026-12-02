@@ -59,9 +59,9 @@ function createTool(tasks: TaskMap): ModelTool<{ tasks: TaskSpec[] }> {
       },
       required: ["tasks"],
     },
-    async execute({ tasks: specs }) {
+    async execute({ tasks: specs }, ctx) {
       if (!Array.isArray(specs) || specs.length === 0) return toolError("tasks must not be empty");
-      const r = createTasks(tasks, specs);
+      const r = createTasks(tasks, specs, { toolCallId: ctx.toolCallId });
       if (!r.ok) return toolError(r.error);
       const lines = r.tasks.map((t) => `#${t.id} ${t.title}`);
       return toolOk(`Created ${r.tasks.length} task(s):\n${lines.join("\n")}\n\n${renderList(listTasks(tasks))}`);
@@ -162,12 +162,12 @@ function updateTool(tasks: TaskMap): ModelTool<UpdateParams> {
       },
       required: ["id"],
     },
-    async execute(params) {
+    async execute(params, ctx) {
       const { id, delete: del, ...rest } = params;
       if (del === true) {
-        return removeTask(tasks, id) ? toolOk(`Deleted task #${id}\n\n${renderList(listTasks(tasks))}`) : toolError(`Unknown task '${id}'`);
+        return removeTask(tasks, id, { toolCallId: ctx.toolCallId }) ? toolOk(`Deleted task #${id}\n\n${renderList(listTasks(tasks))}`) : toolError(`Unknown task '${id}'`);
       }
-      const r = updateTask(tasks, id, rest);
+      const r = updateTask(tasks, id, rest, { toolCallId: ctx.toolCallId });
       if (!r.ok) return toolError(r.error);
       return toolOk(`#${r.task.id} → ${r.task.status}\n\n${renderList(listTasks(tasks))}`);
     },

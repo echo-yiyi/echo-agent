@@ -65,7 +65,7 @@ import { turnNumberOf } from "./loop/ids.ts";
 import { RunIntakeGate, type FollowUpResult, type IntakeLeftovers, type SteerResult } from "./loop/intake.ts";
 import { StandaloneRunAdmission } from "./admission/standalone.ts";
 import { normalizeModelSnapshot } from "./admission/model-snapshot.ts";
-import type { AgentAdmissionExecuteScope, AgentAdmissionResult, AgentAdmissionTicket, RunModelBinding, RunSource } from "./admission/types.ts";
+import type { AgentAdmissionExecuteScope, AgentAdmissionResult, AgentAdmissionTicket, RunModelBinding, RunSource, RunTrigger } from "./admission/types.ts";
 import type { AgentContext, AgentLoopConfig, AttemptResult, LoopProbes, LoopResult, TransformContext, Emit } from "./loop/types.ts";
 import { EMPTY_COMPACTION, type CompactionFloor, type CompactionOptions, type CompactionStage, type CompactionState } from "./compaction/types.ts";
 import { defaultCompactionPack } from "./compaction/builtin.ts";
@@ -400,6 +400,9 @@ export type AgentOptions = {
 type ActiveRun = { promise: Promise<void>; resolve: () => void; abortController: AbortController };
 /** 拿到 permit 之后真正跑循环的那段：scope 给 runId / binding，signal 是本 Agent 的（scope 的 abort 会级联进来）。 */
 type RunExecutor = (scope: AgentAdmissionExecuteScope, signal: AbortSignal) => Promise<LoopResult>;
+
+/** 命令派生的 run 由谁引起（`RunSource` user 支的可选字段）：手动压缩、热部署；热部署由模型在某个 run 里登记时带 `triggeredBy`。 */
+export type RunOrigin = Readonly<{ trigger?: RunTrigger; triggeredBy?: string }>;
 
 /**
  * `prompt()` / `continue()` 的返回：LoopResult 加上 admission 分配的 `runId`——完整 Runtime 的 `send()` 靠它把
@@ -892,7 +895,9 @@ export class Agent {
     // **回调逐个显式给,不打包**（2026-08-05 拆掉 HarnessHost 之后的形态；
     // 全局约定：优先显式依赖注入,不用全局 holder）。
     const onChanged = (c: ResourceChange): void => {
-      probeAgent(this.agentProbeNow(), { kind: "resource_changed", change: c });
+      // 后台任务的增删链回起它的那次工具调用（因果，2026-12-02）：任务表里现成的 startedBy，一次 Map 查找
+      const startedBy = c.kind === BACKGROUND_KIND ? (this.background.tasks.get(c.name)?.startedBy ?? undefined) : undefined;
+      probeAgent(this.agentProbeNow(), { kind: "resource_changed", change: c, ...(startedBy === undefined ? {} : { startedBy }) });
       this.emitDetached({ type: "resource_changed", ...c });
     };
     const report = (d: Diagnostic): void => void this.reportDiagnostic(d);
@@ -1006,7 +1011,7 @@ export class Agent {
       // 触发 = 投递进 inbox，不是执行。
       // **接的是有确认语义的那条**：schedule 要等 inbox 真的接受了才敢记 fired
       // （删一次性任务 / 刷 lastFiredAt），否则落盘失败时两边都不剩那个事实。
-      this.schedule.deliver = (m: AgentMessage): Promise<void> => this.deliverForSchedule(m);
+      this.schedule.deliver = (m: AgentMessage): Promise<string> => this.deliverForSchedule(m);
       this.schedule.report = report;
       scheduleTools = makeScheduleTools(this.schedule);
     }
@@ -1432,11 +1437,13 @@ export class Agent {
    * `DurableDeliveryDeferred` rejection，于是现有 tick/catch-up 的 catch 路径保留 entry / due occurrence 并报告原因。
    * adapter 不重写 schedule 状态机，也不把 rejected 当已投递。
    */
-  private async deliverForSchedule(message: AgentMessage): Promise<void> {
+  private async deliverForSchedule(message: AgentMessage): Promise<string> {
     // **内部通道**：补跑发生在 `start()` 内、restore 之后、phase 还是 starting 的那一段；公开 ingress 那时还没开放，
     // 但补跑必须能投进来。两者的区别只有这一条闸，账本侧完全同路。
     const result = await this.acceptInboxRecord({ message, dedupeKey: await this.scheduleDedupeKeyOf(message) }, { internal: true });
     if (result.kind === "rejected") throw new DurableDeliveryDeferred(result);
+    // 收件记录的 id 交回定时：`schedule.delivered` 带上它，投递与那条 `inbox.accepted` 对得上（因果，2026-12-02）
+    return result.recordId;
   }
 
   /**
@@ -1810,7 +1817,7 @@ export class Agent {
           { reason: "manual", ...(instructions !== undefined ? { instructions } : {}), anchor: null, calibration: this.lastCalibration },
         );
         return { outcome: { kind: "completed" }, messages: [] };
-      });
+      }, { trigger: "compact" }); // run 头说明这条 run 是手动压缩派生的（因果，2026-12-02）
     } catch (e) {
       return { kind: "rejected", reason: errText(e) };
     }
@@ -1829,8 +1836,13 @@ export class Agent {
    * `work` 抛了原样抛回给调用方，**不走 admission 的失败合成**：那条路会往对话里塞一条失败的 assistant 消息，
    * 而这里根本没有对话发生。
    */
-  async betweenRuns<T>(work: (signal: AbortSignal) => Promise<T>, method = "betweenRuns"): Promise<Readonly<{ kind: "done"; value: T }> | Readonly<{ kind: "rejected"; reason: string }>> {
+  async betweenRuns<T>(
+    work: (signal: AbortSignal) => Promise<T>,
+    method = "betweenRuns",
+    origin?: RunOrigin,
+  ): Promise<Readonly<{ kind: "done"; value: T }> | Readonly<{ kind: "rejected"; reason: string }>> {
     // `method`：调用方是哪个请求（热部署传 "reload"），被拒时记在受理的拒绝里
+    // `origin`：这段独占时间在 run 头里说是哪条命令、由哪个 run 引起（因果，2026-12-02）
     const refuse = this.refuseWorkReason();
     if (refuse !== null) {
       this.noteRequestRefused(method, refuse.reason, refuse.text);
@@ -1845,7 +1857,7 @@ export class Agent {
           box.failure = { error };
         }
         return { outcome: { kind: "completed" }, messages: [] };
-      });
+      }, origin);
     } catch (e) {
       return { kind: "rejected", reason: errText(e) };
     }
@@ -1858,10 +1870,12 @@ export class Agent {
    * 只在 run 进行中可登记——工具就是在 run 里调的；没有 run 就没有「收尾」可等。登记的活按顺序跑、**绝不抛**
    * （失败进诊断）；它跑的时候 permit 已经放了，所以里面可以 `betweenRuns()`。
    * Host-internal：不在 `AgentRuntime` 协议上（壳不该碰），装配层经闭包交给工具。
+   * `work` 收到登记它的那个 run 的 id（因果，2026-12-02）：它派生的 run 用它说「由谁引起」。
    */
-  afterRun(work: () => Promise<void>): ScheduleResult {
-    if (this.activeRun === undefined) return { kind: "rejected", reason: "没有进行中的 run，没有「收尾」可等" };
-    this.afterRunQueue.push(work);
+  afterRun(work: (after: Readonly<{ runId: string }>) => Promise<void>): ScheduleResult {
+    const runId = this.admittedRunId();
+    if (this.activeRun === undefined || runId === null) return { kind: "rejected", reason: "没有进行中的 run，没有「收尾」可等" };
+    this.afterRunQueue.push(() => work({ runId }));
     return { kind: "scheduled" };
   }
 
@@ -3090,12 +3104,15 @@ export class Agent {
     probeAgent(this.agentProbeNow(), { kind: "decision", decision: decide({ point: RUN_ADMISSION, outcome: "reject", reason: why, attrs: { source } }) });
   }
 
-  /** 用户 run：经 admission 取 permit、等 ticket 结算。rejected 只来自关门（stopping / lease-lost），抛出来。 */
-  private async admitUserRun(executor: RunExecutor): Promise<AgentRunResult> {
+  /**
+   * 用户 run：经 admission 取 permit、等 ticket 结算。rejected 只来自关门（stopping / lease-lost），抛出来。
+   * `origin`：命令派生的 run 说是哪条命令、由哪个 run 引起（因果，2026-12-02），进 run 头的 source。
+   */
+  private async admitUserRun(executor: RunExecutor, origin?: RunOrigin): Promise<AgentRunResult> {
     this.userRunPending = true;
     this.syncAvailability();
     try {
-      const ticket = this.admission.admitUser((scope) => this.executeAdmitted(scope, executor));
+      const ticket = this.admission.admitUser((scope) => this.executeAdmitted(scope, executor), origin);
       const settled = await ticket.settled;
       if (settled.kind === "rejected") {
         this.noteAdmissionRejected("user", settled.reason);
@@ -3924,7 +3941,7 @@ export class Agent {
         ...(await this.subagentPrompt(prepared.system, scope)),
         tools: [...prepared.tools, book.tool],
         seed: prepared.seed,
-        source: { kind: "subagent", parentRunId: scope.runId, parentToolCallId: ctx.toolCallId, background: false },
+        source: { kind: "subagent", parentRunId: scope.runId, parentToolCallId: ctx.toolCallId, background: false, ...subagentShape(spec, prepared) },
         turnInjections: prepared.turnInjections,
         compaction: "inherit",
         maxIterations: spec.maxIterations ?? SUBAGENT_DEFAULT_MAX_ITERATIONS,
@@ -3967,7 +3984,8 @@ export class Agent {
             ...(await this.subagentPrompt(prepared.system, scope)),
             tools: [...prepared.tools, book.tool],
             seed: prepared.seed,
-            source: { kind: "subagent", parentRunId: scope.runId, parentToolCallId: startedBy.toolCallId, background: true },
+            // taskId 此刻已赋上：source 在上面那次 await（subagentPrompt）之后才求值，startBackground 那时早已返回
+            source: { kind: "subagent", parentRunId: scope.runId, parentToolCallId: startedBy.toolCallId, background: true, ...subagentShape(spec, prepared), ...(taskId === "" ? {} : { backgroundId: taskId }) },
             turnInjections: prepared.turnInjections,
             compaction: "inherit",
             maxIterations: spec.maxIterations ?? SUBAGENT_DEFAULT_MAX_ITERATIONS,
@@ -4992,6 +5010,16 @@ function persistedCompaction(state: CompactionState, offset: number): Compaction
 
 /** 子 agent 的 system 从哪来：fresh 是模型给的那段（可为 null）；fork 是父这次 run 的装配（跑之前现装）。 */
 type SubagentSystem = { kind: "given"; prompt: string | null } | { kind: "parent" };
+
+/** 子 agent 这次是怎么派的（run 头 source 的可选字段，白盒化 §5，2026-12-02）：都是现成的值，不另算。 */
+function subagentShape(spec: SubagentSpec, prepared: Readonly<{ system: SubagentSystem; seed: readonly AgentMessage[] }>) {
+  return {
+    mode: spec.mode,
+    maxIterations: spec.maxIterations ?? SUBAGENT_DEFAULT_MAX_ITERATIONS,
+    seedMessages: prepared.seed.length,
+    systemFrom: prepared.system.kind === "given" ? "given" : "parent",
+  } as const;
+}
 
 /** 子循环的结果 → 工具看到的结果：完成时带最后一条回复的正文；三种结局都带上已交的回执。 */
 function subagentOutcome(result: LoopResult, receipts: readonly Receipt[]): SubagentOutcome {

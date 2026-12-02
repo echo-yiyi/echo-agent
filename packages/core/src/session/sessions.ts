@@ -75,6 +75,8 @@ export type CreateSessionInput = {
 export type SendOptions = {
   /** 这条在回复哪一条：填对方那条消息的 id（它的抬头里 `message …` 那一段）。发件方的 `wait` 靠它认出回信。 */
   readonly replyTo?: string;
+  /** 从工具里发的：那次调用（`ctx.toolCallId`，因果 2026-12-02）。`session.send` 的决定链回它。宿主直接发不给。 */
+  readonly toolCallId?: string;
 };
 
 /** `send()` 的结局。`accepted` 带 `alive`：对方没进程时这句话只是留言，发送方得知道。 */
@@ -357,11 +359,12 @@ export class EchoSessions implements SessionFace {
    * 发送方得知道自己是在留言还是在对话。
    */
   async send(to: string, message: string, opts: SendOptions = {}): Promise<SendResult> {
+    const links = opts.toolCallId === undefined ? {} : { links: { toolCallId: opts.toolCallId } };
     // 每种拒绝记一条决定（`SESSION_SEND`），返回给工具的结果不变。收件人校验过了才进 attrs（metadata 档）：
     // invalid 的那串是模型随手填的，只随那句话进 note（content 档）
     const refused = (reason: "invalid" | "not-found" | "closed" | "unreachable", detail: string): SendResult => {
       const why = reason === "not-found" ? "not_found" : reason;
-      this.deps.decided?.(decide({ point: SESSION_SEND, outcome: "reject", reason: why, ...(reason === "invalid" ? {} : { attrs: { to } }), note: detail }));
+      this.deps.decided?.(decide({ point: SESSION_SEND, outcome: "reject", reason: why, ...(reason === "invalid" ? {} : { attrs: { to } }), note: detail, ...links }));
       return { kind: "rejected", reason, detail };
     };
     if (typeof to !== "string" || to === "") return refused("invalid", "收件人不能为空");
@@ -394,6 +397,8 @@ export class EchoSessions implements SessionFace {
     } catch (e) {
       return { kind: "rejected", reason: "store-error", detail: `写不进对方的 inbox：${e instanceof Error ? e.message : String(e)}` };
     }
+    // 发出去了也记（因果，2026-12-02）：ref / recordId 是标识，metadata 档就记——接收方的 `inbox.accepted` 带的是同一个 ref
+    this.deps.decided?.(decide({ point: SESSION_SEND, outcome: "pass", attrs: { to, ref, recordId }, ...links }));
     return { kind: "accepted", alive: true, recordId, ref };
   }
 

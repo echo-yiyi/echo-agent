@@ -22,6 +22,8 @@ export type TaskFact =
       after?: string;
       /** commit 之后清单里的任务总数。 */
       total: number;
+      /** 在工具里改的：那次调用（因果，2026-12-02）。投影进 scope，记录挂在那次调用上。 */
+      toolCallId?: string;
       occurredAt: number;
     }>
   | Readonly<{
@@ -49,7 +51,7 @@ export const taskFactDescriptor: CapabilityFactDescriptor<TaskFact> = {
         occurredAt: fact.occurredAt,
         kind: "event",
         name: "task.state.committed",
-        scope: {},
+        scope: fact.toolCallId === undefined ? {} : { toolCallId: fact.toolCallId },
         attributes,
         body: {
           operation: fact.operation,

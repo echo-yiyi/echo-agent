@@ -720,9 +720,10 @@ export async function createEcho(opts: CreateEchoOptions): Promise<Echo> {
         agent.noteRequestRefused("requestReload", "already_pending", text);
         return { kind: "rejected", reason: text };
       }
-      const scheduled = agent.afterRun(async () => {
+      // 热部署那段独占时间在 run 头里记下由哪个 run 引起（模型在那里调了 `extension_reload`，因果 2026-12-02）
+      const scheduled = agent.afterRun(async ({ runId }) => {
         reloadPending = false;
-        const result = await reloadExtensions();
+        const result = await reloadExtensions({ triggeredBy: runId });
         const report = renderReloadReport(result, agent.state.tools.map((t) => t.name));
         const delivered = await agent.ingress.deliverDurable({ message: environmentMessage(report, "echo:reload"), dedupeKey: `echo:reload:${randomUUID()}` });
         if (delivered.kind === "rejected") {
@@ -827,7 +828,7 @@ export async function createEcho(opts: CreateEchoOptions): Promise<Echo> {
      * `refused` / `rolled_back` / `lost` 的含义见 `extension/reload.ts`；每条失败同时进 `diagnostics`（按文件路径替换上一次的）。
      * **只管盘上发现的**：builtin / inline / extra / 角色四代不在 `discovered` 表里，这里碰不到它们。
      */
-    const reloadExtensions = async (): Promise<ReloadResult> => {
+    const reloadExtensions = async (origin: Readonly<{ triggeredBy?: string }> = {}): Promise<ReloadResult> => {
       // 后台子 agent 不占 admission，却拿着现在这一代的工具实例：此刻换代，它们接着调的就是已经 dispose 的资源。
       // 推迟（rejected 带原因），等它们结束再来——与「忙就 rejected」同一个口径
       // 推迟的每种原因都记一条受理的拒绝（`AGENT_REQUEST`，method reload）；betweenRuns 自己的拒绝由它记
@@ -968,7 +969,7 @@ export async function createEcho(opts: CreateEchoOptions): Promise<Echo> {
         // 这一次的总结论入账（观测白盒化 §5「extension」，2026-12-02）：与返回的报告同一份
         probeExtension(extensionProbe, { kind: "reload_completed", reloadId: randomUUID(), changes });
         return report;
-      }, "reload");
+      }, "reload", { trigger: "reload", ...(origin.triggeredBy === undefined ? {} : { triggeredBy: origin.triggeredBy }) });
       return admitted.kind === "rejected" ? admitted : { kind: "done", report: admitted.value };
     };
 

@@ -1834,6 +1834,17 @@ function linkBlocks(row) {
     const d = STATE.digest;
     if (d && d.input && typeof d.input === "object") out.push(textBlk("引出这个 run 的输入", d.input.text));
     if (vm.header.source.parentRunId) out.push(kvBlk("派出它的", [["run", link({ run: vm.header.source.parentRunId }, { class: "mono" }, shortId(vm.header.source.parentRunId))], vm.header.source.parentToolCallId ? ["工具调用", el("span", { class: "mono", text: vm.header.source.parentToolCallId })] : null]));
+    // 因果（2026-12-02）：命令派生的 run 由谁引起、收件 run 消费的哪几条、子 agent 怎么派的；字段缺就不显示（旧数据没有）
+    const src = vm.header.source;
+    const mono = (text) => el("span", { class: "mono", text: String(text) });
+    const origin = [
+      src.trigger ? ["命令", mono(src.trigger === "compact" ? "手动压缩" : src.trigger === "reload" ? "热部署" : src.trigger)] : null,
+      src.triggeredBy ? ["由这个 run 登记", link({ run: src.triggeredBy }, { class: "mono" }, shortId(src.triggeredBy))] : null,
+      Array.isArray(src.recordIds) ? ["消费的收件", mono(src.recordIds.join("  "))] : null,
+      src.mode ? ["方式", mono(`${src.mode}${src.systemFrom ? ` · system 来自 ${src.systemFrom === "parent" ? "父" : "模型给的"}` : ""}${typeof src.seedMessages === "number" ? ` · 带 ${src.seedMessages} 条` : ""}${typeof src.maxIterations === "number" ? ` · 至多 ${src.maxIterations} 轮` : ""}`)] : null,
+      src.backgroundId ? ["后台任务", mono(src.backgroundId)] : null,
+    ].filter((r) => r !== null);
+    if (origin.length) out.push(kvBlk("这个 run 从哪来", origin));
     return out;
   }
   if (row.kind === "run") {

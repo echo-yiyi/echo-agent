@@ -154,7 +154,23 @@ export type { RunSource };
  */
 export type SubloopRunSource =
   | Readonly<{ kind: "dream" | "extract"; parentRunId: string }>
-  | Readonly<{ kind: "subagent"; parentRunId: string; parentToolCallId: string; background: boolean }>;
+  | Readonly<{
+      kind: "subagent";
+      parentRunId: string;
+      parentToolCallId: string;
+      background: boolean;
+      // 以下 2026-12-02 加（白盒化 §5 子 agent）；可选是因为之前的 run 头里没有（旧数据不迁移）
+      /** fresh = 模型给 system 与工具、没有父的对话；fork = 带着父到上一条回答为止的对话、父的 system 与菜单。 */
+      mode?: "fresh" | "fork";
+      /** 这个子 agent 的轮数上限。 */
+      maxIterations?: number;
+      /** 开头带进来的消息条数（fork 是父的对话，fresh 是 0）。 */
+      seedMessages?: number;
+      /** system 从哪来：`parent` = 父这次 run 的那份装配，`given` = 模型给的（可能为空）。 */
+      systemFrom?: "parent" | "given";
+      /** 后台跑的那个任务的 id（`bg-N`）：它的回执与收尾投进 inbox 时 ref 就是它。前台没有。 */
+      backgroundId?: string;
+    }>;
 
 /** journal 里一个 run 的来源：admission 颁发的 run 是 `RunSource`，隔离子循环是 `SubloopRunSource`。 */
 export type ObservedRunSource = RunSource | SubloopRunSource;

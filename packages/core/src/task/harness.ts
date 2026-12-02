@@ -101,8 +101,14 @@ function blockedByUnfinished(draft: ReadonlyMap<string, TaskItem>, id: string): 
   return `Task #${id} is blocked by unfinished prerequisites: ${named}`;
 }
 
+/**
+ * 在工具里改清单时，那次工具调用（因果，2026-12-02）：工具从执行上下文显式交进来，`task.state.committed` 带上它、挂到那次调用上。
+ * 宿主直接调时不给。
+ */
+export type TaskCall = Readonly<{ toolCallId: string }>;
+
 /** **批量原子**：同批内可用 `ref` 互相引用；任一条成环、或同批就 in_progress 而前置未完 → 整批不落地。 */
-export function createTasks(tasks: TaskMap, specs: readonly TaskSpec[]): TaskCreateResult {
+export function createTasks(tasks: TaskMap, specs: readonly TaskSpec[], call?: TaskCall): TaskCreateResult {
   if (specs.length === 0) return { ok: true, tasks: [] };
 
   // 先在副本上建全，验通过才提交。
@@ -161,12 +167,12 @@ export function createTasks(tasks: TaskMap, specs: readonly TaskSpec[]): TaskCre
     if (blocked !== null) return { ok: false, error: blocked };
   }
 
-  commit(tasks, draft, { operation: "create", ids: created.map((c) => c.id) });
+  commit(tasks, draft, { operation: "create", ids: created.map((c) => c.id) }, call);
   return { ok: true, tasks: created.map((c) => draft.get(c.id) as TaskItem) };
 }
 
 /** **唯一写入口**。语义方法（start/complete/…）一概不设——状态是开放的，写死的转移必然是错的。 */
-export function updateTask(tasks: TaskMap, id: string, patch: TaskPatch): TaskWriteResult {
+export function updateTask(tasks: TaskMap, id: string, patch: TaskPatch, call?: TaskCall): TaskWriteResult {
   if (!tasks.has(id)) return { ok: false, error: `Unknown task '${id}'` };
 
   const draft = new Map<string, TaskItem>(tasks);
@@ -206,12 +212,12 @@ export function updateTask(tasks: TaskMap, id: string, patch: TaskPatch): TaskWr
     if (blocked !== null) return { ok: false, error: blocked };
   }
 
-  commit(tasks, draft, { operation: "update", ids: [id], before: (tasks.get(id) as TaskItem).status, after: next.status });
+  commit(tasks, draft, { operation: "update", ids: [id], before: (tasks.get(id) as TaskItem).status, after: next.status }, call);
   return { ok: true, task: next };
 }
 
 /** 删点 + **删掉所有指向它的边**——留悬空引用等于自己造脏数据。 */
-export function removeTask(tasks: TaskMap, id: string): boolean {
+export function removeTask(tasks: TaskMap, id: string, call?: TaskCall): boolean {
   if (!tasks.has(id)) return false;
   const draft = new Map<string, TaskItem>(tasks);
   draft.delete(id);
@@ -220,7 +226,7 @@ export function removeTask(tasks: TaskMap, id: string): boolean {
       draft.set(key, { ...item, links: item.links.filter((l) => l.to !== id), updatedAt: Date.now() });
     }
   }
-  commit(tasks, draft, { operation: "remove", ids: [id], before: (tasks.get(id) as TaskItem).status });
+  commit(tasks, draft, { operation: "remove", ids: [id], before: (tasks.get(id) as TaskItem).status }, call);
   return true;
 }
 
@@ -249,11 +255,11 @@ export function unlinkTasks(tasks: TaskMap, from: string, to: string, kind: stri
  * Map swap 之后发 `task.state.committed`（Task 行的唯一 state emission point）。
  * 它只说明内存态已变，**不说明已持久化**——store 事实在 `saveTasks()` 那一头。sink 永不抛，这里再兜一层。
  */
-function commit(tasks: TaskMap, draft: Map<string, TaskItem>, fact: { operation: TaskStateOperation; ids: readonly string[]; before?: string; after?: string }): void {
+function commit(tasks: TaskMap, draft: Map<string, TaskItem>, fact: { operation: TaskStateOperation; ids: readonly string[]; before?: string; after?: string }, call?: TaskCall): void {
   tasks.clear();
   for (const [k, v] of draft) tasks.set(k, v);
   try {
-    taskObserverOf(tasks)?.offer({ kind: "state", ...fact, total: tasks.size, occurredAt: Date.now() });
+    taskObserverOf(tasks)?.offer({ kind: "state", ...fact, ...(call === undefined ? {} : { toolCallId: call.toolCallId }), total: tasks.size, occurredAt: Date.now() });
   } catch {
     // 观测层的异常不进任务状态机
   }

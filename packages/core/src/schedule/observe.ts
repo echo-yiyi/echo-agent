@@ -48,6 +48,10 @@ export type ScheduleLedgerFact = Readonly<{
   scheduleKind?: Schedule["kind"];
   /** delivered 是 tick 正常到期还是重启补跑。 */
   via?: "tick" | "catch-up";
+  /** delivered：投进去的那条收件记录（因果，2026-12-02），与 `inbox.accepted` 的 `recordId` 对得上。 */
+  recordId?: string;
+  /** created / cancelled：在工具里做的，那次调用（因果，2026-12-02）。投影进 scope。 */
+  toolCallId?: string;
   message?: string;
   occurredAt: number;
 }>;
@@ -66,16 +70,18 @@ export const scheduleFactDescriptor: CapabilityFactDescriptor<ScheduleFact> = {
     const attributes: Record<string, string | number | boolean> = { scheduleId: fact.id };
     if (fact.scheduleKind !== undefined) attributes.scheduleKind = fact.scheduleKind;
     if (fact.via !== undefined) attributes.via = fact.via;
+    if (fact.recordId !== undefined) attributes.recordId = fact.recordId;
     return {
       occurredAt: fact.occurredAt,
       kind: "event",
       name: `schedule.${fact.kind}`,
-      scope: { activityId: `schedule:${fact.id}` },
+      scope: { activityId: `schedule:${fact.id}`, ...(fact.toolCallId === undefined ? {} : { toolCallId: fact.toolCallId }) },
       attributes,
       body: {
         id: fact.id,
         ...(fact.scheduleKind === undefined ? {} : { scheduleKind: fact.scheduleKind }),
         ...(fact.via === undefined ? {} : { via: fact.via }),
+        ...(fact.recordId === undefined ? {} : { recordId: fact.recordId }),
         ...(fact.message !== undefined && policy === "content" ? { message: fact.message } : {}),
       },
       ...(fact.message !== undefined && policy !== "content" ? { digests: { reasonDigest: { text: fact.message } } } : {}),

@@ -190,6 +190,8 @@ export function createMemoryTool(memory: AgentMemories, opts?: CreateMemoryToolO
       return params;
     },
     async execute(params, ctx): Promise<AgentToolResult> {
+      // 这一次调用的 caller：带上 toolCallId（因果，2026-12-02），reads / observe / floor 仍是这把工具的那一份（同一个引用）
+      const call: MemoryCaller = { ...caller, toolCallId: ctx.toolCallId };
       const scope = opts?.scope;
       if (scope !== undefined) {
         // 「看全部」对限定层的那把工具就是「看这一层」——不然 dream 的第一条 view 就先撞一次拒绝
@@ -201,23 +203,23 @@ export function createMemoryTool(memory: AgentMemories, opts?: CreateMemoryToolO
         }
       }
       const custom = opts?.handlers?.[params.command];
-      if (custom !== undefined) return custom(params, memory, ctx, caller);
+      if (custom !== undefined) return custom(params, memory, ctx, call);
       switch (params.command) {
         case "view":
-          return memoryView(memory, params.path, caller);
+          return memoryView(memory, params.path, call);
         case "create":
           if (params.file_text === undefined) return { content: "create needs file_text", isError: true, metadata: null };
-          return memoryCreate(memory, params.path, params.file_text, caller);
+          return memoryCreate(memory, params.path, params.file_text, call);
         case "str_replace":
-          return memoryStrReplace(memory, params.path, params.old_str ?? "", params.new_str ?? "", caller);
+          return memoryStrReplace(memory, params.path, params.old_str ?? "", params.new_str ?? "", call);
         case "insert":
           if (params.insert_text === undefined) return { content: "insert needs insert_text", isError: true, metadata: null };
-          return memoryInsert(memory, params.path, params.insert_line ?? -1, params.insert_text, caller);
+          return memoryInsert(memory, params.path, params.insert_line ?? -1, params.insert_text, call);
         case "delete":
-          return memoryDelete(memory, params.path, caller);
+          return memoryDelete(memory, params.path, call);
         case "rename":
           if (params.new_path === undefined) return { content: "rename needs new_path", isError: true, metadata: null };
-          return memoryRename(memory, params.path, params.new_path, caller);
+          return memoryRename(memory, params.path, params.new_path, call);
       }
     },
   };

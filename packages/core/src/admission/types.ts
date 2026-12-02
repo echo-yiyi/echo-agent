@@ -10,9 +10,29 @@ import type { AgentError } from "../errors.ts";
 import type { RetryPolicy } from "../provider/dialect.ts";
 import type { StreamFn, ThinkingLevel } from "../provider/types.ts";
 
+/**
+ * 一条 run 的来源。user / inbox 两支的可选字段是**因果**（2026-12-02，白盒化 §6）：这条 run 由谁引起，读的一侧据此链回去。
+ * 字段可选：之前的 run 头里没有它们（旧数据不迁移）。
+ */
 export type RunSource =
-  | Readonly<{ kind: "user" | "inbox" }>
+  | Readonly<{
+      kind: "user";
+      /** 不是一句话引出的、而是一条命令派生的 run：`compact`（手动压缩）/ `reload`（热部署）。普通 prompt 没有。 */
+      trigger?: RunTrigger;
+      /** 引起它的那个 run：模型在那个 run 里用工具登记了热部署（`extension_reload`）。宿主直接下的命令没有。 */
+      triggeredBy?: string;
+    }>
+  | Readonly<{
+      kind: "inbox";
+      /** 这次消费的那一批（`AgentInternalRunRequest.reservationId`）。 */
+      reservationId?: string;
+      /** 这一批里的收件记录，有序：与 `inbox.accepted` 的 `recordId` 对得上。 */
+      recordIds?: readonly string[];
+    }>
   | Readonly<{ kind: "extension"; entryId: string; sourceId: string }>;
+
+/** 派生 run 的命令（`RunSource` user 支的 `trigger`）。 */
+export type RunTrigger = "compact" | "reload";
 
 /** JSON-like：plain object / array / string / boolean / null / finite number。别的（函数、symbol、bigint、class 实例、循环）一律拒。 */
 export type ModelSnapshotValue =

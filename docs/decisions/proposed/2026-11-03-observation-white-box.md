@@ -258,6 +258,17 @@ type ContextBuiltBody = Readonly<{
 
 `correlation.links` 统一写「由谁引起」的那一条边,读面据此画因果图。
 
+**已做(2026-12-02)**,六条链加 §5「子 agent」那一行。与上表的出入:**没用 `correlation.causationId`**——触发者的 recordId 由观测线程里的序列器分配,主线程上拿不到,为了它多等一拍违反「观测不进主流程」;改用决定点已有的词:`triggeredBy` = 引起它的那个 run,`toolCallId` = 那次工具调用。`correlation.links` 也没启用,边写在记录自己的 scope / attributes / run 头里。各条的最终形状:
+
+1. **能力事实 → 工具调用**:任务清单(`createTasks` / `updateTask` / `removeTask` 加可选的 `TaskCall`)、定时(`addSchedule` / `cancelSchedule` 加可选 `toolCallId`,`schedule.add` 的拒绝链 `links.toolCallId`)、记忆写入(`MemoryCaller.toolCallId`,记忆工具按调用带上)都由工具从执行上下文**显式**交进来,写进事实、投影进 scope 的 `toolCallId`;宿主直接调这些函数时不带。验收:[任务清单](../../../packages/core/test/observability-causation.test.ts#test=①-工具里改的任务清单挂在那次工具调用上scopetoolcallid走得回同一个-run-里那条-toolexecute)、[定时](../../../packages/core/test/observability-causation.test.ts#test=①-定时工具的登记取消与建不成的决定都挂在那次调用上宿主直接登记的不带)、[记忆](../../../packages/core/test/observability-causation.test.ts#test=①-记忆工具的写入挂在那次调用上memorycaller-按调用带-toolcallid投影进-scope宿主直接写不带)。
+2. **派生的 run → 触发者**:`RunSource` 的 user 支加可选 `trigger`(`compact` / `reload`)与 `triggeredBy`。手动压缩的 run 记 `trigger: "compact"`;热部署那段独占时间的 run 记 `trigger: "reload"`,模型在某个 run 里调 `extension_reload` 登记的再带 `triggeredBy`(`Agent.afterRun` 把登记它的 runId 交给收尾的活)。验收:[热部署](../../../packages/core/test/observability-causation.test.ts#test=②③-模型登记的热部署那段独占时间的-run-头记-triggerreloadtriggeredby登记它的-run报告投进收件后起的-run-头带消费的-recordids对得上-inboxaccepted)、[手动压缩](../../../packages/core/test/observability-causation.test.ts#test=②-手动压缩派生的-runrun-头记-triggercompact没有-triggeredby宿主直接下的命令)。
+3. **run → 消费的消息**:inbox 支加可选 `reservationId` 与 `recordIds`(有序,对得上 `inbox.accepted` 的 `recordId`),admission 在 enqueue 时从请求里原样带上。验收同上一条的热部署测试(报告投进收件 → 起的那个 run)。
+4. **后台子 agent / 任务 → 回执**:子 agent 的 run 头加 `backgroundId`(`bg-N`,回执与收尾投进 inbox 时的 ref 就是它);`agent.resource.changed` 对后台任务带 `toolCallId` 与 `triggeredBy`(起它的那次调用、那个 run)。**§5 子 agent 一行**同时做了:run 头加 `mode`(fresh / fork)、`maxIterations`、`seedMessages`、`systemFrom`(parent / given);`fork` 不是只读父的 system,而是父这次 run 的整份装配。验收:[子 agent](../../../packages/core/test/observability-causation.test.ts#test=④-子-agent-的-run-头说清怎么派的mode-systemfrom-seedmessages-maxiterations后台的带-backgroundid任务增删的-agentresourcechanged-链回起它的那次调用)。
+5. **跨会话发送 → 接收**:没改 `tool.execute`(它在 metadata 档只有计数,要带标识就得认工具的 metadata 键);改为决定点 `session.send` **放行也记**(`pass: "record"`),attrs 带 `to` / `ref` / `recordId`,`links.toolCallId` 链回那次工具调用(`SendOptions.toolCallId`,`session_send` 工具从执行上下文交进来)。接收方扫盘收下的 `inbox.accepted` 带同一个 `ref` 与 `recordId`。验收:[跨会话发送](../../../packages/core/test/observability-causation.test.ts#test=⑤-跨会话发送发出去的那次记-sessionsend-放行带-ref-recordid链回那次工具调用接收方扫盘收下的-inboxaccepted-带同一个-ref-与-recordid)。
+6. **schedule 投递 → inbox 记录**:`ScheduleDeps.deliver` 可以交回收件记录的 id(返回类型放宽为 `string | void`),Agent 的投递口交回 `inbox.accepted` 的那个 `recordId`,`schedule.delivered` 带上它。验收:[定时投递](../../../packages/core/test/observability-causation.test.ts#test=⑥-定时投递scheduledelivered-带收件记录的-idagent-的投递口交回的就是-inboxaccepted-的那个-recordid)。
+
+run 头 source 的新字段都是可选的(之前的 run 头里没有,旧数据不迁移);序列器的边界验形按 kind 登记了这些键与取值。面板 run 详情的开头一行多一块「这个 run 从哪来」,字段缺就不显示。
+
 ## 7. 诊断入账
 
 `reportDiagnostic` 今天只变成一条 hook 通知;`createEcho` 的另一部分诊断只进 `Echo.diagnostics` 数组——两条都不进账本。补:每条诊断同时成一条 `agent.diagnostic` 记录,`metadata` 档 `{ code }` 加消息摘要,`content` 档带消息原文。
