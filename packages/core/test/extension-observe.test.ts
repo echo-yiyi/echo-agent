@@ -126,7 +126,7 @@ test("replace 换成功：记 unmounted（旧代）+ mounted（新代），顺�
   await h.mount("g1", [entry("hot", swappable("v1"))]);
   const r = await h.replace("g1", { generation: "g2", entries: [entry("hot", swappable("v2"))] }, { safePoint: "run" });
   expect(r.kind).toBe("replaced");
-  expect(facts.map((f) => `${f.kind}:${f.generation}`)).toEqual(["generation_mounted:g1", "generation_unmounted:g1", "generation_mounted:g2"]);
+  expect(facts.map((f) => `${f.kind}:${"generation" in f ? f.generation : ""}`)).toEqual(["generation_mounted:g1", "generation_unmounted:g1", "generation_mounted:g2"]);
 });
 
 test("replace 新的装不上：记 unmounted（旧）+ mount_failed（新，指明 Entry）+ mounted（旧装回来）", async () => {
@@ -135,7 +135,7 @@ test("replace 新的装不上：记 unmounted（旧）+ mount_failed（新，指
   await h.mount("g1", [entry("hot", swappable("v1"))]);
   const r = await h.replace("g1", { generation: "g2", entries: [entry("hot", swappable("v2", true))] }, { safePoint: "run" });
   expect(r.kind).toBe("rolled_back");
-  expect(facts.map((f) => `${f.kind}:${f.generation}`)).toEqual([
+  expect(facts.map((f) => `${f.kind}:${"generation" in f ? f.generation : ""}`)).toEqual([
     "generation_mounted:g1",
     "generation_unmounted:g1",
     "generation_mount_failed:g2",
@@ -174,7 +174,7 @@ test("replace 新代 PREPARE 就没过（config 抛）：只记 mount_failed(pre
   });
   const r = await h.replace("g1", { generation: "g2", entries: [entry("hot", badConfig)] }, { safePoint: "run" });
   expect(r.kind).toBe("rolled_back");
-  expect(facts.map((f) => `${f.kind}:${f.generation}`)).toEqual(["generation_mounted:g1", "generation_mount_failed:g2"]);
+  expect(facts.map((f) => `${f.kind}:${"generation" in f ? f.generation : ""}`)).toEqual(["generation_mounted:g1", "generation_mount_failed:g2"]);
   expect(facts[1]).toMatchObject({ kind: "generation_mount_failed", stage: "prepare", entryIds: ["hot"], unwindErrors: 0 });
   expect(h.mountedGenerations).toEqual(["g1"]);
 });

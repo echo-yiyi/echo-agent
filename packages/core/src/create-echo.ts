@@ -60,7 +60,7 @@ import { errText, type Diagnostic } from "./errors.ts";
 import { systemClock, type Clock } from "./schedule/clock.ts";
 import { defineExtension, type ExtensionDefinition } from "./extension/abi.ts";
 import { ExtensionApplyAbandoned, ExtensionHost, ExtensionMountError, type ExtensionEntry } from "./extension/host.ts";
-import { extensionFactDescriptor } from "./extension/observe.ts";
+import { extensionFactDescriptor, probeExtension } from "./extension/observe.ts";
 import { AGENT_ENTRY_ID, builtinOwner } from "./observability/runtime.ts";
 import { agentRegistries } from "./extension/registries.ts";
 import { agentRuntimeOf, BUILTIN_GENERATION, builtinEntriesFor, defineToolPack, mountBuiltinTools } from "./extension/builtin.ts";
@@ -601,6 +601,8 @@ export async function createEcho(opts: CreateEchoOptions): Promise<Echo> {
 
   /** 装载的时限（Host）与收摊卸载的时限用的钟（与 Agent 同一个，测试可拨）。 */
   const clock = opts.clock ?? systemClock;
+  /** extension 的观测探针：Host 的装 / 卸，与热部署的总结论（`extension.reload.completed`）同一个。 */
+  const extensionProbe = observation.capabilitySink(extensionFactDescriptor, builtinOwner(AGENT_ENTRY_ID));
   const host = new ExtensionHost({
     services: agentRegistries({
       tools: agent.tools,
@@ -629,7 +631,7 @@ export async function createEcho(opts: CreateEchoOptions): Promise<Echo> {
     }),
     // 观测探针：五代装载（builtin / inline / 盘上发现的 / boot / role）的结果都在 Host 的事务链上当场记。
     // 盘上发现的 extension 装坏时，此前只进一条 diagnostic；现在账本里也有，带是哪个 Entry、在哪个阶段失败
-    observe: observation.capabilitySink(extensionFactDescriptor, builtinOwner(AGENT_ENTRY_ID)),
+    observe: extensionProbe,
     // 装载的时限用装配的钟计（与 Agent 同一个，测试可拨）
     clock,
   });
@@ -637,6 +639,12 @@ export async function createEcho(opts: CreateEchoOptions): Promise<Echo> {
   // 从这里起 Agent 已经存在：任何（fail-loud 路径上的）失败都必须把它停掉，否则 store 与文件锁没人收。
   // 角色文件的加载诊断（坏档、撞名）从这里开始攒——与盘上扩展同一条口径：不挡启动，但看得见。
   const diagnostics: Diagnostic[] = [...agentDefsLoaded.diagnostics];
+  /** 装配层的一条诊断：进 `Echo.diagnostics`，同时入账（`agent.diagnostic`，source host；观测白盒化 §7，2026-12-02）。 */
+  const diagnose = (d: Diagnostic): void => {
+    diagnostics.push(d);
+    agent.noteDiagnostic(d, "host");
+  };
+  for (const d of agentDefsLoaded.diagnostics) agent.noteDiagnostic(d, "host");
   /**
    * 盘上扩展的账（2026-09-14）：入口路径 → 现在什么样。热部署拿它比对上一次；清单（`Echo.extensions`）从它现算。
    * `generation` 为 null = 没装上（诊断里有）；`snapshot` 是这一代代码的副本（boot 代从原路径加载，null）。
@@ -683,7 +691,7 @@ export async function createEcho(opts: CreateEchoOptions): Promise<Echo> {
         loaded.push({ entry: { entryId: root.entry, definition }, file: root.entry });
         discovered.set(root.entry, { root, hash, generation: null, snapshot: null, name: definition.name });
       } catch (e) {
-        diagnostics.push({ code: "extension_load_failed", message: errText(e), path: root.entry });
+        diagnose({ code: "extension_load_failed", message: errText(e), path: root.entry });
         discovered.set(root.entry, { root, hash, generation: null, snapshot: null, name: null });
       }
     }
@@ -718,7 +726,7 @@ export async function createEcho(opts: CreateEchoOptions): Promise<Echo> {
         const report = renderReloadReport(result, agent.state.tools.map((t) => t.name));
         const delivered = await agent.ingress.deliverDurable({ message: environmentMessage(report, "echo:reload"), dedupeKey: `echo:reload:${randomUUID()}` });
         if (delivered.kind === "rejected") {
-          diagnostics.push({ code: "extension_reload_report_undelivered", message: `热部署做完了，报告没投进 inbox（${delivered.reason}）：${report}` });
+          diagnose({ code: "extension_reload_report_undelivered", message: `热部署做完了，报告没投进 inbox（${delivered.reason}）：${report}` });
         }
       });
       if (scheduled.kind === "scheduled") reloadPending = true;
@@ -787,7 +795,7 @@ export async function createEcho(opts: CreateEchoOptions): Promise<Echo> {
         discovered.get(d.file)!.generation = gen;
       } catch (e) {
         // 挂住的 apply 到 Host 的时限被放弃、回滚（`extension_apply_timeout`）：与别的装坏一样只记诊断，后面的代照常装
-        diagnostics.push({ code: mountFailureCode(e), message: errText(e), path: d.file });
+        diagnose({ code: mountFailureCode(e), message: errText(e), path: d.file });
       }
     }
     if (role.length > 0) {
@@ -842,7 +850,7 @@ export async function createEcho(opts: CreateEchoOptions): Promise<Echo> {
           for (let i = diagnostics.length - 1; i >= 0; i--) if (diagnostics[i]!.path === file) diagnostics.splice(i, 1);
         };
         const noteUnwind = (file: string, errors: readonly unknown[]): void => {
-          for (const e of errors) diagnostics.push({ code: "extension_unmount_failed", message: errText(e), path: file });
+          for (const e of errors) diagnose({ code: "extension_unmount_failed", message: errText(e), path: file });
         };
         const swapGeneration = (gen: string, next: string | null): void => {
           const i = mountedGens.indexOf(gen);
@@ -895,7 +903,7 @@ export async function createEcho(opts: CreateEchoOptions): Promise<Echo> {
               dropDiagnostics(file);
               discovered.set(file, { root, hash, generation: null, snapshot: null, name: null });
             }
-            diagnostics.push({ code: "extension_load_failed", message: errText(e), path: file });
+            diagnose({ code: "extension_load_failed", message: errText(e), path: file });
             changes.push({ kind: mounted ? "rolled_back" : "failed", file, reason: errText(e) });
             continue;
           }
@@ -909,7 +917,7 @@ export async function createEcho(opts: CreateEchoOptions): Promise<Echo> {
             } catch (e) {
               await removeSnapshot(snapshot.path);
               dropDiagnostics(file);
-              diagnostics.push({ code: mountFailureCode(e), message: errText(e), path: file });
+              diagnose({ code: mountFailureCode(e), message: errText(e), path: file });
               discovered.set(file, { root, hash, generation: null, snapshot: null, name: null });
               changes.push({ kind: "failed", file, reason: errText(e) });
               continue;
@@ -939,7 +947,7 @@ export async function createEcho(opts: CreateEchoOptions): Promise<Echo> {
               await removeSnapshot(snapshot.path);
               dropDiagnostics(file);
               noteUnwind(file, r.unwindErrors);
-              diagnostics.push({ code: mountFailureCode(r.error), message: errText(r.error), path: file });
+              diagnose({ code: mountFailureCode(r.error), message: errText(r.error), path: file });
               changes.push({ kind: "rolled_back", file, reason: errText(r.error) });
               break;
             case "lost":
@@ -948,8 +956,8 @@ export async function createEcho(opts: CreateEchoOptions): Promise<Echo> {
               swapGeneration(prev.generation, null);
               dropDiagnostics(file);
               noteUnwind(file, r.unwindErrors);
-              diagnostics.push({ code: mountFailureCode(r.error), message: errText(r.error), path: file });
-              diagnostics.push({ code: "extension_rollback_failed", message: errText(r.rollbackError), path: file });
+              diagnose({ code: mountFailureCode(r.error), message: errText(r.error), path: file });
+              diagnose({ code: "extension_rollback_failed", message: errText(r.rollbackError), path: file });
               discovered.set(file, { root, hash, generation: null, snapshot: null, name: null });
               changes.push({ kind: "lost", file, reason: `新版：${errText(r.error)}；装回旧版也失败：${errText(r.rollbackError)}` });
               break;
@@ -957,6 +965,8 @@ export async function createEcho(opts: CreateEchoOptions): Promise<Echo> {
         }
         changes.sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
         const report: ReloadReport = { changes };
+        // 这一次的总结论入账（观测白盒化 §5「extension」，2026-12-02）：与返回的报告同一份
+        probeExtension(extensionProbe, { kind: "reload_completed", reloadId: randomUUID(), changes });
         return report;
       }, "reload");
       return admitted.kind === "rejected" ? admitted : { kind: "done", report: admitted.value };

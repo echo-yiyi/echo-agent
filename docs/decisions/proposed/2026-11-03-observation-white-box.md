@@ -240,8 +240,8 @@ type ContextBuiltBody = Readonly<{
 | 记忆 | `memory.compose` 加 `reused: boolean`;`memory.extract.skipped` `{ reason }`;`memory.dream.evaluated` `{ layer, decision }` | 提取:`no_memory` `not_allowed` `no_scope` `no_modules` `overlap` `epoch_changed` `empty_range` `too_short` `too_few_turns` `aborted`;dream:锁、水位、间隔、写入数、轮数、文件数 | 提取 8 道门、dream 逐层门全无痕 |
 | 子 agent | `run.accepted` 的 subagent source 加 `mode` `maxIterations` `seedMessages` `systemFrom` `backgroundId` | — | fresh/fork、预算、`bg-N` 链不回 |
 | 收件 / 会话 / 定时 | `inbox.skipped` `{ reason }`;`session.woken` `{ result }`;`schedule.rejected` / `schedule.skipped` | 闸门 4 种、轮询跳拍、坏档、校验 6 种、重入跳拍、复核跳过 | 闸门拒绝到不了 inbox 账本 |
-| extension | `extension.reload.completed` `{ reloadId, changes[] }` | change:`added` `removed` `replaced` `rolled_back` `lost` `unchanged` `skipped_stopping` `import_failed` | 没有总结论;import 失败只在 `Echo.diagnostics` |
-| 生命周期 | `agent.phase.changed` 加 `cause`;`session.write.failed` | stop:`requested` `handoff` `lease_lost`;start 失败原因 | 让位与正常停止同为 `→stopping` |
+| extension | `extension.reload.completed` `{ reloadId, changes[] }` | change:`added` `removed` `replaced` `rolled_back` `lost` `unchanged` `skipped_stopping` `import_failed` | 没有总结论;import 失败只在 `Echo.diagnostics`。**已做(2026-12-02)**:变化的种类按实现的 `ReloadChange`(`added` `removed` `replaced` `unchanged` `refused` `rolled_back` `failed` `lost`),没换成的原因只在 `content` 档;没被受理的热部署是 `agent.request` 的拒绝;import 失败随诊断入账。验收:[总结论](../../../packages/core/test/observability-diagnostics.test.ts#test=热部署的总结论2026-12-02一次-reload-记一条-extensionreloadcompleted每个盘上扩展一条变化没换成的原因只在-content-档) |
+| 生命周期 | `agent.phase.changed` 加 `cause`;`session.write.failed` | stop:`requested` `handoff` `lease_lost`;start 失败原因 | 让位与正常停止同为 `→stopping`。**已做(2026-12-02)**:`cause` 是 `requested` / `handoff` / `lease_lost`(→ lost)/ `start_failed`(→ new,错误原文只在 `content` 档);`session.write.failed` 不另起——会话元数据写失败本来走诊断出口、随诊断入账,transcript 追加失败让 run 以错误收场、`run.closed` 已记。验收:[相位带原因](../../../packages/core/test/observability-diagnostics.test.ts#test=相位带原因2026-12-02宿主-stop-是-requested有人等锁让位是-handoff被接管丢锁是-leaselost锁被占着启动失败退回-new-是-startfailed) |
 
 规矩:**放行不记,只记偏离常规路径的那一支**(拒绝、跳过、降级、改写、放弃)——放行已经由后面那条正常记录证明了。例外是压缩评估:它每轮都判,判的结果本身就是要看的数据。
 
@@ -263,6 +263,8 @@ type ContextBuiltBody = Readonly<{
 `reportDiagnostic` 今天只变成一条 hook 通知;`createEcho` 的另一部分诊断只进 `Echo.diagnostics` 数组——两条都不进账本。补:每条诊断同时成一条 `agent.diagnostic` 记录,`metadata` 档 `{ code }` 加消息摘要,`content` 档带消息原文。
 
 **与 2026-09-15「观测出问题不往外报」不冲突**:那条说的是观测**自己**的失败不往 agent 报;这条是 agent 的诊断往账本里记,方向相反。
+
+**已做(2026-12-02)。** Agent 的诊断出口与 `createEcho` 往 `Echo.diagnostics` 里加的每一条都经 [`Agent.noteDiagnostic`](../../../packages/core/src/agent.ts#symbol=Agent.noteDiagnostic) 记一条 `agent.diagnostic`(attrs `{ code, source }`,source 是 `agent` / `host`);消息与路径只在 `content` 档,`metadata` 档是 `messageDigest`。原来的两条路(hook 通知、`Echo.diagnostics`)照旧。记录跟着当时的上下文走:热部署里报的那几条落在热部署那个 run 里,其余是 run 之外的活动。验收:[metadata 档](../../../packages/core/test/observability-diagnostics.test.ts#test=诊断入账2026-12-02装配层的诊断盘上扩展装坏与-agent-的诊断出口各记一条-agentdiagnosticmetadata-档只有-code来源与摘要)、[content 档](../../../packages/core/test/observability-diagnostics.test.ts#test=诊断入账2026-12-02content-档带消息原文与路径)。
 
 ## 8. 读面
 

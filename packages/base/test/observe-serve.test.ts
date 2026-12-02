@@ -449,7 +449,7 @@ test("parseObserveArgs：serve 缺省端口与地址；--port 校验；--port / 
  */
 const EMITTED_RECORD_NAMES = [
   "run.accepted", "run.started", "run.closed", "run.assembly", "observation.gap",
-  "agent.loop.started", "agent.loop.ended", "agent.message.appended", "agent.queue.updated", "agent.phase.changed", "agent.equipment.changed", "agent.state",
+  "agent.loop.started", "agent.loop.ended", "agent.message.appended", "agent.queue.updated", "agent.phase.changed", "agent.diagnostic", "agent.equipment.changed", "agent.state",
   "decision", "permission.wait", "context.compact.failed",
   "context.built", "prompt.assembled",
   "agent.input.accepted", "agent.input.returned",
@@ -462,7 +462,7 @@ const EMITTED_RECORD_NAMES = [
   "task.state.committed", "task.store.saved", "task.store.failed",
   "schedule.created", "schedule.cancelled", "schedule.delivered", "schedule.bookkeeping-failed",
   "inbox.accepted", "inbox.rejected", "inbox.restored", "inbox.consumed", "inbox.acked", "inbox.released", "inbox.sealed",
-  "extension.generation.mounted", "extension.generation.mount_failed", "extension.generation.unmounted", "extension.generation.unmount_refused",
+  "extension.generation.mounted", "extension.generation.mount_failed", "extension.generation.unmounted", "extension.generation.unmount_refused", "extension.reload.completed",
 ];
 /**
  * core 已经不再发出、但用户盘上的旧库里还有的记录名。观测改成在执行节点插探针之后（2026-09-13），
