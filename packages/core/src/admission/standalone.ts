@@ -96,14 +96,19 @@ export class StandaloneRunAdmission implements AgentAdmissionPort {
     // 受保护接线的不变量：形状按 source.kind 穷举（request.ts）、reservation 不存在或已消费——创建 ticket 前同步 fail-loud
     assertInternalRunRequest(request);
     this.deps.assertReserved?.(request.reservationId, request.reservedRecordIds);
-    return this.submit({ kind: "inbox" }, execute);
+    // 这次消费的是哪一批、哪几条（因果，2026-12-02）：run 头据此链回 `inbox.accepted`
+    return this.submit({ kind: "inbox", reservationId: request.reservationId, recordIds: [...request.reservedRecordIds] }, execute);
   }
 
-  /** Host 私有：用户 run（standalone 的 prompt / continue）。不在 AgentAdmissionPort 上。 */
+  /**
+   * Host 私有：用户 run（standalone 的 prompt / continue）。不在 AgentAdmissionPort 上。
+   * `origin`：命令派生的 run（手动压缩、热部署）说是哪条命令、由哪个 run 引起（因果，2026-12-02）；普通 prompt 不给。
+   */
   admitUser<TResult extends LoopResult>(
     execute: (scope: AgentAdmissionExecuteScope) => Promise<TResult>,
+    origin: Omit<Extract<RunSource, { kind: "user" }>, "kind"> = {},
   ): AgentAdmissionTicket<TResult> {
-    return this.submit({ kind: "user" }, execute);
+    return this.submit({ kind: "user", ...origin }, execute);
   }
 
   /** Host 私有：abort 正在持有 permit 的 run（shutdown-grade abort；可信宿主的 `--abort-run` 走这里）。没有在跑的就 no-op。 */

@@ -266,6 +266,14 @@ function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
+function isNonEmptyString(v: unknown): boolean {
+  return typeof v === "string" && v.length > 0;
+}
+
+function isNonNegativeSafeInteger(v: unknown): boolean {
+  return typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+}
+
 /** `RunObservationHeaderSeed` 的键集。RunIndex 是 retention 之后 header 的唯一真相源，这里必须封闭。 */
 const HEADER_REQUIRED_KEYS: readonly string[] = [
   "runId",
@@ -964,19 +972,39 @@ export class ObservationSequencer implements ObservationIngest, SequencerFinaliz
     if (!isRecord(source)) return "run.accepted body.header.source 必须是对象";
     const sourceKeys = Object.keys(source);
     const kind = source.kind;
-    if (kind === "user" || kind === "inbox") {
-      if (sourceKeys.length !== 1) return "run.accepted body.header.source 含未登记字段";
+    // 因果的可选字段（2026-12-02，白盒化 §6）：只许登记过的键，值按形验
+    const optionalOk = (allowed: Readonly<Record<string, (v: unknown) => boolean>>, required: readonly string[]): string | undefined => {
+      for (const k of sourceKeys) {
+        if (k === "kind" || required.includes(k)) continue;
+        const check = allowed[k];
+        if (check === undefined) return "run.accepted body.header.source 含未登记字段";
+        if (!check(source[k])) return `run.accepted body.header.source.${k} 取值非法`;
+      }
       return undefined;
+    };
+    if (kind === "user") return optionalOk({ trigger: (v) => v === "compact" || v === "reload", triggeredBy: isNonEmptyString }, []);
+    if (kind === "inbox") {
+      return optionalOk({ reservationId: isNonEmptyString, recordIds: (v) => Array.isArray(v) && v.length > 0 && v.every(isNonEmptyString) }, []);
     }
     if (kind === "dream" || kind === "extract" || kind === "subagent") {
       // 隔离子循环（SubloopRunSource）：链回派出它的 run；子 agent 另带那次工具调用与是否后台
       const fields = kind === "subagent" ? (["parentRunId", "parentToolCallId", "background"] as const) : (["parentRunId"] as const);
-      if (sourceKeys.length !== fields.length + 1 || !fields.every((k) => sourceKeys.includes(k))) return "run.accepted body.header.source 含未登记字段";
+      if (!fields.every((k) => sourceKeys.includes(k))) return "run.accepted body.header.source 含未登记字段";
       for (const k of fields) {
         const v = source[k];
         if (k === "background" ? typeof v !== "boolean" : typeof v !== "string" || v.length === 0) return `run.accepted body.header.source.${k} 取值非法`;
       }
-      return undefined;
+      if (kind !== "subagent") return optionalOk({}, fields);
+      return optionalOk(
+        {
+          mode: (v) => v === "fresh" || v === "fork",
+          maxIterations: isNonNegativeSafeInteger,
+          seedMessages: isNonNegativeSafeInteger,
+          systemFrom: (v) => v === "parent" || v === "given",
+          backgroundId: isNonEmptyString,
+        },
+        fields,
+      );
     }
     if (kind === "extension") {
       if (sourceKeys.length !== 3) return "run.accepted body.header.source 含未登记字段";

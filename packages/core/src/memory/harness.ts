@@ -144,6 +144,11 @@ export type MemoryCaller = {
   readonly reads: MemoryReads;
   readonly observe?: CapabilityFactSink<MemoryFact>;
   /**
+   * 这次写入所在的那次工具调用（因果，2026-12-02）：工具从执行上下文显式交进来，写入的事实带上它，观测据此挂到那次调用上。
+   * 宿主直接调这几个函数时不给。
+   */
+  readonly toolCallId?: string;
+  /**
    * 这把工具写这些文件时不许低于的长度（2026-11-17，整理那把用）：路径 → 整理开始时的长度与下限。
    * 写之后的全文短于下限就拒；删整个文件也拒。见 `DREAM_RESIDENT_FLOOR`。
    */
@@ -1113,6 +1118,7 @@ function finishMemoryMutation(ctx: AgentMemories, caller: MemoryCaller | undefin
     ...(verdict.outcome === "rejected" ? { reasonCode: verdict.reasonCode } : {}),
     ...(verdict.outcome === "committed" ? {} : { message: verdict.message }),
     ...(verdict.outcome === "committed" && verdict.written !== undefined ? verdict.written : {}),
+    ...(caller?.toolCallId === undefined ? {} : { toolCallId: caller.toolCallId }),
     occurredAt: frame.at,
   };
   try {

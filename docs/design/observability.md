@@ -24,7 +24,7 @@
 **待拍板 / 实施中。** 两条，本文只指过去、不复述：
 
 - [观测的公开线](../decisions/proposed/2026-09-07-observation-public-face.md)——B 已于 2026-09-07 拍板（读面与 extension 发口公开、写面内部），**未实现**；本文按实现前的现状写。**本文是那条记录说的「形态的家」**：接口形状在这里，取舍留在记录里。
-- [观测白盒化](../decisions/proposed/2026-11-03-observation-white-box.md)——2026-11-08 拍板、分期实施中。**已落地**：上下文的构成（§7「用了什么」：`prompt.assembled`、`context.built` 的 metadata 档、压缩判断）；正文存储（`content` 档下送进模型的 system / 视图 / 工具 schema 存成 blob，可逐字节还原，§4、§5）；面板与 `observe show --context` 里看得到这些（§6）；记忆后台的门与写进去的正文（§7）；决定点的原因码（按 [决定点交同一种 Decision](../decisions/implemented/2026-11-30-decision-points-one-record.md) 的机制，工具的几道门、模型重试、`preToolUse` / `postToolUse` / `userPromptSubmit` 三种 hook、受理与 admission、收件、定时都已补上，2026-12-02）。**还没有**：`contextBeforeBuild` / `stop` / `preCompact` 三种 hook 的决定、因果链、诊断入账。
+- [观测白盒化](../decisions/proposed/2026-11-03-observation-white-box.md)——2026-11-08 拍板、分期实施中。**已落地**：上下文的构成（§7「用了什么」：`prompt.assembled`、`context.built` 的 metadata 档、压缩判断）；正文存储（`content` 档下送进模型的 system / 视图 / 工具 schema 存成 blob，可逐字节还原，§4、§5）；面板与 `observe show --context` 里看得到这些（§6）；记忆后台的门与写进去的正文（§7）；决定点的原因码（按 [决定点交同一种 Decision](../decisions/implemented/2026-11-30-decision-points-one-record.md) 的机制，工具的几道门、模型重试、`preToolUse` / `postToolUse` / `userPromptSubmit` 三种 hook、受理与 admission、收件、定时都已补上，2026-12-02）。因果链（§6：run 头 source 与工具里的能力事实链回引起它的那个，2026-12-02）。**还没有**：`contextBeforeBuild` / `stop` / `preCompact` 三种 hook 的决定、诊断入账。
 
 **验收判据（机器可判）。** 现有门，全部已绿，改这一层时它们必须仍绿：
 
@@ -193,6 +193,8 @@ Sequencer 的契约没变：一批几个 run 的记录与 RunIndex 在同一个�
 | 收件 | `inbox/observe.ts` | accepted / rejected（只表示落盘失败）/ restored / consumed / acked / released / sealed；决定点：**一条投递收不收**（`inbox.ingress`：生命周期闸与校验的拒绝，同一个 dedupeKey 没处理完是跳过 · 重复）、**轮询这一拍扫不扫**（`inbox.poll`，经 Agent 的探针交）、**扫盘时没收进来的记录**（`inbox.refresh`）；会话面的决定点 **发给另一段会话被拒**（`session.send`，声明在 `session/observe.ts`）也经 Agent 的探针交 |
 
 run 的三条边界 + `run.assembly` 由 `ObservationRuntime` 独家发，不走 descriptor。调它的有两处：admission 颁发的 run 由 permit 的 executor / finalizer 调；隔离子循环由派出它的 [`Agent.runSubagent`](../../packages/core/src/agent.ts#symbol=Agent.runSubagent) 调（见下面「子循环」）。`run.accepted` 的 body 是固定键集 `{ header, waitedMs? }`（[`RunAcceptedBodyV1`](../../packages/core/src/observability/draft.ts#symbol=RunAcceptedBodyV1)）：`waitedMs` 是 admission 颁发的 run 从入队到拿到 permit 等了多久（2026-12-02；入队时记时刻，颁发时减），隔离子循环不排队、不带。admission 拒掉的 run 没有边界记录，记的是决定点 `run.admission` 的拒绝（关门之后提交的、或排着队被清掉的：收摊 / 丢锁；`source` 是 user 还是 inbox）。
+
+**run 头的 `source` 说这个 run 由谁引起**（因果，2026-12-02，[白盒化 §6](../decisions/proposed/2026-11-03-observation-white-box.md)；字段都可选，之前的 run 头里没有）：命令派生的用户 run 带 `trigger`（`compact` 手动压缩 / `reload` 热部署）与 `triggeredBy`（模型在哪个 run 里登记了热部署）；收件 run 带 `reservationId` 与 `recordIds`（消费的那几条，对得上 `inbox.accepted` 的 `recordId`）；子 agent 带 `mode` / `maxIterations` / `seedMessages` / `systemFrom`，后台的再带 `backgroundId`（`bg-N`）。工具里发生的能力事实（任务清单、定时登记与取消、记忆写入）的 scope 带那次调用的 `toolCallId`——工具从执行上下文显式交给能力模块，不靠异步上下文；`agent.resource.changed` 对后台任务带 `toolCallId` 与 `triggeredBy`；`schedule.delivered` 带投进去的收件 `recordId`。没用 envelope 的 `correlation.causationId`：触发记录的 recordId 由观测线程分配，主线程拿不到。
 
 几类事实值得单说：
 

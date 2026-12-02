@@ -288,7 +288,7 @@ function sendTool(
       // 等不了就在发之前说：发出去了再说「等不了」，模型会以为要重发
       if (wait && watchInbox === undefined) return toolError("wait is not available here; send without wait and the reply arrives as a normal message");
       try {
-        const outcome = await sessions.send(params.to, params.message, params.reply_to === undefined ? {} : { replyTo: params.reply_to });
+        const outcome = await sessions.send(params.to, params.message, { toolCallId: ctx.toolCallId, ...(params.reply_to === undefined ? {} : { replyTo: params.reply_to }) });
         if (outcome.kind === "rejected") return toolError(`Not delivered (${outcome.reason}): ${outcome.detail}`);
         // `accepted` 时对方一定活着（没在跑的已经被叫起来了）
         if (!wait || watchInbox === undefined) return toolOk(`Delivered to ${params.to} as message ${outcome.ref}; it will read this when free.`);

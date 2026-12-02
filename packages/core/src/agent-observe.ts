@@ -11,6 +11,7 @@
 
 import type { AgentLifecyclePhase, RestoredReason } from "./agent.ts";
 import type { ResourceChange } from "./events.ts";
+import type { ToolCallRef } from "./messages.ts";
 import type { CapabilityFactDescriptor, CapabilityFactSink, ObservationFactProjection } from "./observability/fact-sink.ts";
 import type { ObservationCapturePolicy } from "./observability/types.ts";
 import { projectDecision, type Decision, type DecisionMemo, type DecisionPoint } from "./observability/decision.ts";
@@ -87,7 +88,8 @@ export type AgentFactBody =
   /** `text`：拼好的 system（只是引用，`content` 档才交给观测线程存成 blob）；没有 system 为 null。 */
   | { kind: "prompt_assembled"; sections: readonly PromptSectionStat[]; variables: readonly string[]; chars: number; text: string | null }
   /** `ResourceChange` 自带一个 `kind`（tool / skill / mcp …），与本联合的判别字段同名，所以整个嵌进 `change`。 */
-  | { kind: "resource_changed"; change: ResourceChange };
+  /** `startedBy`：后台任务是哪次工具调用起的（因果，2026-12-02）——attrs 的 `toolCallId` 与 `triggeredBy`（那次调用所在的 run）。 */
+  | { kind: "resource_changed"; change: ResourceChange; startedBy?: ToolCallRef };
 
 /**
  * `prompt.assembled` 里的一段。`carrier`：这段放在哪（`PromptSection.carrier`）——`messages` 的不在拼好的 system 里，
@@ -146,15 +148,18 @@ export function projectAgentFact(fact: AgentFact, policy: ObservationCapturePoli
         ...(policy === "content" && fact.text !== null ? { blobs: { text: fact.text } } : {}),
       };
     }
-    case "resource_changed":
+    case "resource_changed": {
+      // 后台任务：链回起它的那次工具调用（标识，metadata 档就记）
+      const by: Record<string, string> = fact.startedBy === undefined ? {} : { toolCallId: fact.startedBy.toolCallId, triggeredBy: fact.startedBy.runId };
       return {
         ...base,
         kind: "event",
         name: "agent.resource.changed",
         scope: {},
-        attributes: { kind: fact.change.kind, action: fact.change.action, source: fact.change.source },
-        body: { kind: fact.change.kind, action: fact.change.action, name: fact.change.name, source: fact.change.source },
+        attributes: { kind: fact.change.kind, action: fact.change.action, source: fact.change.source, ...by },
+        body: { kind: fact.change.kind, action: fact.change.action, name: fact.change.name, source: fact.change.source, ...by },
       };
+    }
   }
 }
 

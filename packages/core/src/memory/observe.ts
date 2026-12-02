@@ -106,6 +106,8 @@ export type MemoryFact =
       /** committed 的写入（create / replace / insert）：写成的整份内容与写之前的那份。只是引用，`content` 档才存成 blob。 */
       content?: string;
       before?: string;
+      /** 在工具里写的：那次调用（因果，2026-12-02）。投影进 scope，记录挂在那次调用上。 */
+      toolCallId?: string;
       occurredAt: number;
     }>
   | Readonly<{
@@ -216,7 +218,7 @@ export const memoryFactDescriptor: CapabilityFactDescriptor<MemoryFact> = {
       occurredAt: fact.occurredAt,
       kind: "event",
       name: `memory.mutation.${fact.outcome}`,
-      scope: {},
+      scope: fact.toolCallId === undefined ? {} : { toolCallId: fact.toolCallId },
       attributes,
       body,
       digests,

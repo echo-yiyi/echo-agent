@@ -220,7 +220,7 @@ export const DECISION_POINTS: Readonly<Record<string, Term>> = {
   "inbox.ingress": { zh: "投递受理", en: "inbox.ingress", tone: "neutral", hint: "一条投递收不收：Agent 正在收摊 / 丢了锁 / 还没就绪，或投递本身不合法就拒；同一个 dedupeKey 还没处理完就跳过（不再收一条）。收下的另有「收件」记录" },
   "inbox.poll": { zh: "收件轮询", en: "inbox.poll", tone: "neutral", hint: "每秒一拍看盘上有没有别人写进来的：这一拍为什么没扫。只记变化，忙着的那几十秒只有头一条" },
   "inbox.refresh": { zh: "收件刷新", en: "inbox.refresh", tone: "neutral", hint: "扫盘时没收进来的记录：读不出来、旧格式、或同一个 dedupeKey 正在 ack。按记录只记变化" },
-  "session.send": { zh: "发给会话", en: "session.send", tone: "neutral", hint: "发给另一段会话的消息没发出去：收件人不合法、没有这段会话、已经关了、或叫不起来；只记拒绝" },
+  "session.send": { zh: "发给会话", en: "session.send", tone: "neutral", hint: "发给另一段会话：没发出去是拒绝（收件人不合法、没有这段会话、已经关了、或叫不起来）；发出去了记放行，带 ref / recordId，对方的「收件」记录带的是同一个 ref" },
   "schedule.add": { zh: "建闹钟", en: "schedule.add", tone: "neutral", hint: "一条定时任务没建成：创建闸的六条，或 schedule_create 工具自己的前置校验；给模型的那句英文只在 content 档；只记拒绝" },
   "schedule.tick": { zh: "闹钟这一拍", en: "schedule.tick", tone: "neutral", hint: "定时器每秒一拍：上一拍还卡在投递上就跳过这一拍。只记变化，卡住的那一段只有头一条" },
   "schedule.fire": { zh: "闹钟到期", en: "schedule.fire", tone: "neutral", hint: "到期的这条投不投：周期任务欠着的那次超了窗就跳过欠账、对齐到下次；投进去的另有「闹钟投递」" },

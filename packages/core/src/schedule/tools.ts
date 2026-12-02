@@ -81,30 +81,30 @@ function createTool(ctx: AgentSchedule): ModelTool<{ prompt: string; at?: string
       },
       required: ["prompt"],
     },
-    async execute(params) {
+    async execute(params, call) {
       try {
         // 这三条前置校验与创建闸同属决定点 `SCHEDULE_ADD`（2026-12-02）：`refuseSchedule` 记决定、返回原样的错误，下面的 catch 照旧转成 error 结果
         const given = [params.at, params.every_seconds, params.cron].filter((v) => v !== undefined);
-        if (given.length !== 1) throw refuseSchedule(ctx, "bad_trigger", "Give exactly one of at / every_seconds / cron");
+        if (given.length !== 1) throw refuseSchedule(ctx, "bad_trigger", "Give exactly one of at / every_seconds / cron", {}, call.toolCallId);
         // 创建时刻用调度器自己的时钟：下次触发与状态都按它算，回显的才对得上（2026-11-17）
         const base = { id: newId(), prompt: params.prompt, createdAt: ctx.clock.now() };
         let schedule: Schedule;
         if (params.at !== undefined) {
           const at = Date.parse(params.at);
-          if (Number.isNaN(at)) throw refuseSchedule(ctx, "bad_time", `Unrecognized timestamp '${params.at}' (use ISO format)`, { scheduleKind: "at" });
+          if (Number.isNaN(at)) throw refuseSchedule(ctx, "bad_time", `Unrecognized timestamp '${params.at}' (use ISO format)`, { scheduleKind: "at" }, call.toolCallId);
           schedule = { ...base, kind: "at", at };
         } else if (params.every_seconds !== undefined) {
           // 非有限数（`"1h"` 这类字符串 → NaN，`1e400` → Infinity）此前绕过 60 秒下限闸、落盘成 `everyMs: null`，
           // 重启后每一拍都到期（review 2026-09-07）。在这里判形，闸那边同样按 fail-closed 写。
           const everyMs = Math.floor(Number(params.every_seconds) * 1000);
           if (!Number.isFinite(everyMs)) {
-            throw refuseSchedule(ctx, "bad_interval", `every_seconds must be a finite number of seconds (at least 60), got '${String(params.every_seconds)}'`, { scheduleKind: "every" });
+            throw refuseSchedule(ctx, "bad_interval", `every_seconds must be a finite number of seconds (at least 60), got '${String(params.every_seconds)}'`, { scheduleKind: "every" }, call.toolCallId);
           }
           schedule = { ...base, kind: "every", everyMs };
         } else {
           schedule = { ...base, kind: "cron", cron: params.cron! };
         }
-        await addSchedule(ctx, schedule);
+        await addSchedule(ctx, schedule, undefined, call.toolCallId);
         // 回显解析出来的规则与下次触发时刻（2026-11-17）：不带偏移的 at 按本地时区解析，模型要看得出是不是它想的那一刻
         const view = viewOf({ schedule, lastFiredAt: null }, ctx.clock.now());
         const next = view.nextFireAt === null ? "none within five years" : localIso(view.nextFireAt);
@@ -152,8 +152,8 @@ function cancelTool(ctx: AgentSchedule): ModelTool<{ id: string }> {
       properties: { id: { type: "string", description: "Schedule id" } },
       required: ["id"],
     },
-    async execute(params) {
-      const removed = await cancelSchedule(ctx, params.id);
+    async execute(params, call) {
+      const removed = await cancelSchedule(ctx, params.id, call.toolCallId);
       return removed ? toolOk(`Cancelled ${params.id}`) : toolError(`No schedule '${params.id}'`);
     },
   };

@@ -255,7 +255,8 @@ describe("send → getRun → render（completed）", () => {
     const page = await echo.observations.listRuns({ limit: 5 });
     const child = page.items.find((h) => h.source.kind === "subagent");
     expect(page.items.map((h) => h.runId).sort()).toEqual([child!.runId, user.runId].sort());
-    expect(child?.source).toEqual({ kind: "subagent", parentRunId: user.runId, parentToolCallId: "c1", background: false });
+    // 2026-12-02 起 run 头还带 mode / maxIterations 等（因果，见 observability-causation.test.ts）；这里只验链回派出它的调用
+    expect(child?.source).toMatchObject({ kind: "subagent", parentRunId: user.runId, parentToolCallId: "c1", background: false });
     expect(child?.status).toBe("completed");
     expect(child?.integrity).toBe("complete");
 
@@ -338,7 +339,7 @@ describe("send → getRun → render（completed）", () => {
       if (status !== "completed") await new Promise((r) => setTimeout(r, 20));
     }
     expect(status).toBe("completed");
-    expect(child).toEqual({ kind: "subagent", parentRunId: user.runId, parentToolCallId: "c1", background: true });
+    expect(child).toMatchObject({ kind: "subagent", parentRunId: user.runId, parentToolCallId: "c1", background: true, backgroundId: "bg-1" });
   });
 
 

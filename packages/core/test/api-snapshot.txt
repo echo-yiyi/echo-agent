@@ -749,9 +749,9 @@ type   SubmissionObservation
 type   TurnWorksetObservation
 
 == 入口 "./task" → src/task/public.ts ==
-符号 18（value 17 · type 1 · both 0）
+符号 19（value 17 · type 2 · both 0）
 
--- src/task/harness.ts (14) --
+-- src/task/harness.ts (15) --
 value  createTasks
 value  derive
 value  findCycle
@@ -761,6 +761,7 @@ value  listTasks
 value  loadTasks
 value  removeTask
 value  saveTasks
+type   TaskCall
 value  taskGraph
 type   TaskMap
 value  taskSnapshot
