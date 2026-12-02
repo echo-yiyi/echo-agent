@@ -14,7 +14,7 @@
     },
     "packages/base": {
       "name": "@echo-agent/base",
-      "version": "0.12.1",
+      "version": "0.13.0",
       "dependencies": {
         "@echo-agent/core": "workspace:*",
       },
@@ -25,7 +25,7 @@
     },
     "packages/cli": {
       "name": "echo-agent",
-      "version": "0.12.1",
+      "version": "0.13.0",
       "bin": {
         "echo-agent": "./bin/echo-agent.ts",
       },
@@ -42,7 +42,7 @@
     },
     "packages/coding": {
       "name": "@echo-agent/coding",
-      "version": "0.12.1",
+      "version": "0.13.0",
       "bin": {
         "echo-coding": "./bin/echo-coding.ts",
       },
@@ -59,7 +59,7 @@
     },
     "packages/core": {
       "name": "@echo-agent/core",
-      "version": "0.12.1",
+      "version": "0.13.0",
       "devDependencies": {
         "@types/bun": "latest",
         "typescript": "^5.7.0",
@@ -67,7 +67,7 @@
     },
     "packages/tools": {
       "name": "@echo-agent/tools",
-      "version": "0.12.1",
+      "version": "0.13.0",
       "dependencies": {
         "@echo-agent/base": "workspace:*",
         "@echo-agent/core": "workspace:*",
@@ -79,7 +79,7 @@
     },
     "packages/tui": {
       "name": "@echo-agent/tui",
-      "version": "0.12.1",
+      "version": "0.13.0",
       "dependencies": {
         "@earendil-works/pi-tui": "^0.84.3",
         "@echo-agent/base": "workspace:*",
@@ -104,11 +104,11 @@
 
     "@echo-agent/tui": ["@echo-agent/tui@workspace:packages/tui"],
 
-    "@types/bun": ["@types/bun@1.4.4", "", { "dependencies": { "bun-types": "1.4.4" } }, "sha512-9wkRDXUXK124pEnAutE6n/l18j+i9GC5IAHK8TmX/2nlySETmky0OU6yL5U8pW1AoKh++AN9auDCr647BfurjQ=="],
+    "@types/bun": ["@types/bun@1.4.5", "", { "dependencies": { "bun-types": "1.4.5" } }, "sha512-DpgwNI9z0L1S0gtb45QLCWgwCUcMLnsHYMJHQvpNj7erGiCGBvpggltAIeARrtobNMKMuy0UP7i56tKKgwFs/Q=="],
 
-    "@types/node": ["@types/node@26.6.6", "", { "dependencies": { "undici-types": "~8.9.0" } }, "sha512-MzQj+8Kx3XI40OmUAE6Qoh58ZMNstNNMwn2nfd3qWsfe7nDNSqJNzes4njhz6AHwrSHOffSLwXU6yb474Q4aog=="],
+    "@types/node": ["@types/node@26.6.11", "", { "dependencies": { "undici-types": "~8.9.0" } }, "sha512-uUyQ2XLEz+EXh34lmS3GhKrkqn/8FU7KUiKRpk347At2bmnMVWss45yz8b4FG/tUtmV1tV/+TVkITItPROyeeQ=="],
 
-    "bun-types": ["bun-types@1.4.4", "", { "dependencies": { "@types/node": "*", "undici-types": "*" } }, "sha512-yjrJh5oGX7mMPKGd19YXyIjmEuj4G4zNC30bs7PM9Az7NQ3ndF3j6hbeRdvJTRQEhJ/FYQwW0a2moweEi2hMxQ=="],
+    "bun-types": ["bun-types@1.4.5", "", { "dependencies": { "@types/node": "*", "undici-types": "*" } }, "sha512-ECHn+9dhL3wv0G6u0+7dQvrnaimXiRDxxerYBmhTaLyJEEuvTPWk2Fye3XIf5Y++JIIiHKfQw4Z7V5D8KuiXbg=="],
 
     "echo-agent": ["echo-agent@workspace:packages/cli"],
 
@@ -118,7 +118,7 @@
 
     "typescript": ["typescript@5.9.3", "", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw=="],
 
-    "undici-types": ["undici-types@8.12.4", "", {}, "sha512-GNCQH3MbVGB8OAVAoTiLH8pu4wx5Ni3DWKpnBzGj3WDsi8EwmK0aOVBooNEt+g5YL1eHPxcS9XUTouwFU6j1kQ=="],
+    "undici-types": ["undici-types@8.14.0", "", {}, "sha512-adaTpowOLjSeKhwA1+gEN/F8Bw/wmKH7Csw+01zmDB1TAYJ+COEn/Cfb9RXSUdssbZOdPBRvI6wOubXyzbiotQ=="],
 
     "@types/node/undici-types": ["undici-types@8.9.0", "", {}, "sha512-KTDyRTYX8sWmKXAikPHHSyc63CRPETMctyjKFupcC6OBLXT3xsN0e9aF7m+mIXutFWpUXuedtowG7iLOzp0kQg=="],
   }
