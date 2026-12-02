@@ -100,8 +100,21 @@ export async function spillToolResult(
   save: (file: string, text: string) => Promise<void>,
   opts: { readBack: boolean } = { readBack: true },
 ): Promise<AgentToolResult> {
+  if (!exceedsInline(result.content, limit)) return result;
+  return spillOversized(result, id, save, opts);
+}
+
+/**
+ * 已经判过超上限（`exceedsInline`）的结果直接外存。循环先判一次、结果同时给观测（`tool.execute` 的 `spilled`）
+ * 与这里用，不为观测再数一遍字（2026-12-02）。
+ */
+export async function spillOversized(
+  result: AgentToolResult,
+  id: string,
+  save: (file: string, text: string) => Promise<void>,
+  opts: { readBack: boolean } = { readBack: true },
+): Promise<AgentToolResult> {
   const text = result.content;
-  if (!exceedsInline(text, limit)) return result;
   const stored = text.length > TOOL_OUTPUT_MAX_STORED ? head(text, TOOL_OUTPUT_MAX_STORED) : text;
   let failure: string | null = null;
   try {

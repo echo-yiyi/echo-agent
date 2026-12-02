@@ -171,8 +171,12 @@ export class PermissionLedger {
  * 上一版 loop 里最后一个 else 默认代表 allow，策略返回 `{ kind: "bogus" }` 工具照样执行（实测）。
  * 现在：不是 allow / ask / deny 三者之一、ask/deny 缺 reason、根本不是对象，一律 deny（fail-closed）。
  * Agent 的 stage 与 loop 各验一次：loop 不信任任何 PermissionStage 实现。
+ *
+ * 非法的裁决一律换成同一个对象 `INVALID_VERDICT`，第二道验形遇到它原样放过（2026-12-02）：Agent 的 stage 先验过一次、
+ * 交给 loop 的就是它，loop 据对象身份认出「非法裁决」（决定点 `tool.permission` 的 `invalid_verdict`），不靠解析那句话。
  */
 export function normalizeVerdict(v: unknown): PermissionVerdict {
+  if (v === INVALID_VERDICT) return INVALID_VERDICT;
   if (typeof v === "object" && v !== null) {
     const kind = (v as { kind?: unknown }).kind;
     if (kind === "allow") return { kind: "allow" };
@@ -181,9 +185,11 @@ export function normalizeVerdict(v: unknown): PermissionVerdict {
       return { kind, reason };
     }
   }
-  // 理由是模型可见文本：英文、不带策略返回的原值（review 2026-09-07）
-  return { kind: "deny", reason: "authorization returned an invalid verdict (denied, fail-closed)" };
+  return INVALID_VERDICT;
 }
+
+/** 非法裁决换成的那一个拒绝。理由是模型可见文本：英文、不带策略返回的原值（review 2026-09-07）。 */
+export const INVALID_VERDICT: PermissionVerdict = Object.freeze({ kind: "deny", reason: "authorization returned an invalid verdict (denied, fail-closed)" });
 
 /** 参数里出现了冻不住的值：不能原样放行，只能拒（fail-closed）。 */
 export class UnfreezableParamsError extends Error {
