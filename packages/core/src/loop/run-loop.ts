@@ -18,7 +18,9 @@ import type { AgentOutcome } from "../events.ts";
 import { userMessage, type AgentMessage, type AssistantMessage } from "../messages.ts";
 import { createCompactor } from "../compaction/pipeline.ts";
 import { replyIdOf } from "./ids.ts";
-import { loopProbeFor, type LoopProbeFn } from "./observe.ts";
+import { loopProbeFor, REPLY_STOP, type LoopProbeFn } from "./observe.ts";
+import { hookFailuresOf } from "../hooks/runtime.ts";
+import { decide, type Decision } from "../observability/decision.ts";
 import { runTurn, type RunDeps } from "./run-turn.ts";
 import type { AgentContext, AgentLoopConfig, Emit, LoopDeps, LoopProbes, LoopResult, ReplySource, TurnCause } from "./types.ts";
 import type { StreamFn } from "../provider/types.ts";
@@ -129,11 +131,20 @@ export async function runLoop(deps: LoopDeps, first: ReplyInput): Promise<LoopRe
            人刚叫停的不问：stop hook 把它拉回来接着干，就等于中断没生效 */
         if (!reply.interrupted) {
           const verdict = await config.hooks.intercept({ type: "stop", iteration: reply.turns, finalText: reply.finalText }, config.hookContext);
+          // 这道门（`REPLY_STOP`，fail-open）每次交一个决定：拦下接着干 / 想拦但次数到顶 / hook 出错当它没说话 / 放行（不记）。
+          // hook 给的理由与出错原文进 note（只在 content 档）
+          const failed = hookFailuresOf(verdict);
+          const decided = (decision: Decision): void => runDeps.probe({ kind: "decision", decision });
+          const why = verdict.reason !== undefined ? { note: verdict.reason } : {};
           if (verdict.decision === "block" && stopContinuations < MAX_STOP_CONTINUATIONS) {
             stopContinuations += 1;
+            decided(decide({ point: REPLY_STOP, outcome: "reject", reason: "blocked", by: "hook", attrs: { continuation: stopContinuations, ...failed?.attrs }, ...why }));
             next = { source: "stop_hook", input: [userMessage(verdict.reason ?? "The task is not finished yet. Continue.", "harness")] };
             continue;
           }
+          if (verdict.decision === "block") decided(decide({ point: REPLY_STOP, outcome: "give_up", reason: "max_continuations", by: "hook", attrs: { continuation: stopContinuations, ...failed?.attrs }, ...why }));
+          else if (failed !== null) decided(decide({ point: REPLY_STOP, outcome: "degrade", reason: "hook_failed", by: "hook", attrs: failed.attrs, note: failed.note }));
+          else decided(decide({ point: REPLY_STOP, outcome: "pass" }));
         }
       }
 

@@ -44,9 +44,19 @@ export function compactionAttrs(reason: CompactionReason, numbers: CompactionNum
   return attrs;
 }
 
+/**
+ * 一次压缩里每个阶段的结局（2026-12-02，`context.compact` span 结束时带）：`applied`（采纳，上下文变了）/ `no_change`（阶段没改动）/
+ * `not_smaller`（自动或空闲压缩时改出来的不比原来小，没采纳）/ `failed`（阶段抛错，跳过它接着走）/
+ * `skipped_goal_met`（自动压缩已压到目标，后面的没轮到）/ `skipped_aborted`（被中止，后面的没轮到）。阶段名是标识，metadata 档就记。
+ */
+export type CompactionStageResult = Readonly<{
+  stage: string;
+  result: "applied" | "no_change" | "not_smaller" | "failed" | "skipped_goal_met" | "skipped_aborted";
+}>;
+
 export type CompactionFactBody =
   | { kind: "compaction_started"; reason: CompactionReason }
-  | { kind: "compaction_ended"; reason: CompactionReason; compaction: CompactionState; stages: readonly string[]; contextTokens: number }
+  | { kind: "compaction_ended"; reason: CompactionReason; compaction: CompactionState; stages: readonly string[]; results: readonly CompactionStageResult[]; contextTokens: number }
   /**
    * 带 `stage`：那个阶段抛错（流水线跳过它继续）；不带：整条跑完没有任何一段改动上下文。
    * 此前给壳的 `compactionFailed` 没人收（TUI 的 default 分支丢掉），观测也不记——压缩失败完全不可见。
@@ -84,6 +94,7 @@ export function projectCompactionFact(fact: CompactionFact, policy: ObservationC
       const body: Record<string, unknown> = {
         reason: fact.reason,
         stages: [...fact.stages],
+        stageResults: fact.results.map((r) => ({ stage: r.stage, result: r.result })),
         spans: fact.compaction.spans.map((s) => (content ? { from: s.from, to: s.to, summary: s.summary } : { from: s.from, to: s.to, summaryChars: s.summary?.length ?? 0 })),
         clearedBefore: fact.compaction.clearedBefore,
         contextTokens: fact.contextTokens,

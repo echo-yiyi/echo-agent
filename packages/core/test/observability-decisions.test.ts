@@ -544,6 +544,62 @@ test("userPromptSubmit：拦下是 input.userPromptSubmit 的拒绝（不再有 
   }
 });
 
+test("其余三种 hook（2026-12-02）：contextBeforeBuild 拦下 / 改写 / 出错，stop 拦下接着干 / 次数到顶 / 出错，各记一个决定；出错原文只在 content 档", async () => {
+  type Row = readonly [string, string, string];
+  type Case = Readonly<{ name: string; turns: ScriptedTurn[]; setup: (hooks: HookRuntime) => void; expected: readonly Row[]; failedHooks?: string; continuations?: readonly number[] }>;
+  const blocked: Row = ["reply.stop", "reject", "blocked"];
+  const cases: Case[] = [
+    { name: "cbb block", turns: [textTurn("不该到")], setup: (h) => void h.on("contextBeforeBuild", () => ({ decision: "block" as const, reason: "先别发" }), { id: "cbb" }), expected: [["turn.contextBeforeBuild", "reject", "blocked"]] },
+    { name: "cbb patch", turns: [textTurn("ok")], setup: (h) => void h.on("contextBeforeBuild", (e) => ({ patch: { messages: [...e.messages] } }), { id: "cbb" }), expected: [["turn.contextBeforeBuild", "rewrite", "patched"]] },
+    {
+      name: "cbb throws",
+      turns: [textTurn("ok")],
+      setup: (h) => void h.on("contextBeforeBuild", () => { throw new Error("cbb crashed at /secret"); }, { id: "cbb" }),
+      expected: [["turn.contextBeforeBuild", "degrade", "hook_failed"]],
+      failedHooks: "cbb",
+    },
+    {
+      name: "stop once",
+      turns: [textTurn("ok"), textTurn("ok2")],
+      setup: (h) => {
+        let n = 0;
+        h.on("stop", () => (n++ === 0 ? { decision: "block" as const, reason: "还没做完" } : undefined), { id: "stopper" });
+      },
+      expected: [blocked],
+      continuations: [1],
+    },
+    {
+      name: "stop always",
+      turns: [textTurn("1"), textTurn("2"), textTurn("3"), textTurn("4")],
+      setup: (h) => void h.on("stop", () => ({ decision: "block" as const, reason: "再来" }), { id: "stopper" }),
+      expected: [blocked, blocked, blocked, ["reply.stop", "give_up", "max_continuations"]],
+      continuations: [1, 2, 3, 3],
+    },
+    {
+      name: "stop throws",
+      turns: [textTurn("ok")],
+      setup: (h) => void h.on("stop", () => { throw new Error("stopper crashed at /secret"); }, { id: "stopper" }),
+      expected: [["reply.stop", "degrade", "hook_failed"]],
+      failedHooks: "stopper",
+    },
+  ];
+  for (const c of cases) {
+    for (const capture of ["metadata", "content"] as const) {
+      const { echo } = await echoWith({ turns: c.turns, capture });
+      c.setup(agentOf(echo).hooks);
+      const r = await echo.send("go");
+      const decided = (await recordsOf(echo, r.runId)).filter((e) => e.name === "decision" && (e.attributes.point === "turn.contextBeforeBuild" || e.attributes.point === "reply.stop"));
+      expect(decided.map((e) => [e.attributes.point, e.attributes.outcome, e.attributes.reason]), c.name).toEqual(c.expected.map((row) => [...row]));
+      expect(decided.every((e) => e.attributes.by === "hook"), c.name).toBe(true);
+      expect(decided[0]!.attributes.failedHooks, c.name).toBe(c.failedHooks);
+      if (c.continuations !== undefined) expect(decided.map((e) => e.attributes.continuation), c.name).toEqual([...c.continuations]);
+      // 出错原文可能带路径：metadata 档一个字都不带，content 档在 note 里
+      const body = JSON.stringify(decided.map((e) => e.body));
+      if (c.failedHooks !== undefined) expect(body.includes("/secret"), `${c.name} ${capture}`).toBe(capture === "content");
+    }
+  }
+});
+
 test("受理（2026-12-02）：请求被拒记 agent.request 的拒绝，入口在 method、原因是封闭码；给调用方的话不变，原话只在 content 档", async () => {
   let release: () => void = () => {};
   let started: () => void = () => {};

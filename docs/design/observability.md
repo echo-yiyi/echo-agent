@@ -24,7 +24,7 @@
 **待拍板 / 实施中。** 两条，本文只指过去、不复述：
 
 - [观测的公开线](../decisions/proposed/2026-09-07-observation-public-face.md)——B 已于 2026-09-07 拍板（读面与 extension 发口公开、写面内部），**未实现**；本文按实现前的现状写。**本文是那条记录说的「形态的家」**：接口形状在这里，取舍留在记录里。
-- [观测白盒化](../decisions/proposed/2026-11-03-observation-white-box.md)——2026-11-08 拍板、分期实施中。**已落地**：上下文的构成（§7「用了什么」：`prompt.assembled`、`context.built` 的 metadata 档、压缩判断）；正文存储（`content` 档下送进模型的 system / 视图 / 工具 schema 存成 blob，可逐字节还原，§4、§5）；面板与 `observe show --context` 里看得到这些（§6）；记忆后台的门与写进去的正文（§7）；决定点的原因码（按 [决定点交同一种 Decision](../decisions/implemented/2026-11-30-decision-points-one-record.md) 的机制，工具的几道门、模型重试、`preToolUse` / `postToolUse` / `userPromptSubmit` 三种 hook、受理与 admission、收件、定时都已补上，2026-12-02）。**还没有**：`contextBeforeBuild` / `stop` / `preCompact` 三种 hook 的决定、因果链、诊断入账。
+- [观测白盒化](../decisions/proposed/2026-11-03-observation-white-box.md)——2026-11-08 拍板、分期实施中。**已落地**：上下文的构成（§7「用了什么」：`prompt.assembled`、`context.built` 的 metadata 档、压缩判断）；正文存储（`content` 档下送进模型的 system / 视图 / 工具 schema 存成 blob，可逐字节还原，§4、§5）；面板与 `observe show --context` 里看得到这些（§6）；记忆后台的门与写进去的正文（§7）；决定点的原因码（按 [决定点交同一种 Decision](../decisions/implemented/2026-11-30-decision-points-one-record.md) 的机制，工具的几道门、模型重试、全部六种可拦截的 hook、受理与 admission、收件、定时都已补上，2026-12-02）。**还没有**：因果链、诊断入账。
 
 **验收判据（机器可判）。** 现有门，全部已绿，改这一层时它们必须仍绿：
 
@@ -183,8 +183,8 @@ Sequencer 的契约没变：一批几个 run 的记录与 RunIndex 在同一个�
 
 | 发口 | 模块 | 记什么 |
 |---|---|---|
-| 循环 | [loop/observe.ts](../../packages/core/src/loop/observe.ts#symbol=loopFactDescriptor) | run / reply / turn / attempt 四层（turn 开头带本轮的**实际菜单**与引出它的输入 `inputs`）、**每次调模型送进去的上下文**（`context.built`）、模型生成与流式增量、工具执行与进展、用量（含缓存命中）、**等人审批**（`permission.wait` span）；决定点：**工具的几道门**（`tool.lookup` / `tool.arguments` / `tool.preToolUse` / `tool.permission` / `tool.start` / `tool.postToolUse`）、**方言丢掉的调用**（`tool.parse`）、**模型调用失败之后怎么办**（`model.retry`：重试 / 放弃 / 撞窗应急压缩后再来 / run 已被停） |
-| 压缩 | [compaction/observe.ts](../../packages/core/src/compaction/observe.ts#symbol=compactionFactDescriptor) | 一次压缩的起止、**压缩失败**（某个阶段抛错被跳过，或整条流水线没有一段改动上下文）；决定点：**每次判断要不要压**（`context.compact`）。压缩阶段自己的模型调用记成 `context.built`（`purpose: "compaction"`） |
+| 循环 | [loop/observe.ts](../../packages/core/src/loop/observe.ts#symbol=loopFactDescriptor) | run / reply / turn / attempt 四层（turn 开头带本轮的**实际菜单**与引出它的输入 `inputs`）、**每次调模型送进去的上下文**（`context.built`）、模型生成与流式增量、工具执行与进展、用量（含缓存命中）、**等人审批**（`permission.wait` span）；决定点：**工具的几道门**（`tool.lookup` / `tool.arguments` / `tool.preToolUse` / `tool.permission` / `tool.start` / `tool.postToolUse`）、**方言丢掉的调用**（`tool.parse`）、**模型调用失败之后怎么办**（`model.retry`：重试 / 放弃 / 撞窗应急压缩后再来 / run 已被停）、**送模前的 contextBeforeBuild hook**（`turn.contextBeforeBuild`：拦下 / 改写 / 出错）、**收尾时的 stop hook**（`reply.stop`：拦下接着干 / 次数到顶 / 出错，2026-12-02） |
+| 压缩 | [compaction/observe.ts](../../packages/core/src/compaction/observe.ts#symbol=compactionFactDescriptor) | 一次压缩的起止、**压缩失败**（某个阶段抛错被跳过，或整条流水线没有一段改动上下文）；决定点：**每次判断要不要压**（`context.compact`；preCompact hook 出错时出错的 hook 在这次判断的 `failedHooks`）。span 结束带**每个阶段的结局**（`stageResults`：采纳 / 没改动 / 没变小没采纳 / 抛错 / 压到目标或被中止后没轮到，2026-12-02）。压缩阶段自己的模型调用记成 `context.built`（`purpose: "compaction"`） |
 | Agent 自身 | [agent-observe.ts](../../packages/core/src/agent-observe.ts#symbol=agentFactDescriptor) | **生命周期相位**迁移、**装备变更**（模型 / 思考档）、队列长度、**输入的去向**（`agent.input.accepted` / `returned`）、决定点：**userPromptSubmit 对一条输入判了什么**（`input.userPromptSubmit`）、**一个请求为什么被拒**（`agent.request`：入口在 `method`，原因是封闭码，给调用方的那句话不变、只进 content 档）、**这个 run 的 system 怎么拼成的**（`prompt.assembled`）、资源注册与卸载。**run 开头的整体状态**（`agent.state`）随 `run.started` 一起交出，由观测线程记 |
 | extension | [extension/observe.ts](../../packages/core/src/extension/observe.ts#symbol=extensionFactDescriptor) | 一代装上（每个 extension 提供了什么、依赖的服务实际连到了谁）/ 没装上（prepare 被拒或 apply 抛错并回滚）/ 卸下 / 卸载被拒 |
 | 记忆 | `memory/observe.ts` | 回忆（`memory.compose`，`reused` = 沿用会话里冻结的那份）、写入（`content` 档带写成的整份与写之前的那份，存成正文）、**跑了的提取怎么结束的**（`memory.extract.finished`）；决定点：**提取没跑的原因**（`memory.extract`）、**整理每层判了什么**（`memory.dream`） |

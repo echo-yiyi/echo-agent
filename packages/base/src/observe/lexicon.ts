@@ -217,6 +217,8 @@ export const DECISION_POINTS: Readonly<Record<string, Term>> = {
   "run.admission": { zh: "排队受理", en: "run.admission", tone: "neutral", hint: "一个 run 在 admission 被拒：关门之后提交的、或排着队被清掉的（收摊 / 丢锁）；source 是哪种 run" },
   "agent.request": { zh: "受理", en: "agent.request", tone: "neutral", hint: "一个请求（prompt、continue、steer、followUp、compact、reload、换装备、reset、watchInbox）现在收不收；入口在 method，只记拒绝" },
   "input.userPromptSubmit": { zh: "userPromptSubmit 钩子", en: "input.userPromptSubmit", tone: "neutral", hint: "一条用户输入进 transcript 之前的 hook：拦下、改了这句话，或 hook 自己出错而被当作没说话" },
+  "turn.contextBeforeBuild": { zh: "contextBeforeBuild 钩子", en: "turn.contextBeforeBuild", tone: "neutral", hint: "每次送模型之前对上下文的 hook：拦下（这次不发，run 以中止收场）、改了要送的消息，或 hook 自己出错而被当作没说话" },
+  "reply.stop": { zh: "stop 钩子", en: "reply.stop", tone: "neutral", hint: "run 要收尾时的 hook：说还没做完、让 run 接着干（continuation 是第几次），想拦但次数到顶照常收尾，或 hook 自己出错而被当作没说话" },
   "inbox.ingress": { zh: "投递受理", en: "inbox.ingress", tone: "neutral", hint: "一条投递收不收：Agent 正在收摊 / 丢了锁 / 还没就绪，或投递本身不合法就拒；同一个 dedupeKey 还没处理完就跳过（不再收一条）。收下的另有「收件」记录" },
   "inbox.poll": { zh: "收件轮询", en: "inbox.poll", tone: "neutral", hint: "每秒一拍看盘上有没有别人写进来的：这一拍为什么没扫。只记变化，忙着的那几十秒只有头一条" },
   "inbox.refresh": { zh: "收件刷新", en: "inbox.refresh", tone: "neutral", hint: "扫盘时没收进来的记录：读不出来、旧格式、或同一个 dedupeKey 正在 ack。按记录只记变化" },
@@ -338,6 +340,16 @@ export const DECISION_REASONS: Readonly<Record<string, Readonly<Record<string, T
     patched: { zh: "hook 改了这句话", en: "patched", tone: "info", hint: "userPromptSubmit hook 改了这句话，进 transcript 的是改后的；改动前后的话不进这条记录" },
     hook_failed: { zh: "hook 出错", en: "hook_failed", tone: "caution", hint: "userPromptSubmit hook 抛错或超时；这个点是 fail-open，当它没说话，原话照进 transcript" },
   },
+  "turn.contextBeforeBuild": {
+    blocked: { zh: "hook 拦下", en: "blocked", tone: "caution", hint: "contextBeforeBuild hook 拦下了这次送模，这一轮没发，run 以中止收场" },
+    patched: { zh: "hook 改了上下文", en: "patched", tone: "info", hint: "contextBeforeBuild hook 改了要送的消息，送出去的是改后的；改动前后的消息不进这条记录" },
+    hook_failed: { zh: "hook 出错", en: "hook_failed", tone: "caution", hint: "contextBeforeBuild hook 抛错或超时；这个点是 fail-open，当它没说话，照原样送" },
+  },
+  "reply.stop": {
+    blocked: { zh: "hook 要接着干", en: "blocked", tone: "caution", hint: "stop hook 说还没做完，run 开一条 stop_hook 回应接着干；hook 给的理由在 note" },
+    max_continuations: { zh: "接着干到顶了", en: "max_continuations", tone: "caution", hint: "stop hook 还想拦，但接着干的次数已到上限，run 照常收尾" },
+    hook_failed: { zh: "hook 出错", en: "hook_failed", tone: "caution", hint: "stop hook 抛错或超时；这个点是 fail-open，当它没说话，run 照常收尾" },
+  },
   "tool.parse": {
     bad_json: { zh: "参数不可解析", en: "bad_json", tone: "caution", hint: "参数的 JSON 解析不了，这个调用被丢掉" },
     no_name: { zh: "没有名字", en: "no_name", tone: "caution", hint: "到流结束都没有工具名，这个调用被丢掉" },
@@ -355,7 +367,7 @@ export const DECISION_REASONS: Readonly<Record<string, Readonly<Record<string, T
     no_stage: { zh: "没有压缩阶段", en: "no_stage", tone: "neutral", hint: "没注册任何压缩阶段，压不了" },
     no_window: { zh: "模型没标窗口", en: "no_window", tone: "neutral", hint: "模型目录里没标上下文窗口，自动压缩判不了线" },
     cooldown: { zh: "上次压完仍在线上", en: "cooldown", tone: "neutral", hint: "上次压完还在触发线上，等上下文再涨一截才重试" },
-    hook_blocked: { zh: "hook 拦下", en: "hook_blocked", tone: "neutral", hint: "preCompact hook 拦下了这次压缩" },
+    hook_blocked: { zh: "hook 拦下", en: "hook_blocked", tone: "neutral", hint: "preCompact hook 拦下了这次压缩；preCompact 出错（fail-open，照常判）时出错的 hook 在这次判断的 failedHooks 里" },
     run: { zh: "开压", en: "run", tone: "info", hint: "过了触发线（或是手动 / 撞窗应急），开始压缩" },
   },
   "memory.extract": {

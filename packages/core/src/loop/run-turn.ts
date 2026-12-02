@@ -45,6 +45,7 @@ import {
   TOOL_POST_TOOL_USE,
   TOOL_PRE_TOOL_USE,
   TOOL_START,
+  TURN_CONTEXT_BEFORE_BUILD,
   type LoopProbeFn,
 } from "./observe.ts";
 import type { AgentLoopConfig, AttemptResult, Emit, LoopDeps, TurnCause, TurnResult } from "./types.ts";
@@ -296,9 +297,20 @@ async function callModel(deps: RunDeps, turnId: string, attempt: number, workset
   }
   if (hooks.has("contextBeforeBuild")) {
     const r = await hooks.intercept({ type: "contextBeforeBuild", messages: working }, config.hookContext);
+    // 这道门（`TURN_CONTEXT_BEFORE_BUILD`，fail-open）每次交一个决定：拦下 / 改了消息 / hook 出错当它没说话 / 放行（不记）。
+    // hook 给的理由与出错原文进 note（只在 content 档）；改动前后的消息是正文，不进决定
+    const failed = hookFailuresOf(r);
+    const attrs = { attempt, ...failed?.attrs };
+    const decided = (decision: Decision): void => deps.probe({ kind: "decision", decision }, turnId);
     // block = 这个 attempt 不发：没有 assistant 消息可挂，什么都没说过账本里就不该有一条
-    if (r.decision === "block") return { kind: "blocked", ...(r.reason !== undefined ? { reason: r.reason } : {}) };
+    if (r.decision === "block") {
+      decided(decide({ point: TURN_CONTEXT_BEFORE_BUILD, outcome: "reject", reason: "blocked", by: "hook", attrs, ...(r.reason !== undefined ? { note: r.reason } : {}) }));
+      return { kind: "blocked", ...(r.reason !== undefined ? { reason: r.reason } : {}) };
+    }
     hookMarks.contextBeforeBuild = r.event.messages === working ? "kept" : "patched";
+    if (hookMarks.contextBeforeBuild === "patched") decided(decide({ point: TURN_CONTEXT_BEFORE_BUILD, outcome: "rewrite", reason: "patched", by: "hook", attrs, ...(failed !== null ? { note: failed.note } : {}) }));
+    else if (failed !== null) decided(decide({ point: TURN_CONTEXT_BEFORE_BUILD, outcome: "degrade", reason: "hook_failed", by: "hook", attrs, note: failed.note }));
+    else decided(decide({ point: TURN_CONTEXT_BEFORE_BUILD, outcome: "pass", attrs }));
     working = r.event.messages;
   }
 

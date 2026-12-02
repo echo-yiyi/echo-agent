@@ -114,10 +114,21 @@ describe("循环事实逐 kind 固定投影（metadata 档）", () => {
     const start = projectCompactionFact({ kind: "compaction_started", reason: "auto", runId: "run:t", at: 1_009 }, "metadata")!;
     expect([start.kind, start.name]).toEqual(["span_start", "context.compact"]);
     const end = projectCompactionFact(
-      { kind: "compaction_ended", reason: "auto", compaction: { spans: [{ from: 0, to: 2, summary: "s" }], clearedBefore: 0 } as never, stages: ["summary"], contextTokens: 12, runId: "run:t", at: 1_010 },
+      {
+        kind: "compaction_ended",
+        reason: "auto",
+        compaction: { spans: [{ from: 0, to: 2, summary: "s" }], clearedBefore: 0 } as never,
+        stages: ["summary"],
+        results: [{ stage: "clear", result: "no_change" }, { stage: "summary", result: "applied" }],
+        contextTokens: 12,
+        runId: "run:t",
+        at: 1_010,
+      },
       "metadata",
     )!;
     expect([end.kind, end.name, end.attributes]).toEqual(["span_end", "context.compact", { reason: "auto", changed: true }]);
+    // 每个阶段的结局是标识，metadata 档就带
+    expect((end.body as { stageResults?: unknown }).stageResults).toEqual([{ stage: "clear", result: "no_change" }, { stage: "summary", result: "applied" }]);
     expect(JSON.stringify(end.body)).not.toContain('"summary":"s"'); // metadata 档只有摘要字数，没有正文
     const res = projectAgentFact({ kind: "resource_changed", change: { kind: "tool", action: "added", name: "x", source: "test" }, at: 1_013 }, "metadata")!;
     expect([res.kind, res.name, res.attributes, res.body]).toEqual(["event", "agent.resource.changed", { kind: "tool", action: "added", source: "test" }, { kind: "tool", action: "added", name: "x", source: "test" }]);

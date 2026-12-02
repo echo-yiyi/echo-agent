@@ -64,6 +64,18 @@ export const TOOL_START = { id: "tool.start", reasons: ["aborted", "interrupted"
 export const TOOL_POST_TOOL_USE = { id: "tool.postToolUse", reasons: ["blocked", "patched", "bad_patch", "hook_failed"], pass: "drop" } as const satisfies DecisionPoint;
 /** 方言把模型要的一个调用丢了：参数 JSON 不可解析、到最后都没有名字、无主的片段。它不进定稿、也就不进 transcript。 */
 export const TOOL_PARSE = { id: "tool.parse", reasons: ["bad_json", "no_name", "orphan_fragment"], pass: "drop" } as const satisfies DecisionPoint;
+/**
+ * contextBeforeBuild hook（fail-open）对这次送模前的上下文判了什么（2026-12-02）：拒绝 · `blocked`（这个 attempt 不发，
+ * run 以中止收场）；改写 · `patched`（改了要送的消息）；降级 · `hook_failed`（hook 出错，当它没说话）。放行不记——
+ * 送出去的有 `context.built`。attrs 带 `attempt`；出错的 hookId 在 `failedHooks`，hook 给的理由与出错原文进 note。
+ */
+export const TURN_CONTEXT_BEFORE_BUILD = { id: "turn.contextBeforeBuild", reasons: ["blocked", "patched", "hook_failed"], pass: "drop" } as const satisfies DecisionPoint;
+/**
+ * stop hook（fail-open）在 run 要收尾时判了什么（2026-12-02）：拒绝 · `blocked`（hook 说还没做完，run 开一条 `stop_hook`
+ * 回应接着干；attrs 的 `continuation` 是第几次）；放弃 · `max_continuations`（hook 还想拦，但接着干的次数已到上限，照常收尾）；
+ * 降级 · `hook_failed`（hook 出错，当它没说话）。放行不记——收尾有 `run.closed`。hook 给的理由与出错原文进 note。
+ */
+export const REPLY_STOP = { id: "reply.stop", reasons: ["blocked", "max_continuations", "hook_failed"], pass: "drop" } as const satisfies DecisionPoint;
 
 /**
  * 一次模型调用失败之后怎么办（只在失败后才判，没有放行这一支）。reason 是**为什么走这一支**，失败那次的错误码在
@@ -80,7 +92,7 @@ export const MODEL_RETRY = {
 } as const satisfies DecisionPoint;
 
 /** 循环声明的全部决定点（公开读面 `DECISION_POINTS` 从这里汇总）。 */
-export const LOOP_DECISION_POINTS: readonly DecisionPoint[] = [TOOL_LOOKUP, TOOL_ARGUMENTS, TOOL_PRE_TOOL_USE, TOOL_PERMISSION, TOOL_START, TOOL_POST_TOOL_USE, TOOL_PARSE, MODEL_RETRY];
+export const LOOP_DECISION_POINTS: readonly DecisionPoint[] = [TOOL_LOOKUP, TOOL_ARGUMENTS, TOOL_PRE_TOOL_USE, TOOL_PERMISSION, TOOL_START, TOOL_POST_TOOL_USE, TOOL_PARSE, MODEL_RETRY, TURN_CONTEXT_BEFORE_BUILD, REPLY_STOP];
 
 /** 固定 span 名。四层里 run 是边界（`ObservationRuntime` 发），其余三层各是一对 span；模型生成与工具执行各一对。 */
 export const SPAN_REPLY_EXECUTE = "reply.execute";

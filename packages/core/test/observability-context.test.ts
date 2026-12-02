@@ -271,6 +271,47 @@ test("压缩每判一次交一个 context.compact 决定：没阶段 / 没窗口
   }
 });
 
+test("preCompact 出错（2026-12-02）：fail-open、照常判；不另开点，出错的 hook 进这次 context.compact 决定的 failedHooks，原文进 note", async () => {
+  const noop: CompactionStage = { name: "noop", order: 1, run: () => null };
+  const cases: [string, (h: HookRuntime) => void, string, string | undefined][] = [
+    ["throw", (h) => void h.on("preCompact", () => { throw new Error("pc crashed at /secret"); }, { id: "pc" }), "rewrite:run", "pc"],
+    ["block", (h) => void h.on("preCompact", () => ({ decision: "block" as const }), { id: "pc" }), "skip:hook_blocked", undefined],
+  ];
+  for (const [name, setup, expected, failedHooks] of cases) {
+    const { deps, compactionFacts } = compactionDeps({ stages: [noop], window: 20_000 });
+    setup(deps.config.hooks as HookRuntime);
+    await runCompaction(deps, { reason: "auto", anchor: null });
+    const decisions = compactionFacts.flatMap((f) => (f.kind === "decision" ? [f.decision] : []));
+    expect(decisions.map((d) => `${d.outcome}:${d.reason ?? ""}`), name).toEqual([expected]);
+    expect(decisions[0]!.attrs?.failedHooks, name).toBe(failedHooks);
+    if (failedHooks !== undefined) expect(decisions[0]!.note, name).toContain("/secret");
+  }
+});
+
+test("压缩逐阶段的结局（2026-12-02）：span 结束带上每个阶段——没改动 / 抛错 / 没变小没采纳 / 采纳 / 压到目标后没轮到", async () => {
+  const messages = [userMessage("x".repeat(40_000)), userMessage("y")];
+  const stages: CompactionStage[] = [
+    { name: "same", order: 1, run: (input) => input.state },
+    { name: "nothing", order: 2, run: () => null },
+    { name: "boom", order: 3, run: () => { throw new Error("stage crashed"); } },
+    { name: "grow", order: 4, run: () => ({ spans: [{ from: 1, to: 2, summary: "比原文长得多的摘要".repeat(10) }], clearedBefore: 0 }) },
+    { name: "shrink", order: 5, run: () => ({ spans: [{ from: 0, to: 1, summary: "短" }], clearedBefore: 0 }) },
+    { name: "after", order: 6, run: () => { throw new Error("压到目标之后不该轮到"); } },
+  ];
+  const { deps, compactionFacts } = compactionDeps({ stages, window: 20_000, messages });
+  await runCompaction(deps, { reason: "auto", anchor: null });
+  const ended = compactionFacts.find((f): f is Extract<CompactionFact, { kind: "compaction_ended" }> => f.kind === "compaction_ended")!;
+  expect(ended.results.map((r) => `${r.stage}:${r.result}`)).toEqual([
+    "same:no_change",
+    "nothing:no_change",
+    "boom:failed",
+    "grow:not_smaller",
+    "shrink:applied",
+    "after:skipped_goal_met",
+  ]);
+  expect(ended.stages).toEqual(["shrink"]);
+});
+
 test("压缩阶段自己的那次模型调用也记 context.built（purpose compaction、哪个阶段、送了什么）", async () => {
   const summary: CompactionStage = {
     name: "my-summary",

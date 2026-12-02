@@ -21,7 +21,8 @@ import {
   DEFAULT_RESERVE_TOKENS,
   TOOL_RESULTS_STAGE,
 } from "./types.ts";
-import { CONTEXT_COMPACT, compactionAttrs, probeCompaction } from "./observe.ts";
+import { CONTEXT_COMPACT, compactionAttrs, probeCompaction, type CompactionStageResult } from "./observe.ts";
+import { hookFailuresOf } from "../hooks/runtime.ts";
 import { decide, type Decision } from "../observability/decision.ts";
 import { loopProbeFor } from "../loop/observe.ts";
 import { estimateText, estimateTokens, buildWorkingMessages, measureContext, normalizeCompaction, prefixEstimate, sameCompaction, type ContextAnchor } from "./view.ts";
@@ -255,22 +256,31 @@ export async function runCompaction(
   const notify = async (event: Parameters<typeof config.hooks.notify>[0]): Promise<void> => {
     if (viaHooks) await config.hooks.notify(event, config.hookContext);
   };
+  // preCompact 是 fail-open：hook 出错当它没说话、照常判。拦下已是这道门的一支（hook_blocked）；出错不另开点，
+  // 出错的 hookId 进这次判断的 attrs（`failedHooks`），出错原文进 note（只在 content 档）——一次判断仍只有一条决定
+  let preFailed: ReturnType<typeof hookFailuresOf> = null;
   if (viaHooks) {
     const pre = await config.hooks.intercept({ type: "preCompact", reason }, config.hookContext);
+    preFailed = hookFailuresOf(pre);
     if (pre.decision === "block") {
-      evaluated(decide({ point: CONTEXT_COMPACT, outcome: "skip", reason: "hook_blocked", by: "hook", attrs }));
+      evaluated(decide({ point: CONTEXT_COMPACT, outcome: "skip", reason: "hook_blocked", by: "hook", attrs: { ...attrs, ...preFailed?.attrs }, ...(preFailed !== null ? { note: preFailed.note } : {}) }));
       return null;
     }
   }
 
-  evaluated(decide({ point: CONTEXT_COMPACT, outcome: "rewrite", reason: "run", attrs }));
+  evaluated(decide({ point: CONTEXT_COMPACT, outcome: "rewrite", reason: "run", attrs: { ...attrs, ...preFailed?.attrs }, ...(preFailed !== null ? { note: preFailed.note } : {}) }));
   probeCompaction(observe, where, { kind: "compaction_started", reason });
   await emit({ type: "compaction_start", reason });
   let state = context.compaction;
   const applied: string[] = [];
-  for (const stage of stages) {
-    if (signal.aborted) break;
-    if (reason === "auto" && used <= budget.goal) break;
+  // 每个阶段的结局（2026-12-02，只给观测）：采纳 / 没改动 / 没变小没采纳 / 抛错 / 没轮到（压到目标了、或被中止）
+  const results: CompactionStageResult[] = [];
+  for (const [i, stage] of stages.entries()) {
+    const notReached = signal.aborted ? "skipped_aborted" : reason === "auto" && used <= budget.goal ? "skipped_goal_met" : null;
+    if (notReached !== null) {
+      for (const rest of stages.slice(i)) results.push({ stage: rest.name, result: notReached });
+      break;
+    }
     let next: CompactionState | null;
     try {
       next = await stage.run(
@@ -286,21 +296,32 @@ export async function runCompaction(
         },
         signal,
       );
-      if (next === null) continue;
+      if (next === null) {
+        results.push({ stage: stage.name, result: "no_change" });
+        continue;
+      }
       next = normalizeCompaction(context.messages, next);
     } catch (e) {
+      results.push({ stage: stage.name, result: "failed" });
       probeCompaction(observe, where, { kind: "compaction_failed", reason, stage: stage.name, message: errText(e) });
       await notify({ type: "compactionFailed", reason, stage: stage.name, message: errText(e) });
       // compactionFailed 在官方产品里没人收（TUI 不显示、观测层不记）：再发一条壳与 serve 端都认的通用错误通知
       await notify({ type: "notification", kind: "error", message: `[compaction_stage_failed] ${stage.name}: ${errText(e)}` });
       continue;
     }
-    if (sameCompaction(next, state)) continue;
+    if (sameCompaction(next, state)) {
+      results.push({ stage: stage.name, result: "no_change" });
+      continue;
+    }
     // 自动触发的只采纳让上下文变小的：清掉一条很短的工具结果，占位可能比原文还长（2026-11-13）。
     // 手动是用户要的、应急要一步到位，照旧采纳
-    if ((reason === "auto" || reason === "idle") && raw(next) >= raw(state)) continue;
+    if ((reason === "auto" || reason === "idle") && raw(next) >= raw(state)) {
+      results.push({ stage: stage.name, result: "not_smaller" });
+      continue;
+    }
     state = next;
     applied.push(stage.name);
+    results.push({ stage: stage.name, result: "applied" });
     // 同一把尺子：字符估乘校准比、加固定开销，与触发时的 usage 同量纲
     used = Math.ceil(raw(state) * calibration) + overhead;
   }
@@ -312,7 +333,7 @@ export async function runCompaction(
     await notify({ type: "compactionFailed", reason, message: "no compaction stage changed the context" });
     await notify({ type: "notification", kind: "error", message: "[compaction_stage_failed] no compaction stage changed the context" });
   }
-  probeCompaction(observe, where, { kind: "compaction_ended", reason, compaction: state, stages: applied, contextTokens: used });
+  probeCompaction(observe, where, { kind: "compaction_ended", reason, compaction: state, stages: applied, results, contextTokens: used });
   await emit({ type: "compaction_end", reason, compaction: state, stages: applied, contextTokens: used });
   if (changed) await notify({ type: "postCompact", reason, compaction: state, stages: applied });
   const floorAfter: CompactionFloor | null = budget.window !== null && used >= budget.target ? { tokens: used, window: budget.window } : null;
