@@ -10,6 +10,7 @@
 // 它不是 public AgentEvent、不是 Extension ABI、不是第二套状态机。
 
 import type { ObservationCapturePolicy, ObservationRecordKind } from "./types.ts";
+import type { DecisionMemo } from "./decision.ts";
 
 /** descriptor 投影出的 scope：envelope scope 的子集（`runtimeId` 由观测线程盖，不由 producer 给）。 */
 export type ObservationFactScope = Readonly<{
@@ -54,8 +55,11 @@ export interface CapabilityFactSink<T> {
 
 export type CapabilityFactDescriptor<T> = Readonly<{
   instrumentation: Readonly<{ name: string; version: string }>;
-  /** 按 capture policy 把领域事实投成固定 name/kind/attributes/body；返回 null = 该 policy 下不生成记录。 */
-  project(fact: T, policy: ObservationCapturePolicy): ObservationFactProjection | null;
+  /**
+   * 按 capture policy 把领域事实投成固定 name/kind/attributes/body；返回 null = 该 policy 下不生成记录。
+   * `memo`：这个 sink 自己的决定点去重状态（`repeat: "on_change"`），有决定点的 descriptor 原样交给 `projectDecision`。
+   */
+  project(fact: T, policy: ObservationCapturePolicy, memo?: DecisionMemo): ObservationFactProjection | null;
 }>;
 
 const NOOP: CapabilityFactSink<unknown> = Object.freeze({ offer(): void {} });
@@ -99,6 +103,8 @@ function runIdOf(raw: unknown): string | undefined {
 export function factSinkToThread<T>(descriptor: CapabilityFactDescriptor<T>, ctx: ThreadFactSinkContext): CapabilityFactSink<T> {
   const project = descriptor.project;
   const { capturePolicy, now, scope: supply, handoff } = ctx;
+  // 决定点的去重状态（`repeat: "on_change"`）：每个 sink 一份，跟着 sink 活
+  const memo: DecisionMemo = new Map();
   return {
     offer(fact: T): void {
       const at = now();
@@ -117,7 +123,7 @@ export function factSinkToThread<T>(descriptor: CapabilityFactDescriptor<T>, ctx
       }
       let p: ObservationFactProjection | null;
       try {
-        p = project(fact, capturePolicy);
+        p = project(fact, capturePolicy, memo);
       } catch {
         handoff.failed(at, runIdOf(raw));
         return;

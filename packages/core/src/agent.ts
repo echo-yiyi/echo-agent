@@ -47,6 +47,7 @@ import { AGENT_REQUEST, agentFactDescriptor, INPUT_USER_PROMPT_SUBMIT, probeAgen
 /** 接不接新工作的那份判据拒了：原因码与给调用方的那句话（`Agent.refuseWorkReason`）。 */
 type WorkRefusal = Readonly<{ reason: "busy" | "inbox_pending" | "inbox_failed" | "lease_lost" | "stopping" | "stopped" | "not_running" | "no_responder"; text: string }>;
 import { hookFailuresOf } from "./hooks/runtime.ts";
+import { INBOX_INGRESS, INBOX_POLL } from "./inbox/observe.ts";
 import type { ObservationValue, RuntimePhase, SubloopRunSource } from "./observability/types.ts";
 import type { ObservableStateInput } from "./observability/worker-protocol.ts";
 import { HookRuntime, type HookContext, type HookOrigin, type LifecycleEventListener } from "./hooks/runtime.ts";
@@ -1456,7 +1457,12 @@ export class Agent {
    */
   private async acceptInboxRecord(request: DurableDeliveryRequest, opts: { internal: boolean }): Promise<DurableDeliveryResult> {
     const gate = this.ingressGate(opts.internal);
-    if (gate !== null) return gate;
+    if (gate !== null) {
+      // 生命周期闸拒了这条投递（`INBOX_INGRESS`）：原码换成决定点的原因；给调用方的结果不变
+      const reason = gate.reason === "lease-lost" ? "lease_lost" : gate.reason === "stopping" ? "stopping" : gate.reason === "runtime-disposed" ? "stopped" : "not_ready";
+      probeAgent(this.agentProbeNow(), { kind: "decision", decision: decide({ point: INBOX_INGRESS, outcome: "reject", reason, attrs: { via: "deliver" } }) });
+      return gate;
+    }
     let accepted: Promise<DurableDeliveryResult>;
     try {
       accepted = this.inbox.accept(request) as Promise<DurableDeliveryResult>;
@@ -1587,8 +1593,14 @@ export class Agent {
    * 失败只报诊断：一次读盘失败不该把一个健康的 agent 掀翻，下一拍还会再来。
    */
   private async pollInbox(): Promise<void> {
-    if (this.phase !== "running" || this.activeRun !== undefined || this.userRunPending || this.inboxTicketOutstanding) return;
-    if (this.inboxFailure !== null) return;
+    // 这一拍扫不扫（`INBOX_POLL`）：每拍都交一个决定，跳过或放行；点声明了只记变化，所以忙着的那几十秒只有头一条
+    const skip = (reason: "not_running" | "busy" | "inbox_pending" | "inbox_failed"): void =>
+      probeAgent(this.agentProbeNow(), { kind: "decision", decision: decide({ point: INBOX_POLL, outcome: "skip", reason }) });
+    if (this.phase !== "running") return skip("not_running");
+    if (this.activeRun !== undefined || this.userRunPending) return skip("busy");
+    if (this.inboxTicketOutstanding) return skip("inbox_pending");
+    if (this.inboxFailure !== null) return skip("inbox_failed");
+    probeAgent(this.agentProbeNow(), { kind: "decision", decision: decide({ point: INBOX_POLL, outcome: "pass" }) });
     try {
       const found = await this.inbox.refresh();
       if (found > 0 && this.autoConsumeInbox) await this.consumeInbox();
@@ -3046,7 +3058,15 @@ export class Agent {
    * Host-internal：装配层（热部署的 reload / requestReload）也经它记，因为那几种拒绝在 `createEcho` 里判。
    */
   noteRequestRefused(method: string, reason: RequestRefusalReason, text: string, attrs: Readonly<Record<string, string>> = {}): void {
-    probeAgent(this.agentProbeNow(), { kind: "decision", decision: decide({ point: AGENT_REQUEST, outcome: "reject", reason, attrs: { ...attrs, method }, note: text }) });
+    this.noteDecision(decide({ point: AGENT_REQUEST, outcome: "reject", reason, attrs: { ...attrs, method }, note: text }));
+  }
+
+  /**
+   * 装配层的部件判出的决定（会话面的 `SESSION_SEND`）交到 Agent 的探针上：记成 run 之外的活动。
+   * Host-internal：那些部件没有自己的探针，`createEcho` 把它们的 `decided` 出口接到这里。同步、不抛。
+   */
+  noteDecision(decision: Decision): void {
+    probeAgent(this.agentProbeNow(), { kind: "decision", decision });
   }
 
   /**

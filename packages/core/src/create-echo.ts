@@ -575,6 +575,8 @@ export async function createEcho(opts: CreateEchoOptions): Promise<Echo> {
   const sessions = new EchoSessions({
     root: new FileDir(sessionsRoot),
     storeFor: (id) => new FileDir(sessionDirOf(id)),
+    // 发消息被拒（`SESSION_SEND`）记到本 Agent 的探针上
+    decided: (d) => agent.noteDecision(d),
     // 「活着」= 锁合法 **且** 持有者还在（2026-09-09 拍板加 pid 探针，review 2026-09-07 #90；2026-11-15 改看心跳）。
     // 会话面拿这个判「直投还是叫醒」：崩溃留下的锁若算活着，发给它的消息就躺在没人读的 inbox 里，工具还回「它会读」。
     // 「还在」与锁接管同一个判法：心跳没过期，且不是「本机、pid 查无此号」。

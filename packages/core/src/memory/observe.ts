@@ -15,7 +15,7 @@
 
 import type { CapabilityFactDescriptor, ObservationFactProjection } from "../observability/fact-sink.ts";
 import type { ObservationCapturePolicy } from "../observability/types.ts";
-import { projectDecision, type Decision, type DecisionPoint } from "../observability/decision.ts";
+import { projectDecision, type Decision, type DecisionMemo, type DecisionPoint } from "../observability/decision.ts";
 
 export type MemoryOperation = "create" | "replace" | "insert" | "delete" | "rename";
 
@@ -147,7 +147,7 @@ export const MEMORY_INSTRUMENTATION = { name: "echo.memory", version: "2" } as c
 /** Memory 的 descriptor：project 是纯函数。 */
 export const memoryFactDescriptor: CapabilityFactDescriptor<MemoryFact> = {
   instrumentation: MEMORY_INSTRUMENTATION,
-  project(fact: MemoryFact, policy: ObservationCapturePolicy): ObservationFactProjection | null {
+  project(fact: MemoryFact, policy: ObservationCapturePolicy, memo?: DecisionMemo): ObservationFactProjection | null {
     if (policy === "off") return null;
     const content = policy === "content";
     if (fact.kind === "compose") {
@@ -162,7 +162,7 @@ export const memoryFactDescriptor: CapabilityFactDescriptor<MemoryFact> = {
       };
     }
     // run 之外的活动：空 scope，链回 run 靠决定里的 triggeredBy / startedRunId
-    if (fact.kind === "decision") return projectDecision(fact.decision, { occurredAt: fact.occurredAt, scope: {} }, policy);
+    if (fact.kind === "decision") return projectDecision(fact.decision, { occurredAt: fact.occurredAt, scope: {} }, policy, memo);
     if (fact.kind === "extract_finished") {
       const reason: Record<string, string> = fact.reasonCode === undefined ? {} : { reasonCode: fact.reasonCode };
       const attributes: Record<string, string | number | boolean> = { outcome: fact.outcome, written: fact.written, runId: fact.extractRunId, from: fact.from, to: fact.to, ...reason };

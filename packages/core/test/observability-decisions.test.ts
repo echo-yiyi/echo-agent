@@ -14,7 +14,7 @@ import { createProvider } from "../src/provider/models.ts";
 import { createProviderStreams } from "../src/provider/dialect.ts";
 import { FAKE_MODEL, errorTurn, scriptedDialect, scriptedStreamFn, textTurn, toolTurn, type ScriptedTurn } from "../src/testing.ts";
 import { HookRuntime } from "../src/hooks/runtime.ts";
-import { defaultConvertToLlm, userMessage } from "../src/messages.ts";
+import { defaultConvertToLlm, environmentMessage, userMessage } from "../src/messages.ts";
 import { runTurn, type RunDeps } from "../src/loop/run-turn.ts";
 import type { AgentLoopConfig } from "../src/loop/types.ts";
 import { toolOk, type ModelTool } from "../src/tools/types.ts";
@@ -24,6 +24,10 @@ import type { ObservationEnvelope } from "../src/observability/types.ts";
 import { factSinkToThread, type ObservationFactProjection } from "../src/observability/fact-sink.ts";
 import { decide, type Decision } from "../src/observability/decision.ts";
 import { loopFactDescriptor, loopProbeFor, TOOL_ARGUMENTS, TOOL_LOOKUP, TOOL_PERMISSION, TOOL_POST_TOOL_USE, TOOL_PRE_TOOL_USE, TOOL_START, type LoopFact } from "../src/loop/observe.ts";
+import { inboxFactDescriptor, INBOX_INGRESS, INBOX_POLL, INBOX_REFRESH } from "../src/inbox/observe.ts";
+import { InboxStore } from "../src/inbox/store.ts";
+import { createRecordIdSource, recordPath } from "../src/inbox/records.ts";
+import { FileDir } from "../src/storage/file-dir.ts";
 
 const temps: string[] = [];
 const running: Echo[] = [];
@@ -594,6 +598,131 @@ test("admission（2026-12-02）：run.accepted 的 body 带排队时长 waitedMs
   try {
     const rejected = [...(await reader.recentActivity({ limit: 500 }))].filter((e) => e.name === "decision" && e.attributes.point === "run.admission");
     expect(rejected.map((e) => [e.attributes.outcome, e.attributes.reason, e.attributes.source])).toEqual([["reject", "lease_lost", "user"]]);
+  } finally {
+    await reader.close();
+  }
+});
+
+test("按拍反复判的点只记变化（repeat: on_change，2026-12-02）：去重在观测这一侧、每个 sink 一份；同一个点按 attrs 分开记；放行也算一次变化；没声明的点每次都记", () => {
+  const handed: ObservationFactProjection[] = [];
+  const ctx: Parameters<typeof factSinkToThread>[1] = {
+    capturePolicy: "metadata",
+    now: () => 1,
+    scope: () => ({}),
+    handoff: { fact: (_at, _scope, p) => void handed.push(p), failed: () => { throw new Error("不该失败"); } },
+  };
+  const sink = factSinkToThread(inboxFactDescriptor, ctx);
+  const offer = (s: typeof sink, decision: Decision) => s.offer({ kind: "decision", decision, occurredAt: 1 });
+  const busy = decide({ point: INBOX_POLL, outcome: "skip", reason: "busy" });
+  // 忙了三拍 → 闲下来扫了一拍（放行不记，但记住了）→ 又忙 → 账本封了
+  for (let i = 0; i < 3; i++) offer(sink, busy);
+  offer(sink, decide({ point: INBOX_POLL, outcome: "pass" }));
+  offer(sink, busy);
+  offer(sink, decide({ point: INBOX_POLL, outcome: "skip", reason: "inbox_failed" }));
+  // 同一条旧格式记录每拍都撞上：按记录只记一次；另一条记录单独记
+  offer(sink, decide({ point: INBOX_REFRESH, outcome: "skip", reason: "legacy_record", attrs: { recordId: "a" } }));
+  offer(sink, decide({ point: INBOX_REFRESH, outcome: "skip", reason: "legacy_record", attrs: { recordId: "a" } }));
+  offer(sink, decide({ point: INBOX_REFRESH, outcome: "skip", reason: "legacy_record", attrs: { recordId: "b" } }));
+  // 没声明 on_change 的点：两次重复投递就是两条
+  offer(sink, decide({ point: INBOX_INGRESS, outcome: "skip", reason: "duplicate", attrs: { via: "deliver", existingId: "a" } }));
+  offer(sink, decide({ point: INBOX_INGRESS, outcome: "skip", reason: "duplicate", attrs: { via: "deliver", existingId: "a" } }));
+  // 另一个 sink 有自己的状态
+  offer(factSinkToThread(inboxFactDescriptor, ctx), busy);
+
+  expect(handed.map((p) => [p.attributes.point, p.attributes.reason, p.attributes.recordId ?? ""])).toEqual([
+    ["inbox.poll", "busy", ""],
+    ["inbox.poll", "busy", ""],
+    ["inbox.poll", "inbox_failed", ""],
+    ["inbox.refresh", "legacy_record", "a"],
+    ["inbox.refresh", "legacy_record", "b"],
+    ["inbox.ingress", "duplicate", ""],
+    ["inbox.ingress", "duplicate", ""],
+    ["inbox.poll", "busy", ""],
+  ]);
+});
+
+test("刷新跳过的记录（2026-12-02）：旧格式每拍都撞上只记一条 inbox.refresh；坏档记一条之后本进程不再读它", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "echo-obs-decisions-"));
+  temps.push(dir);
+  const fs = new FileDir(dir);
+  const store = new InboxStore(fs);
+  await store.restore();
+  const handed: ObservationFactProjection[] = [];
+  store.observe = factSinkToThread(inboxFactDescriptor, {
+    capturePolicy: "metadata",
+    now: () => 1,
+    scope: () => ({}),
+    handoff: { fact: (_at, _scope, p) => void handed.push(p), failed: () => { throw new Error("不该失败"); } },
+  });
+  // restore 之后才写进来的：旧格式（restore 才迁，refresh 不碰）与读不出来的
+  const newId = createRecordIdSource();
+  const legacy = newId();
+  const bad = newId();
+  await fs.write(recordPath(legacy), JSON.stringify({ id: "old-1", message: environmentMessage("旧的", "session", "s-old:1"), at: 1 }));
+  await fs.write(recordPath(bad), "不是 JSON");
+  for (let i = 0; i < 3; i++) expect(await store.refresh()).toBe(0);
+
+  expect(handed.map((p) => [p.attributes.point, p.attributes.outcome, p.attributes.reason, p.attributes.recordId])).toEqual([
+    ["inbox.refresh", "skip", "legacy_record", legacy],
+    ["inbox.refresh", "skip", "bad_record", bad],
+  ]);
+});
+
+test("收件（2026-12-02）：生命周期闸拒掉的投递记 inbox.ingress 的拒绝；轮询每拍都交 inbox.poll，忙着的那几拍只记头一条、放行不记", async () => {
+  let release: () => void = () => {};
+  let started: () => void = () => {};
+  const gate = new Promise<void>((r) => (release = r));
+  const inTool = new Promise<void>((r) => (started = r));
+  const slow: ModelTool = { ...ping({ n: 0 }), name: "slow", label: "slow", execute: async () => (started(), await gate, toolOk("done")) };
+  const { echo, stateDir } = await echoWith({ turns: [toolTurn("c1", "slow", {}), textTurn("ok")], tools: [slow] });
+  const agent = agentOf(echo);
+  const internals = agent as unknown as { pollInbox(): Promise<void>; quiescing: boolean };
+
+  // 工具挂着：这几拍都是忙（定时器那一拍也可能插进来，一样是忙）
+  const running = echo.send("go");
+  await inTool;
+  for (let i = 0; i < 3; i++) await internals.pollInbox();
+  release();
+  const r = await running;
+  await internals.pollInbox();
+  await internals.pollInbox();
+
+  // 收摊已经开始（`quiesce()` 立的那个标记）：投递被生命周期闸拒，给调用方的结果不变
+  internals.quiescing = true;
+  const refused = await agent.ingress.deliverDurable({ message: environmentMessage("晚了", "session", "s-x:1"), dedupeKey: "s-x:1" });
+  internals.quiescing = false;
+  expect(refused).toEqual({ kind: "rejected", reason: "stopping" });
+
+  await echo.observations.flush();
+  const reader = await openObservationReader({ stateRoot: stateDir });
+  try {
+    const lookup = await reader.getRun(r.runId);
+    const all = [...(lookup.kind === "found" ? lookup.observation.records : []), ...(await reader.recentActivity({ limit: 500 }))];
+    const decisions = all.filter((e) => e.name === "decision");
+    const polls = decisions.filter((e) => e.attributes.point === "inbox.poll");
+    expect(polls.map((e) => `${e.attributes.outcome}:${e.attributes.reason}`)).toEqual(["skip:busy"]);
+    const ingress = decisions.filter((e) => e.attributes.point === "inbox.ingress");
+    expect(ingress.map((e) => [e.attributes.outcome, e.attributes.reason, e.attributes.via])).toEqual([["reject", "stopping", "deliver"]]);
+  } finally {
+    await reader.close();
+  }
+});
+
+test("session.send（2026-12-02）：发给另一段会话被拒记 session.send 的拒绝；收件人校验过才进 attrs，给工具的话只在 content 档", async () => {
+  const { echo, stateDir } = await echoWith({ turns: [], capture: "content" });
+  expect(await echo.sessions.send("s-nobody", "在吗")).toMatchObject({ kind: "rejected", reason: "not-found" });
+  expect(await echo.sessions.send("", "在吗")).toMatchObject({ kind: "rejected", reason: "invalid" });
+
+  await echo.observations.flush();
+  const reader = await openObservationReader({ stateRoot: stateDir });
+  try {
+    const sends = [...(await reader.recentActivity({ limit: 500 }))].filter((e) => e.name === "decision" && e.attributes.point === "session.send");
+    // 活动是新的在前、又可能同一毫秒：按原因排好再比
+    const rows = sends.map((e) => [e.attributes.outcome, e.attributes.reason, e.attributes.to ?? null, (e.body as { note?: string }).note] as const);
+    expect([...rows].sort((a, b) => String(a[1]).localeCompare(String(b[1])))).toEqual([
+      ["reject", "invalid", null, "收件人不能为空"],
+      ["reject", "not_found", "s-nobody", "没有会话 s-nobody"],
+    ]);
   } finally {
     await reader.close();
   }

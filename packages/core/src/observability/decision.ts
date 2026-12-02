@@ -37,7 +37,19 @@ export type DecisionPoint<R extends string = string> = Readonly<{
   reasons: readonly R[];
   /** 放行要不要成记录。后面已经有记录能证明放行的填 `"drop"`（放行的工具调用会有 `tool.execute`）。 */
   pass: "record" | "drop";
+  /**
+   * 按拍反复判的点（收件轮询每秒一拍）填 `"on_change"`（2026-12-02）：观测侧按「点 + attrs」记住上一次的「结局:原因」，
+   * 一样就不再成记录，变了才记——放行也算一次变化（跳过 → 放行 → 又跳过，第二次跳过照记）。节点照常每拍交，记不记不归它管。
+   * 这类点的 attrs **只放标识**（哪条记录、哪个入口），不放会变的数，否则每拍都算「变了」。
+   */
+  repeat?: "on_change";
 }>;
+
+/**
+ * `repeat: "on_change"` 的去重状态：每个探针 sink 一份（`factSinkToThread` 建），键是点名加 attrs，值是上一次的「结局:原因」。
+ * 跟着 sink 活，runtime 收摊就没了；键只随标识增长，不随拍数增长。
+ */
+export type DecisionMemo = Map<string, string>;
 
 /** 谁做的决定。 */
 export type DecidedBy = "hook" | "policy" | "human" | "timeout";
@@ -75,8 +87,16 @@ export function projectDecision(
   d: Decision,
   at: Readonly<{ occurredAt: number; scope: ObservationFactScope }>,
   policy: ObservationCapturePolicy,
+  memo?: DecisionMemo,
 ): ObservationFactProjection | null {
   if (policy === "off") return null;
+  // 按拍反复判的点：和上一次一样就不成记录（放行也先更新状态，再按 pass 声明决定记不记）
+  if (d.point.repeat === "on_change" && memo !== undefined) {
+    const key = repeatKey(d);
+    const value = `${d.outcome}:${d.reason ?? ""}`;
+    if (memo.get(key) === value) return null;
+    memo.set(key, value);
+  }
   if (d.outcome === "pass" && d.point.pass === "drop") return null;
   // attrs 的类型带着保留键的 `never`（只为在节点上拦住重名）；值本身只有标量
   const own = (d.attrs ?? {}) as Readonly<Record<string, string | number | boolean>>;
@@ -94,4 +114,12 @@ export function projectDecision(
     if (t.truncated) body.noteTruncated = true;
   }
   return { occurredAt: at.occurredAt, kind: "event", name: DECISION_RECORD, scope: at.scope, attributes, body };
+}
+
+/** 去重的键：点名加 attrs（按键名排好）。`repeat: "on_change"` 的点 attrs 只放标识，所以同一个东西每拍同一个键。 */
+function repeatKey(d: Decision): string {
+  const attrs = (d.attrs ?? {}) as Readonly<Record<string, string | number | boolean>>;
+  let key = d.point.id;
+  for (const k of Object.keys(attrs).sort()) key += `|${k}=${String(attrs[k])}`;
+  return key;
 }

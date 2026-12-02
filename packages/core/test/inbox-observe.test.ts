@@ -3,7 +3,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { InboxStore } from "../src/inbox/store.ts";
-import { inboxFactDescriptor, type InboxFact } from "../src/inbox/observe.ts";
+import { inboxFactDescriptor, type InboxFact, type InboxLedgerFact } from "../src/inbox/observe.ts";
+import type { Decision } from "../src/observability/decision.ts";
 import { createRecordIdSource, recordPath, serializeRecord } from "../src/inbox/records.ts";
 import { FileDir } from "../src/storage/file-dir.ts";
 import { environmentMessage } from "../src/messages.ts";
@@ -34,7 +35,17 @@ function collector(): { facts: InboxFact[]; sink: { offer(f: InboxFact): void } 
   return { facts, sink: { offer: (f) => facts.push(f) } };
 }
 
-test("内存账本：accept → accepted；同 key 再投 → deduplicated；reserve + noteConsumed → consumed；ack → acked 带 runId；release 带 reason", async () => {
+/** 账本事实（去掉决定点的判断）。 */
+function ledgerOf(facts: readonly InboxFact[]): InboxLedgerFact[] {
+  return facts.filter((f): f is InboxLedgerFact => f.kind !== "decision");
+}
+
+/** 决定点的判断。 */
+function decisionsOf(facts: readonly InboxFact[]): Decision[] {
+  return facts.flatMap((f) => (f.kind === "decision" ? [f.decision] : []));
+}
+
+test("内存账本：accept → accepted；同 key 再投 → 决定 inbox.ingress 跳过 · duplicate；空 key → 决定 拒绝 · empty_dedupe_key；reserve + noteConsumed → consumed；ack → acked 带 runId；release 带 reason", async () => {
   const store = new InboxStore(null);
   const { facts, sink } = collector();
   store.observe = sink;
@@ -52,14 +63,19 @@ test("内存账本：accept → accepted；同 key 再投 → deduplicated；res
   const second = store.reserveBatch()!;
   store.releaseBatch(second.reservationId, "run-rejected", "run:2");
 
-  expect(facts.map((f) => f.kind)).toEqual(["accepted", "accepted", "rejected", "consumed", "acked", "accepted", "released"]);
-  expect(facts[0]).toMatchObject({ via: "deliver", deduplicated: false, records: [{ role: "environment", source: "session", ref: "s-peer:m1", text: "HR 回你了" }] });
-  expect(facts[0]!.records[0]!.recordId).toMatch(/^[0-9a-f]{12}-[0-9a-f]{16}$/);
-  expect(facts[1]).toMatchObject({ deduplicated: true, records: [{ recordId: facts[0]!.records[0]!.recordId }] });
-  expect(facts[2]).toMatchObject({ reason: "invalid-request", errorDigest: "empty-dedupe-key", records: [] });
-  expect(facts[3]).toMatchObject({ reservationId: batch.reservationId, runId: "run:1", records: [{ recordId: batch.recordIds[0] }] });
-  expect(facts[4]).toMatchObject({ kind: "acked", reservationId: batch.reservationId, runId: "run:1" });
-  expect(facts[6]).toMatchObject({ kind: "released", reason: "run-rejected", runId: "run:2", records: [{ ref: "s-peer:m2" }] });
+  expect(facts.map((f) => f.kind)).toEqual(["accepted", "decision", "decision", "consumed", "acked", "accepted", "released"]);
+  const ledger = ledgerOf(facts);
+  expect(ledger[0]).toMatchObject({ via: "deliver", records: [{ role: "environment", source: "session", ref: "s-peer:m1", text: "HR 回你了" }] });
+  const firstId = ledger[0]!.records[0]!.recordId;
+  expect(firstId).toMatch(/^[0-9a-f]{12}-[0-9a-f]{16}$/);
+  // 重复投递不是一条「收下了」的账本事实，是一次跳过；空 key 是校验的拒绝，不是落盘失败（不发 rejected）
+  expect(decisionsOf(facts)).toMatchObject([
+    { point: { id: "inbox.ingress" }, outcome: "skip", reason: "duplicate", attrs: { via: "deliver", existingId: firstId } },
+    { point: { id: "inbox.ingress" }, outcome: "reject", reason: "empty_dedupe_key", attrs: { via: "deliver" } },
+  ]);
+  expect(ledger[1]).toMatchObject({ reservationId: batch.reservationId, runId: "run:1", records: [{ recordId: batch.recordIds[0] }] });
+  expect(ledger[2]).toMatchObject({ kind: "acked", reservationId: batch.reservationId, runId: "run:1" });
+  expect(ledger[4]).toMatchObject({ kind: "released", reason: "run-rejected", runId: "run:2", records: [{ ref: "s-peer:m2" }] });
   for (const f of facts) expect(typeof f.occurredAt).toBe("number");
 });
 
@@ -115,7 +131,7 @@ test("FileDir 账本：别的进程（另一段会话的 session_send）写进�
   await fs.write(recordPath(recordId), serializeRecord({ recordId, dedupeKey: "session:s-peer:m1", message: environmentMessage("你那边好了吗", "session", "s-peer:m1"), acceptedAt: Date.now() }));
   expect(await store.refresh()).toBe(1);
   expect(facts).toHaveLength(1);
-  expect(facts[0]).toMatchObject({ kind: "accepted", via: "refresh", deduplicated: false, records: [{ recordId, source: "session", ref: "s-peer:m1", text: "你那边好了吗" }] });
+  expect(facts[0]).toMatchObject({ kind: "accepted", via: "refresh", records: [{ recordId, source: "session", ref: "s-peer:m1", text: "你那边好了吗" }] });
 
   // 重启：盘上还没消费的那批 → restored
   const again = new InboxStore(new FileDir(dir));
@@ -123,7 +139,7 @@ test("FileDir 账本：别的进程（另一段会话的 session_send）写进�
   again.observe = c2.sink;
   await again.restore();
   expect(c2.facts.map((f) => f.kind)).toEqual(["restored"]);
-  expect(c2.facts[0]!.records.map((r) => r.recordId)).toEqual([recordId]);
+  expect(ledgerOf(c2.facts)[0]!.records.map((r) => r.recordId)).toEqual([recordId]);
 });
 
 /** 等 inbox 触发的那条 run 封口（listRuns 只见已 COMMIT 的 header）。 */

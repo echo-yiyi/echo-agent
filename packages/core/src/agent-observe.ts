@@ -13,7 +13,7 @@ import type { AgentLifecyclePhase, RestoredReason } from "./agent.ts";
 import type { ResourceChange } from "./events.ts";
 import type { CapabilityFactDescriptor, CapabilityFactSink, ObservationFactProjection } from "./observability/fact-sink.ts";
 import type { ObservationCapturePolicy } from "./observability/types.ts";
-import { projectDecision, type Decision, type DecisionPoint } from "./observability/decision.ts";
+import { projectDecision, type Decision, type DecisionMemo, type DecisionPoint } from "./observability/decision.ts";
 
 export const AGENT_INSTRUMENTATION = { name: "echo.agent", version: "2" } as const;
 
@@ -104,7 +104,7 @@ export function probeAgent(sink: AgentProbe | undefined, fact: AgentFactBody): v
   sink?.offer({ ...fact, at: Date.now() } as AgentFact);
 }
 
-export function projectAgentFact(fact: AgentFact, policy: ObservationCapturePolicy): ObservationFactProjection | null {
+export function projectAgentFact(fact: AgentFact, policy: ObservationCapturePolicy, memo?: DecisionMemo): ObservationFactProjection | null {
   if (policy === "off") return null;
   const base = { occurredAt: fact.at } as const;
   switch (fact.kind) {
@@ -131,7 +131,7 @@ export function projectAgentFact(fact: AgentFact, policy: ObservationCapturePoli
       return { ...base, kind: "event", name: "agent.input.returned", scope: {}, attributes: attrs, body: { ...attrs } };
     }
     case "decision":
-      return projectDecision(fact.decision, { occurredAt: fact.at, scope: {} }, policy);
+      return projectDecision(fact.decision, { occurredAt: fact.at, scope: {} }, policy, memo);
     case "prompt_assembled": {
       const failed = fact.sections.filter((s) => s.status === "failed").length;
       const attributes = { sections: fact.sections.length, chars: fact.chars, failed };

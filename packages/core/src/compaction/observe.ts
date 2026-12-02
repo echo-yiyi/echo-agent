@@ -8,7 +8,7 @@
 import type { CompactionReason, CompactionState } from "./types.ts";
 import type { CapabilityFactDescriptor, CapabilityFactSink, ObservationFactProjection } from "../observability/fact-sink.ts";
 import type { ObservationCapturePolicy } from "../observability/types.ts";
-import { projectDecision, type Decision, type DecisionPoint } from "../observability/decision.ts";
+import { projectDecision, type Decision, type DecisionMemo, type DecisionPoint } from "../observability/decision.ts";
 
 export const COMPACTION_INSTRUMENTATION = { name: "echo.compaction", version: "2" } as const;
 
@@ -72,7 +72,7 @@ function scopeOf(fact: CompactionFact): Readonly<Record<string, string>> {
   return { runId: fact.runId, ...(fact.turnId !== undefined ? { turnId: fact.turnId } : {}) };
 }
 
-export function projectCompactionFact(fact: CompactionFact, policy: ObservationCapturePolicy): ObservationFactProjection | null {
+export function projectCompactionFact(fact: CompactionFact, policy: ObservationCapturePolicy, memo?: DecisionMemo): ObservationFactProjection | null {
   if (policy === "off") return null;
   const base = { occurredAt: fact.at } as const;
   const content = policy === "content";
@@ -99,7 +99,7 @@ export function projectCompactionFact(fact: CompactionFact, policy: ObservationC
       return { ...base, kind: "event", name: "context.compact.failed", scope: scopeOf(fact), attributes: attrs, body };
     }
     case "decision":
-      return projectDecision(fact.decision, { occurredAt: base.occurredAt, scope: scopeOf(fact) }, policy);
+      return projectDecision(fact.decision, { occurredAt: base.occurredAt, scope: scopeOf(fact) }, policy, memo);
   }
 }
 

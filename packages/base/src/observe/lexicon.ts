@@ -130,7 +130,7 @@ export const RECORD_TERMS: Readonly<Record<string, Term>> = {
   "schedule.missed": { zh: "闹钟错过", en: "schedule.missed", tone: "caution", hint: "重启补跑判定错过：过期删除或跳过欠账" },
   "schedule.bookkeeping-failed": { zh: "闹钟簿记失败", en: "schedule.bookkeeping-failed", tone: "critical", hint: "投递之后落盘失败，下次 tick 会再投" },
   "inbox.accepted": { zh: "收件", en: "inbox.accepted", tone: "neutral", hint: "一条投递进了 inbox 账本；via=refresh 是别的进程（另一段会话）写进来的" },
-  "inbox.rejected": { zh: "收件被拒", en: "inbox.rejected", tone: "caution", hint: "账本没收：形状不对、空 key、落盘失败或账本已封" },
+  "inbox.rejected": { zh: "收件落盘失败", en: "inbox.rejected", tone: "caution", hint: "过了校验、写盘失败（写不进去、序号溢出），这条没进账本；收不收的判断记在决定点「投递受理」" },
   "inbox.restored": { zh: "收件恢复", en: "inbox.restored", tone: "neutral", hint: "重启时从盘上恢复的、还没消费的那批" },
   "inbox.consumed": { zh: "收件消费", en: "inbox.consumed", tone: "info", hint: "这批消息交给了这条 run——它就是这次 run 的由头" },
   "inbox.acked": { zh: "收件已结", en: "inbox.acked", tone: "positive", hint: "run 之后整批 ack 落盘，不会再重投" },
@@ -218,6 +218,10 @@ export const DECISION_POINTS: Readonly<Record<string, Term>> = {
   "run.admission": { zh: "排队受理", en: "run.admission", tone: "neutral", hint: "一个 run 在 admission 被拒：关门之后提交的、或排着队被清掉的（收摊 / 丢锁）；source 是哪种 run" },
   "agent.request": { zh: "受理", en: "agent.request", tone: "neutral", hint: "一个请求（prompt、continue、steer、followUp、compact、reload、换装备、reset、watchInbox）现在收不收；入口在 method，只记拒绝" },
   "input.userPromptSubmit": { zh: "userPromptSubmit 钩子", en: "input.userPromptSubmit", tone: "neutral", hint: "一条用户输入进 transcript 之前的 hook：拦下、改了这句话，或 hook 自己出错而被当作没说话" },
+  "inbox.ingress": { zh: "投递受理", en: "inbox.ingress", tone: "neutral", hint: "一条投递收不收：Agent 正在收摊 / 丢了锁 / 还没就绪，或投递本身不合法就拒；同一个 dedupeKey 还没处理完就跳过（不再收一条）。收下的另有「收件」记录" },
+  "inbox.poll": { zh: "收件轮询", en: "inbox.poll", tone: "neutral", hint: "每秒一拍看盘上有没有别人写进来的：这一拍为什么没扫。只记变化，忙着的那几十秒只有头一条" },
+  "inbox.refresh": { zh: "收件刷新", en: "inbox.refresh", tone: "neutral", hint: "扫盘时没收进来的记录：读不出来、旧格式、或同一个 dedupeKey 正在 ack。按记录只记变化" },
+  "session.send": { zh: "发给会话", en: "session.send", tone: "neutral", hint: "发给另一段会话的消息没发出去：收件人不合法、没有这段会话、已经关了、或叫不起来；只记拒绝" },
 };
 
 export const DECISION_REASONS: Readonly<Record<string, Readonly<Record<string, Term>>>> = {
@@ -282,6 +286,33 @@ export const DECISION_REASONS: Readonly<Record<string, Readonly<Record<string, T
     bad_timeout: { zh: "超时不合法", en: "bad_timeout", tone: "caution", hint: "watchInbox：timeoutMs 不是正数" },
     inbox_sealed: { zh: "收件账本已封", en: "inbox_sealed", tone: "caution", hint: "watchInbox：收件账本已封，不再消费" },
     run_closed: { zh: "run 已收尾", en: "run_closed", tone: "neutral", hint: "watchInbox：等的时候 run 已经收尾" },
+  },
+  "inbox.ingress": {
+    lease_lost: { zh: "丢了锁", en: "lease_lost", tone: "critical", hint: "单写者租约已经丢了，这段会话不再归本进程，投递不收" },
+    stopping: { zh: "正在收摊", en: "stopping", tone: "neutral", hint: "收摊已经开始，投递不收" },
+    stopped: { zh: "已收摊", en: "stopped", tone: "neutral", hint: "这个实例已经收摊，投递不收" },
+    not_ready: { zh: "还没就绪", en: "not_ready", tone: "caution", hint: "账本还没从盘上恢复完，或 Agent 刚起来还没拿到锁；这时说「收下了」不诚实" },
+    empty_dedupe_key: { zh: "没给去重键", en: "empty_dedupe_key", tone: "caution", hint: "投递方没给 dedupeKey（或给了空串）" },
+    message_shape: { zh: "消息形状不对", en: "message_shape", tone: "caution", hint: "消息过不了公共的形状校验" },
+    inbox_sealed: { zh: "收件账本已封", en: "inbox_sealed", tone: "critical", hint: "账本此前进了无法裁决的状态，之后一律不收" },
+    duplicate: { zh: "重复投递", en: "duplicate", tone: "neutral", hint: "同一个 dedupeKey 还有一条没处理完：不再收一条，答复指向已有那条（existingId）；via 说是本进程投的还是扫盘发现的" },
+  },
+  "inbox.poll": {
+    not_running: { zh: "还没在跑", en: "not_running", tone: "neutral", hint: "Agent 的状态不是 running（刚起来、暂停交接或在收摊）" },
+    busy: { zh: "正忙", en: "busy", tone: "neutral", hint: "有 run 在跑或已排着；空下来再扫" },
+    inbox_pending: { zh: "等收件裁决", en: "inbox_pending", tone: "neutral", hint: "上一批还在等 ack 裁决" },
+    inbox_failed: { zh: "收件账本坏了", en: "inbox_failed", tone: "critical", hint: "账本无法裁决，不再扫" },
+  },
+  "inbox.refresh": {
+    bad_record: { zh: "读不出来", en: "bad_record", tone: "caution", hint: "这条记录解不开或不合法；本进程不再读它，重启时按坏档判红" },
+    legacy_record: { zh: "旧格式", en: "legacy_record", tone: "neutral", hint: "旧格式的记录，迁移是重启时恢复的事，运行中不改别人写的目录" },
+    ack_barrier: { zh: "同键正在 ack", en: "ack_barrier", tone: "neutral", hint: "同一个 dedupeKey 的一批正在 ack，等裁决出来下一拍再判" },
+  },
+  "session.send": {
+    invalid: { zh: "收件人不合法", en: "invalid", tone: "caution", hint: "收件人为空、不是合法的会话 id，或 replyTo 给了空串；模型填的原话只在 content 档的 note 里" },
+    not_found: { zh: "没有这段会话", en: "not_found", tone: "caution", hint: "收件人在会话目录里不存在" },
+    closed: { zh: "会话已关", en: "closed", tone: "caution", hint: "那段会话已经关了" },
+    unreachable: { zh: "叫不起来", en: "unreachable", tone: "critical", hint: "那段会话没在跑，宿主也没能把它叫起来；消息没投，免得躺在没人读的收件箱里" },
   },
   "input.userPromptSubmit": {
     blocked: { zh: "hook 拦下", en: "blocked", tone: "caution", hint: "userPromptSubmit hook 拦下了这句话，它没进 transcript；给宿主另有诊断 user_prompt_blocked" },

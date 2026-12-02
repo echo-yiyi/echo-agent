@@ -24,7 +24,7 @@ import { MAX_PROJECTED_TEXT_BYTES, estimatePayloadBytes, fitPayload, takePrefix 
 import type { ObservationCapturePolicy } from "../observability/types.ts";
 import type { ContextHandoff } from "../observability/context-mirror.ts";
 import type { ContextBuiltMeta } from "../observability/context-mirror-host.ts";
-import { projectDecision, type DecidedBy, type Decision, type DecisionPoint } from "../observability/decision.ts";
+import { projectDecision, type DecidedBy, type Decision, type DecisionMemo, type DecisionPoint } from "../observability/decision.ts";
 import { turnNumberOf } from "./ids.ts";
 import type { AttemptResult, ReplySource, TurnCause } from "./types.ts";
 
@@ -363,7 +363,7 @@ function messageBody(message: AgentMessage, policy: ObservationCapturePolicy): R
 }
 
 /** `LoopFact` 逐 kind 的固定投影；`policy:"off"` 下一律不生成。 */
-export function projectLoopFact(fact: LoopFact, policy: ObservationCapturePolicy): ObservationFactProjection | null {
+export function projectLoopFact(fact: LoopFact, policy: ObservationCapturePolicy, memo?: DecisionMemo): ObservationFactProjection | null {
   if (policy === "off") return null;
   const base = { occurredAt: fact.at } as const;
   const content = policy === "content";
@@ -443,7 +443,7 @@ export function projectLoopFact(fact: LoopFact, policy: ObservationCapturePolicy
     case "decision": {
       // 唯一一份投影在 projectDecision；这里只给身份：发出它的循环实例的 run / turn，链到哪次工具调用就再挂上它
       const call = fact.decision.links?.toolCallId;
-      return projectDecision(fact.decision, { occurredAt: fact.at, scope: scopeOf(fact, call === undefined ? {} : { toolCallId: call }) }, policy);
+      return projectDecision(fact.decision, { occurredAt: fact.at, scope: scopeOf(fact, call === undefined ? {} : { toolCallId: call }) }, policy, memo);
     }
     case "generation_started":
       return { ...base, kind: "span_start", name: SPAN_MODEL_GENERATE, scope: scopeOf(fact), attributes: { role: "assistant" }, body: {} };

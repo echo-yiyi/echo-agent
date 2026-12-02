@@ -14,6 +14,8 @@ import { listSessions, readSessionInfo, setSessionStatus, SessionService, assert
 import { newSessionId, type SessionInfo } from "./types.ts";
 import { describeAgentRef, DEFAULT_AGENT_REF, isAgentRef, isValidAgentName, type AgentDefinition, type AgentRef } from "../agent-def/types.ts";
 import { readSessionPhase, type SessionPhase } from "./status.ts";
+import { SESSION_SEND } from "./observe.ts";
+import { decide, type Decision } from "../observability/decision.ts";
 
 /** 会话间消息的 `source`。收方的 transcript 里就是一条普通 environment 消息。 */
 export const SESSION_SOURCE = "session";
@@ -120,6 +122,8 @@ export const DEFAULT_RUN_TIMEOUT_MS = 30_000;
 export type EchoSessionsDeps = {
   /** 全部 session 目录的上一层。 */
   readonly root: StorageDir;
+  /** 决定点的出口（`SESSION_SEND` 的拒绝）：装配方接到 Agent 的探针上；没接就不记。同步、不抛。 */
+  readonly decided?: (decision: Decision) => void;
   /** 某一段自己的目录。 */
   storeFor(sessionId: string): StorageDir;
   /** 这一段此刻有没有进程持有 lease。读锁文件是宿主知识，所以注进来。 */
@@ -353,26 +357,33 @@ export class EchoSessions implements SessionFace {
    * 发送方得知道自己是在留言还是在对话。
    */
   async send(to: string, message: string, opts: SendOptions = {}): Promise<SendResult> {
-    if (typeof to !== "string" || to === "") return { kind: "rejected", reason: "invalid", detail: "收件人不能为空" };
+    // 每种拒绝记一条决定（`SESSION_SEND`），返回给工具的结果不变。收件人校验过了才进 attrs（metadata 档）：
+    // invalid 的那串是模型随手填的，只随那句话进 note（content 档）
+    const refused = (reason: "invalid" | "not-found" | "closed" | "unreachable", detail: string): SendResult => {
+      const why = reason === "not-found" ? "not_found" : reason;
+      this.deps.decided?.(decide({ point: SESSION_SEND, outcome: "reject", reason: why, ...(reason === "invalid" ? {} : { attrs: { to } }), note: detail }));
+      return { kind: "rejected", reason, detail };
+    };
+    if (typeof to !== "string" || to === "") return refused("invalid", "收件人不能为空");
     if (opts.replyTo !== undefined && (typeof opts.replyTo !== "string" || opts.replyTo === "")) {
-      return { kind: "rejected", reason: "invalid", detail: "replyTo 给了就得是非空字符串（被回复那条消息的 ref）" };
+      return refused("invalid", "replyTo 给了就得是非空字符串（被回复那条消息的 ref）");
     }
     try {
       assertSafeSessionId(to);
     } catch (e) {
-      return { kind: "rejected", reason: "invalid", detail: e instanceof Error ? e.message : String(e) };
+      return refused("invalid", e instanceof Error ? e.message : String(e));
     }
     // 只读对方那一个 meta：列全部会话要递归遍历每一段的 entries / inbox / 观测文件
     const target = await readSessionInfo(this.deps.root, to);
-    if (target === null) return { kind: "rejected", reason: "not-found", detail: `没有会话 ${to}` };
-    if (target.status !== "active") return { kind: "rejected", reason: "closed", detail: `会话 ${to} 已经关了` };
+    if (target === null) return refused("not-found", `没有会话 ${to}`);
+    if (target.status !== "active") return refused("closed", `会话 ${to} 已经关了`);
 
     // **先确保它活着，再投递**（2026-09-07：虚拟 actor）。顺序不能反——
     // 反过来就会留下一条「存在没人读的邮箱里」的纸条：容器起不了它时，那条消息要等人哪天
     // 手动 `--resume` 才会被看到，而工具已经回了「存下了，它下次起来会读」。那是句空话。
     if (!(await this.deps.isAlive(to))) {
       const woke = await this.wake(target);
-      if (woke !== null) return { kind: "rejected", reason: "unreachable", detail: woke };
+      if (woke !== null) return refused("unreachable", woke);
     }
 
     const self = this.deps.self();

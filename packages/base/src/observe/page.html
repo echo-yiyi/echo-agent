@@ -1878,7 +1878,7 @@ function verbFor(name, attrs, body) {
   if (name === "observation.gap") return { verb: zh, obj: attrs.reason ?? "" };
   if (name.startsWith("inbox.")) {
     const who = attrs.source ? `${attrs.source}${attrs.ref ? ` ${attrs.ref}` : ""}` : "";
-    const tail = attrs.reason ? ` · ${attrs.reason}` : attrs.deduplicated ? " · 重复" : attrs.via === "refresh" ? " · 别的进程写入" : "";
+    const tail = attrs.reason ? ` · ${attrs.reason}` : attrs.via === "refresh" ? " · 别的进程写入" : "";
     return { verb: zh, obj: `${who || `${attrs.count ?? 0} 条`}${tail}` };
   }
   if (name.startsWith("schedule.")) return { verb: zh, obj: attrs.scheduleId ?? "" };

@@ -20,7 +20,8 @@ import { errText, type Diagnostic } from "../errors.ts";
 import type { AgentMessage } from "../messages.ts";
 import type { StorageDir } from "../storage/types.ts";
 import type { CapabilityFactSink } from "../observability/fact-sink.ts";
-import { inboxRecordBrief, type InboxFact, type InboxRecordBrief } from "./observe.ts";
+import { INBOX_INGRESS, INBOX_REFRESH, inboxRecordBrief, type InboxFact, type InboxLedgerFact, type InboxRecordBrief } from "./observe.ts";
+import { decide, type Decision } from "../observability/decision.ts";
 import {
   ackCommitIdOf,
   ackIdFromPath,
@@ -111,8 +112,13 @@ export class InboxStore {
     if (store === null) this.restored = true; // 纯内存：没有盘可恢复
   }
 
-  private fact(fact: Omit<InboxFact, "occurredAt">): void {
+  private fact(fact: Omit<InboxLedgerFact, "occurredAt">): void {
     this.observe?.offer({ ...fact, occurredAt: Date.now() });
+  }
+
+  /** 一个决定点的判断（`INBOX_INGRESS` 的校验与重复、`INBOX_REFRESH` 的跳过）：交给同一个观测出口。 */
+  private decided(decision: Decision): void {
+    this.observe?.offer({ kind: "decision", decision, occurredAt: Date.now() });
   }
 
   /** 装配方（Agent）接诊断出口。cleanup-pending / seal 这类只能报告、不能改变裁决的事从这里出去。 */
@@ -240,13 +246,17 @@ export class InboxStore {
       try {
         const parsed = parseRecordV1(text, full, nameId);
         // legacy 形状不在这里迁：迁移是 restore 的事（它要 rewrite 盘上的文件），
-        // 运行途中改写别人正在写的目录不是 refresh 该做的
-        if (parsed === "legacy") continue;
+        // 运行途中改写别人正在写的目录不是 refresh 该做的。每拍都会走到这里：决定点只记变化（`INBOX_REFRESH` 按记录去重）
+        if (parsed === "legacy") {
+          this.decided(decide({ point: INBOX_REFRESH, outcome: "skip", reason: "legacy_record", attrs: { recordId: nameId } }));
+          continue;
+        }
         found.push(parsed);
       } catch (e) {
         // 报一次就记下不再收（2026-11-13）：写是原子的，盘上不会有写了一半的文件，坏了就是真坏了——
         // 此前每一拍（轮询每秒一次）都重读、重报一条
         this.notForRefresh.add(nameId);
+        this.decided(decide({ point: INBOX_REFRESH, outcome: "skip", reason: "bad_record", attrs: { recordId: nameId } }));
         this.diagnose("inbox_refresh_skipped", `record ${nameId} 读不出来，本进程不再收（重启时按坏档判红）：${errText(e)}`);
       }
     }
@@ -262,21 +272,24 @@ export class InboxStore {
     const duplicates: InboxRecordV1[] = [];
     for (const r of fresh) {
       // 那个 dedupeKey 所在的整批正在 ack：等裁决出来，下一拍再判（与本进程投递撞上 barrier 时等裁决同一个理由）
-      if (this.ackBarriers.has(r.dedupeKey)) continue;
+      if (this.ackBarriers.has(r.dedupeKey)) {
+        this.decided(decide({ point: INBOX_REFRESH, outcome: "skip", reason: "ack_barrier", attrs: { recordId: r.recordId } }));
+        continue;
+      }
       // **同一个 dedupeKey 还有没处理完的**（pending 或已 reserve）：这条是重复投递——别的写者重试、或两个写者同时投。
       // 不收，与本进程投递「相同 pending dedupeKey 只算一次」同一条规矩（2026-11-16）
       const existing = this.index.get(r.dedupeKey);
       if (existing !== undefined && existing.length > 0) {
         this.notForRefresh.add(r.recordId);
         duplicates.push(r);
-        this.fact({ kind: "accepted", records: [inboxRecordBrief(r.message, existing[0]!)], deduplicated: true, via: "refresh" });
+        this.decided(decide({ point: INBOX_INGRESS, outcome: "skip", reason: "duplicate", attrs: { via: "refresh", recordId: r.recordId, existingId: existing[0]! } }));
         continue;
       }
       this.pending.push(r);
       this.indexPush(r.dedupeKey, r.recordId);
       added += 1;
       // 别的进程写进来的（跨 session 的 session_send 就是这条路）：一条一个事实，source / ref 说是谁发的
-      this.fact({ kind: "accepted", records: [inboxRecordBrief(r.message, r.recordId)], deduplicated: false, via: "refresh" });
+      this.fact({ kind: "accepted", records: [inboxRecordBrief(r.message, r.recordId)], via: "refresh" });
     }
     // 重复的那份从盘上删掉，免得下次 restore 把它当成一条新的重放。删不掉的已记在 notForRefresh，本进程不会再收
     for (const r of duplicates) {
@@ -334,15 +347,16 @@ export class InboxStore {
    * index 或 record write 失败不得返回 accepted。
    */
   async accept(request: InboxAcceptRequest): Promise<InboxAcceptOutcome> {
-    if (this.sealedReason !== null) return this.reject([], "store-error", "inbox-sealed");
+    // 三种校验的拒绝是决定（`INBOX_INGRESS`），不是落盘失败：记决定，返回给调用方的结果不变
+    if (this.sealedReason !== null) return this.refuse("inbox_sealed", "store-error", "inbox-sealed");
     const dedupeKey = request?.dedupeKey;
-    if (typeof dedupeKey !== "string" || dedupeKey === "") return this.reject([], "invalid-request", "empty-dedupe-key");
+    if (typeof dedupeKey !== "string" || dedupeKey === "") return this.refuse("empty_dedupe_key", "invalid-request", "empty-dedupe-key");
     // 形状按公共判据验（与 Session 恢复同一份），随即取 JSON-safe 副本——账本存副本，不存调用方的对象
     let message: AgentMessage;
     try {
       message = canonicalizeMessage(request?.message, "inbox 投递");
     } catch {
-      return this.reject([], "invalid-request", "message-shape");
+      return this.refuse("message_shape", "invalid-request", "message-shape");
     }
     if (!this.restored) {
       // 序号没恢复就发号会盖掉盘上已有的 record——这是不变量破坏，不是可重试的 I/O 失败
@@ -362,12 +376,13 @@ export class InboxStore {
       if (barrier === undefined) break;
       if (guard > 64) throw new Error(`inbox ack barrier 迟迟不放行（dedupeKey=${dedupeKey}）——判红不猜`);
       await barrier;
-      if (this.sealedReason !== null) return { kind: "rejected", reason: "store-error", errorDigest: "inbox-sealed" };
+      if (this.sealedReason !== null) return this.refuse("inbox_sealed", "store-error", "inbox-sealed");
     }
 
     const existing = this.index.get(dedupeKey);
     if (existing !== undefined && existing.length > 0) {
-      this.fact({ kind: "accepted", records: [inboxRecordBrief(message, existing[0]!)], deduplicated: true, via: "deliver" });
+      // 同一个 dedupeKey 还有没处理完的：不再收（跳过 · duplicate），答复照旧指向已有那条
+      this.decided(decide({ point: INBOX_INGRESS, outcome: "skip", reason: "duplicate", attrs: { via: "deliver", existingId: existing[0]! } }));
       return { kind: "accepted", recordId: existing[0]!, dedupeKey, deduplicated: true };
     }
     // **撞上在飞的那次就跟着它一起等**，不是直接 return：直接 return 等于凭空给第二个调用方一个「已被接受」的答复，
@@ -411,11 +426,17 @@ export class InboxStore {
     }
     this.pending.push(record);
     this.indexPush(dedupeKey, recordId);
-    this.fact({ kind: "accepted", records: [inboxRecordBrief(message, recordId)], deduplicated: false, via: "deliver" });
+    this.fact({ kind: "accepted", records: [inboxRecordBrief(message, recordId)], via: "deliver" });
     return { kind: "accepted", recordId, dedupeKey, deduplicated: false };
   }
 
-  /** 结构化拒绝 + 一条 rejected 事实：原文只进事实的 content 档（metadata 只留 digest），协议里仍是 errorDigest。 */
+  /** 校验没过（决定点 `INBOX_INGRESS` 的拒绝）：记决定，不发 rejected 事实——那条只给落盘失败。给调用方的结果照旧。 */
+  private refuse(reason: "inbox_sealed" | "empty_dedupe_key" | "message_shape", code: "invalid-request" | "store-error", errorDigest: string): InboxAcceptOutcome {
+    this.decided(decide({ point: INBOX_INGRESS, outcome: "reject", reason, attrs: { via: "deliver" } }));
+    return { kind: "rejected", reason: code, errorDigest };
+  }
+
+  /** 落盘失败的结构化拒绝 + 一条 rejected 事实：原文只进事实的 content 档（metadata 只留 digest），协议里仍是 errorDigest。 */
   private reject(records: readonly InboxRecordBrief[], reason: "invalid-request" | "store-error", errorDigest: string, message?: string): InboxAcceptOutcome {
     this.fact({ kind: "rejected", records, reason, errorDigest, ...(message === undefined ? {} : { message }) });
     return { kind: "rejected", reason, errorDigest };
@@ -491,7 +512,7 @@ export class InboxStore {
     const batch = this.reservations.get(reservationId);
     if (batch === undefined) return; // 幂等：已经 ack 过
     const recordIds = batch.map((r) => r.recordId);
-    const acked: Omit<InboxFact, "occurredAt"> = { kind: "acked", records: batch.map((r) => inboxRecordBrief(r.message, r.recordId)), reservationId, ...(opts.runId === undefined ? {} : { runId: opts.runId }) };
+    const acked: Omit<InboxLedgerFact, "occurredAt"> = { kind: "acked", records: batch.map((r) => inboxRecordBrief(r.message, r.recordId)), reservationId, ...(opts.runId === undefined ? {} : { runId: opts.runId }) };
     const store = this.store;
     if (store === null) {
       this.closeReservation(reservationId, recordIds);
@@ -527,7 +548,7 @@ export class InboxStore {
     bytes: string,
     path: string,
     store: StorageDir,
-    acked: Omit<InboxFact, "occurredAt">,
+    acked: Omit<InboxLedgerFact, "occurredAt">,
   ): Promise<void> {
     try {
       await store.write(path, bytes);
