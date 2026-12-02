@@ -24,8 +24,31 @@ export const AGENT_INSTRUMENTATION = { name: "echo.agent", version: "2" } as con
  */
 export const INPUT_USER_PROMPT_SUBMIT = { id: "input.userPromptSubmit", reasons: ["blocked", "patched", "hook_failed"], pass: "drop" } as const satisfies DecisionPoint;
 
+/**
+ * 受理（决定点，2026-12-02）：一个请求（prompt / continue / steer / followUp / compact / reload / requestReload / 换装备 /
+ * reset / watchInbox）现在收不收。所有入口共用这道门，入口记在 attrs 的 `method`；只记拒绝——收下的请求后面各有记录
+ * （run.accepted、agent.input.accepted、agent.equipment.changed……）。给调用方的拒绝原因仍是那句话（公开 API 不变），
+ * 原因码只进观测；那句话进 note（content 档）。
+ *   · `refuseWorkReason` 的九支：busy / inbox_pending / inbox_failed / lease_lost / stopping / stopped / not_running / no_responder；
+ *   · continue：transcript_empty / ends_with_assistant；steer / followUp：reconfiguring / no_active_turn / no_active_run（disposed 记 stopped）；
+ *   · compact：no_stage；reload：background_running / memory_work；requestReload：already_pending / no_active_run；
+ *   · 换装备：bad_model / empty_workspace；watchInbox：no_active_run / bad_timeout / inbox_sealed / run_closed。
+ */
+export const AGENT_REQUEST = {
+  id: "agent.request",
+  reasons: [
+    "busy", "inbox_pending", "inbox_failed", "lease_lost", "stopping", "stopped", "not_running", "no_responder",
+    "transcript_empty", "ends_with_assistant",
+    "reconfiguring", "no_active_turn", "no_active_run",
+    "no_stage", "background_running", "memory_work", "already_pending",
+    "bad_model", "empty_workspace", "bad_timeout", "inbox_sealed", "run_closed",
+  ],
+  pass: "drop",
+} as const satisfies DecisionPoint;
+export type RequestRefusalReason = (typeof AGENT_REQUEST.reasons)[number];
+
 /** Agent 自身声明的决定点（公开读面 `DECISION_POINTS` 从这里汇总）。 */
-export const AGENT_DECISION_POINTS: readonly DecisionPoint[] = [INPUT_USER_PROMPT_SUBMIT];
+export const AGENT_DECISION_POINTS: readonly DecisionPoint[] = [INPUT_USER_PROMPT_SUBMIT, AGENT_REQUEST];
 
 export type AgentFactBody =
   /**

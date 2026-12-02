@@ -704,7 +704,12 @@ export async function createEcho(opts: CreateEchoOptions): Promise<Echo> {
     // 消费成下一个 run，模型在那里接着验证。同一 run 里只登记一次；报告投不进去（收摊中）记一条诊断，不抛。
     let reloadPending = false;
     const requestReload = (): ScheduleResult => {
-      if (reloadPending) return { kind: "rejected", reason: "Already scheduled: finish this reply; the reload runs after this run ends and the report arrives afterwards." };
+      // 两种拒绝各记一条受理的拒绝（`AGENT_REQUEST`，method requestReload），返回给工具的那句话不变
+      if (reloadPending) {
+        const text = "Already scheduled: finish this reply; the reload runs after this run ends and the report arrives afterwards.";
+        agent.noteRequestRefused("requestReload", "already_pending", text);
+        return { kind: "rejected", reason: text };
+      }
       const scheduled = agent.afterRun(async () => {
         reloadPending = false;
         const result = await reloadExtensions();
@@ -715,6 +720,7 @@ export async function createEcho(opts: CreateEchoOptions): Promise<Echo> {
         }
       });
       if (scheduled.kind === "scheduled") reloadPending = true;
+      else agent.noteRequestRefused("requestReload", "no_active_run", scheduled.reason);
       return scheduled;
     };
     // **一份协议对象**：壳经 `echo:agent` 注入的，与 `Echo.agent` 交给产品的是同一个（`builtinEntriesFor` 头注）
@@ -814,13 +820,18 @@ export async function createEcho(opts: CreateEchoOptions): Promise<Echo> {
     const reloadExtensions = async (): Promise<ReloadResult> => {
       // 后台子 agent 不占 admission，却拿着现在这一代的工具实例：此刻换代，它们接着调的就是已经 dispose 的资源。
       // 推迟（rejected 带原因），等它们结束再来——与「忙就 rejected」同一个口径
+      // 推迟的每种原因都记一条受理的拒绝（`AGENT_REQUEST`，method reload）；betweenRuns 自己的拒绝由它记
       const subagents = agent.runningBackgroundSubagents;
       if (subagents > 0) {
-        return { kind: "rejected", reason: `有 ${subagents} 个后台子 agent 还在跑（它们用着现在这一代的工具），等它们结束再热部署` };
+        const text = `有 ${subagents} 个后台子 agent 还在跑（它们用着现在这一代的工具），等它们结束再热部署`;
+        agent.noteRequestRefused("reload", "background_running", text);
+        return { kind: "rejected", reason: text };
       }
       // 记忆的提取或整理在跑或排着（2026-11-17）：它们写的是此刻这一代扩展注册的记忆模块，换代就是往卸掉的模块里写——同一个口径推迟
       if (agent.memoryWorkInFlight) {
-        return { kind: "rejected", reason: "记忆提取或整理还在跑（它们写的是现在这一代扩展注册的记忆模块），等它们结束再热部署" };
+        const text = "记忆提取或整理还在跑（它们写的是现在这一代扩展注册的记忆模块），等它们结束再热部署";
+        agent.noteRequestRefused("reload", "memory_work", text);
+        return { kind: "rejected", reason: text };
       }
       const admitted = await agent.betweenRuns(async (signal) => {
         const changes: ReloadChange[] = [];
@@ -945,7 +956,7 @@ export async function createEcho(opts: CreateEchoOptions): Promise<Echo> {
         changes.sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
         const report: ReloadReport = { changes };
         return report;
-      });
+      }, "reload");
       return admitted.kind === "rejected" ? admitted : { kind: "done", report: admitted.value };
     };
 

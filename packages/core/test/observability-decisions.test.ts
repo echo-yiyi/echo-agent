@@ -534,3 +534,45 @@ test("userPromptSubmit：拦下是 input.userPromptSubmit 的拒绝（不再有 
     else expect((firstUser?.content as { text: string }[] | undefined)?.[0]?.text, name).toBe(inTranscript);
   }
 });
+
+test("受理（2026-12-02）：请求被拒记 agent.request 的拒绝，入口在 method、原因是封闭码；给调用方的话不变，原话只在 content 档", async () => {
+  let release: () => void = () => {};
+  let started: () => void = () => {};
+  const gate = new Promise<void>((r) => (release = r));
+  const inTool = new Promise<void>((r) => (started = r));
+  const slow: ModelTool = { ...ping({ n: 0 }), name: "slow", label: "slow", execute: async () => (started(), await gate, toolOk("done")) };
+  const { echo, stateDir } = await echoWith({ turns: [toolTurn("c1", "slow", {}), textTurn("ok")], tools: [slow], capture: "content" });
+  const agent = agentOf(echo);
+
+  // run 外：空对话 continue、没有 run 时 steer / followUp、工作目录给空串、run 外 watchInbox
+  await expect(agent.continue()).rejects.toThrow("没有可续跑的消息");
+  expect((await agent.steer("x")).kind).toBe("rejected");
+  expect((await agent.followUp("x")).kind).toBe("rejected");
+  await expect(agent.setWorkspace("")).rejects.toThrow("workspace 必须是非空字符串");
+  expect((await agent.watchInbox(() => true, { timeoutMs: 10 })).kind).toBe("rejected");
+
+  // run 里：工具挂着的时候再 prompt 一次，忙
+  const running = echo.send("go");
+  await inTool;
+  await expect(agent.prompt("again")).rejects.toThrow("Agent 正在处理上一个 prompt");
+  release();
+  const r = await running;
+
+  await echo.observations.flush();
+  const reader = await openObservationReader({ stateRoot: stateDir });
+  try {
+    const lookup = await reader.getRun(r.runId);
+    const all = [...(lookup.kind === "found" ? lookup.observation.records : []), ...(await reader.recentActivity({ limit: 500 }))];
+    // 好几条落在同一毫秒、活动又是新的在前：按入口排好再比
+    const refused = all.filter((e) => e.name === "decision" && e.attributes.point === "agent.request");
+    expect(refused.map((e) => `${e.attributes.method}:${e.attributes.outcome}:${e.attributes.reason}`).sort()).toEqual(
+      ["continue:reject:transcript_empty", "equip:reject:empty_workspace", "followUp:reject:no_active_run", "prompt:reject:busy", "steer:reject:no_active_turn", "watchInbox:reject:no_active_run"],
+    );
+    expect(refused.find((e) => e.attributes.method === "equip")?.attributes.field).toBe("workspace");
+    const busy = refused.find((e) => e.attributes.method === "prompt")!;
+    expect(busy.scope.runId).toBe(r.runId); // run 里被拒的挂在那个 run 上
+    expect((busy.body as { note?: string }).note).toContain("Agent 正在处理上一个 prompt");
+  } finally {
+    await reader.close();
+  }
+});

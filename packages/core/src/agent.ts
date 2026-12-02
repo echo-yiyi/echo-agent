@@ -42,7 +42,10 @@ import { attachTaskObserver, taskFactDescriptor } from "./task/observe.ts";
 import { scheduleFactDescriptor } from "./schedule/observe.ts";
 import { loopFactDescriptor, loopProbeFor } from "./loop/observe.ts";
 import { compactionFactDescriptor } from "./compaction/observe.ts";
-import { agentFactDescriptor, INPUT_USER_PROMPT_SUBMIT, probeAgent, type AgentProbe } from "./agent-observe.ts";
+import { AGENT_REQUEST, agentFactDescriptor, INPUT_USER_PROMPT_SUBMIT, probeAgent, type AgentProbe, type RequestRefusalReason } from "./agent-observe.ts";
+
+/** 接不接新工作的那份判据拒了：原因码与给调用方的那句话（`Agent.refuseWorkReason`）。 */
+type WorkRefusal = Readonly<{ reason: "busy" | "inbox_pending" | "inbox_failed" | "lease_lost" | "stopping" | "stopped" | "not_running" | "no_responder"; text: string }>;
 import { hookFailuresOf } from "./hooks/runtime.ts";
 import type { ObservationValue, RuntimePhase, SubloopRunSource } from "./observability/types.ts";
 import type { ObservableStateInput } from "./observability/worker-protocol.ts";
@@ -1296,7 +1299,12 @@ export class Agent {
   }
   set model(value: Model) {
     this.assertIdle("model");
-    normalizeModelSnapshot(value); // fail-loud 在这里：admission 时冻结 binding 不能再抛
+    try {
+      normalizeModelSnapshot(value); // fail-loud 在这里：admission 时冻结 binding 不能再抛
+    } catch (e) {
+      this.noteRequestRefused("equip", "bad_model", errText(e), { field: "model" });
+      throw e;
+    }
     const from = this._state.model;
     this.emitDetached({ type: "equipment_changed", field: "model", model: value });
     this.catalogRevision += 1;
@@ -1316,7 +1324,11 @@ export class Agent {
   private assertIdle(what: string): void {
     // 已经 enqueue、还没拿到 permit 的 run 也算「正在运行」：permit 在微任务里落位，prompt() 返回那一刻 activeRun 还是空
     if (this.activeRun !== undefined || this.userRunPending || this.inboxTicketOutstanding) {
-      throw new Error(`Agent 正在运行，不能更换 ${what}；请先 abort 或等待完成`);
+      const text = `Agent 正在运行，不能更换 ${what}；请先 abort 或等待完成`;
+      // 受理的拒绝：清 transcript 是 reset，其余是换装备（哪一项记在 field）
+      if (what === "transcript") this.noteRequestRefused("reset", "busy", text);
+      else this.noteRequestRefused("equip", "busy", text, { field: what });
+      throw new Error(text);
     }
   }
 
@@ -1330,21 +1342,26 @@ export class Agent {
     // 同步段：拒绝新工作的检查全在 enqueue 之前，之间不许有 await——让出微任务，两个并发 prompt 就都穿过去了（实测踩到过）。
     // 重入那条以前在这里单独写一遍，现在并进 `refuseWorkReason()`（顺序不变，报文不变）：
     // 判据只有一份，外面的 `acceptsWork` 才可能与它永远一致。
-    this.assertAcceptsWork();
+    this.assertAcceptsWork("prompt");
     return this.runPromptMessages(normalizePrompt(input, images).map(withInputId));
   }
 
   /** 从现有 transcript 续跑：末条是 user / toolResult 才有得续。 */
   async continue(): Promise<AgentRunResult> {
-    if (this.activeRun !== undefined || this.userRunPending) throw new Error("Agent 正在处理；等它跑完再 continue");
+    // 每种拒绝都先记一条受理的拒绝（`AGENT_REQUEST`），再把那句话抛给调用方
+    const refuse = (reason: RequestRefusalReason, text: string): never => {
+      this.noteRequestRefused("continue", reason, text);
+      throw new Error(text);
+    };
+    if (this.activeRun !== undefined || this.userRunPending) refuse("busy", "Agent 正在处理；等它跑完再 continue");
     const last = this._state.messages[this._state.messages.length - 1];
-    if (last === undefined) throw new Error("没有可续跑的消息");
-    if (last.role === "assistant") {
+    if (last === undefined) refuse("transcript_empty", "没有可续跑的消息");
+    if (last!.role === "assistant") {
       // steer / followUp 只在 run 里 accepted（RunIntakeGate），idle 时两条队列必空——
       // 上一版「末条是 assistant 就捞队列当新一轮」这条路已不存在。
-      throw new Error("末条是 assistant，无从续跑；要接着说请用 prompt()");
+      refuse("ends_with_assistant", "末条是 assistant，无从续跑；要接着说请用 prompt()");
     }
-    this.assertAcceptsWork();
+    this.assertAcceptsWork("continue");
     return this.runContinuation();
   }
 
@@ -1364,8 +1381,18 @@ export class Agent {
       }
       probeAgent(this.agentProbeNow(), { kind: "queue_updated", queue: "steering", size: this.intake.steeringSize });
       void this.emit({ type: "queue_update", queue: "steering", size: this.intake.steeringSize });
-    }
+    } else this.noteIntakeRefused("steer", result.reason);
     return result;
+  }
+
+  /**
+   * steer / followUp 被 intake 拒（今天已是封闭码）：换成受理那道门的原因记一条，原码进 note。
+   * `stale-agent` / `agent-not-active` / `runtime-failed` 在类型里声明了、今天没有产生方，归到 not_running。
+   */
+  private noteIntakeRefused(method: "steer" | "followUp", code: Extract<SteerResult | FollowUpResult, { kind: "rejected" }>["reason"]): void {
+    const reason: RequestRefusalReason =
+      code === "runtime-disposed" ? "stopped" : code === "reconfiguring" ? "reconfiguring" : code === "no-active-turn" ? "no_active_turn" : code === "no-active-run" ? "no_active_run" : "not_running";
+    this.noteRequestRefused(method, reason, code);
   }
 
   /**
@@ -1380,7 +1407,7 @@ export class Agent {
       }
       probeAgent(this.agentProbeNow(), { kind: "queue_updated", queue: "followUp", size: this.intake.followUpSize });
       void this.emit({ type: "queue_update", queue: "followUp", size: this.intake.followUpSize });
-    }
+    } else this.noteIntakeRefused("followUp", result.reason);
     return result;
   }
 
@@ -1750,9 +1777,14 @@ export class Agent {
    */
   async compact(instructions?: string): Promise<CompactResult> {
     const refuse = this.refuseWorkReason();
-    if (refuse !== null) return { kind: "rejected", reason: refuse };
+    if (refuse !== null) {
+      this.noteRequestRefused("compact", refuse.reason, refuse.text);
+      return { kind: "rejected", reason: refuse.text };
+    }
     if (this.compactionStages.size === 0) {
-      return { kind: "rejected", reason: "没有注册任何压缩阶段（echo:compaction 未装，也没有别的策略）" };
+      const text = "没有注册任何压缩阶段（echo:compaction 未装，也没有别的策略）";
+      this.noteRequestRefused("compact", "no_stage", text);
+      return { kind: "rejected", reason: text };
     }
     const box: { outcome: CompactionOutcome | null } = { outcome: null };
     try {
@@ -1784,9 +1816,13 @@ export class Agent {
    * `work` 抛了原样抛回给调用方，**不走 admission 的失败合成**：那条路会往对话里塞一条失败的 assistant 消息，
    * 而这里根本没有对话发生。
    */
-  async betweenRuns<T>(work: (signal: AbortSignal) => Promise<T>): Promise<Readonly<{ kind: "done"; value: T }> | Readonly<{ kind: "rejected"; reason: string }>> {
+  async betweenRuns<T>(work: (signal: AbortSignal) => Promise<T>, method = "betweenRuns"): Promise<Readonly<{ kind: "done"; value: T }> | Readonly<{ kind: "rejected"; reason: string }>> {
+    // `method`：调用方是哪个请求（热部署传 "reload"），被拒时记在受理的拒绝里
     const refuse = this.refuseWorkReason();
-    if (refuse !== null) return { kind: "rejected", reason: refuse };
+    if (refuse !== null) {
+      this.noteRequestRefused(method, refuse.reason, refuse.text);
+      return { kind: "rejected", reason: refuse.text };
+    }
     const box: { value?: T; failure?: { error: unknown } } = {};
     try {
       await this.admitUserRun(async (_scope, signal) => {
@@ -1830,13 +1866,18 @@ export class Agent {
    * 超时 / 叫停什么都不消费：之后到的信照普通路径进来，恰好一次。
    */
   async watchInbox(match: (message: AgentMessage) => boolean, opts: InboxWatchOptions): Promise<InboxWatchResult> {
-    if (this.activeRun === undefined) return { kind: "rejected", reason: "没有进行中的 run：命中之后的 ack 要跟 run 的收尾绑在一起，run 外等不了" };
-    if (!Number.isFinite(opts.timeoutMs) || opts.timeoutMs <= 0) return { kind: "rejected", reason: `timeoutMs 必须是正数，收到 ${String(opts.timeoutMs)}` };
+    // 每种拒绝都记一条受理的拒绝（`AGENT_REQUEST`），返回的那句话不变
+    const refused = (reason: RequestRefusalReason, text: string): InboxWatchResult => {
+      this.noteRequestRefused("watchInbox", reason, text);
+      return { kind: "rejected", reason: text };
+    };
+    if (this.activeRun === undefined) return refused("no_active_run", "没有进行中的 run：命中之后的 ack 要跟 run 的收尾绑在一起，run 外等不了");
+    if (!Number.isFinite(opts.timeoutMs) || opts.timeoutMs <= 0) return refused("bad_timeout", `timeoutMs 必须是正数，收到 ${String(opts.timeoutMs)}`);
 
     const take = (): InboxWatchResult | null => {
-      if (this.inboxFailure !== null || this.inbox.sealed !== null) return { kind: "rejected", reason: "inbox 账本已封，不再消费" };
+      if (this.inboxFailure !== null || this.inbox.sealed !== null) return refused("inbox_sealed", "inbox 账本已封，不再消费");
       // run 已经收尾（被打断之类）就不再摘：摘出来的那条没有收尾可挂，只会卡在预留里
-      if (this.activeRun === undefined) return { kind: "rejected", reason: "等的时候 run 已经收尾" };
+      if (this.activeRun === undefined) return refused("run_closed", "等的时候 run 已经收尾");
       const hit = this.inbox.reserveMatching(match);
       if (hit === null) return null;
       const runId = this.currentRunId;
@@ -2808,7 +2849,11 @@ export class Agent {
    * 项目记忆，不是想要的行为。那一层在 `start()` 里按盘上权威的 workspace 定死一次，此后不动。
    */
   async setWorkspace(workspace: string): Promise<void> {
-    if (typeof workspace !== "string" || workspace === "") throw new Error("workspace 必须是非空字符串（宿主给绝对路径）");
+    if (typeof workspace !== "string" || workspace === "") {
+      const text = "workspace 必须是非空字符串（宿主给绝对路径）";
+      this.noteRequestRefused("equip", "empty_workspace", text, { field: "workspace" });
+      throw new Error(text);
+    }
     if (workspace === this._state.workspace) return;
     // 入账（`workspace` entry）在 `persist()` 里，与消息同一条路：先归约、再落盘、再告诉订阅方
     await this.processEvents({ type: "workspace_changed", workspace });
@@ -2934,26 +2979,27 @@ export class Agent {
    *（`closeRun()` 已置 `status = "idle"`，`inboxTicketOutstanding` 要等 `ackBatch()` 裁决才清，
    * 这中间 `prompt()` 照拒）。判据散着就必然有人对不齐，所以收成一处、并开一个只读面出去。
    *
-   * @returns 拒绝理由；`null` = 现在可以起一轮新 run。顺序即优先级，与拆分前逐条一致。
+   * @returns 拒绝：原因码（`AGENT_REQUEST` 的前八个）与给调用方的那句话（从原因派生）；`null` = 现在可以起一轮新 run。
+   * 顺序即优先级，与拆分前逐条一致。
    *
    * **判据的每个输入，写它的地方都要紧跟一句 `syncAvailability()`**，订阅方才收得到 `availability_changed`。
    * 这是纪律不是门：`processEvents()` 每次归约后也核对一次兜底，漏掉的写点最迟在下一个事件时被发现。
    */
-  private refuseWorkReason(): string | null {
+  private refuseWorkReason(): WorkRefusal | null {
     if (this.activeRun !== undefined || this.userRunPending) {
-      return "Agent 正在处理上一个 prompt；用 steer() 或 followUp() 入队，或等它跑完";
+      return { reason: "busy", text: "Agent 正在处理上一个 prompt；用 steer() 或 followUp() 入队，或等它跑完" };
     }
     if (this.inboxTicketOutstanding) {
       // Inbox 的一批从 reserve 到 ack 裁决之间不接新工作：裁决可能是「整批重放」或「封账本」，
       // 新 run 抢在那之前执行会把运行顺序弄坏。
-      return "Inbox 的一批还在等 ack 裁决，暂不接受新工作——裁决出来之后再试";
+      return { reason: "inbox_pending", text: "Inbox 的一批还在等 ack 裁决，暂不接受新工作——裁决出来之后再试" };
     }
     if (this.inboxFailure !== null) {
-      return `Inbox 账本无法裁决，拒绝新工作：${this.inboxFailure.message}`;
+      return { reason: "inbox_failed", text: `Inbox 账本无法裁决，拒绝新工作：${this.inboxFailure.message}` };
     }
     // 丢锁后拒绝新工作
     if (this.leaseLostError !== null) {
-      return `已丢失 single-writer 租约，拒绝新工作：${this.leaseLostError.message}`;
+      return { reason: "lease_lost", text: `已丢失 single-writer 租约，拒绝新工作：${this.leaseLostError.message}` };
     }
     // **收摊一开始就不接活，受不受生命周期管都一样。**
     // 上一版把这一整段挂在 `lifecycleManaged` 下面，于是低层 `new Agent()` 停掉之后
@@ -2962,33 +3008,44 @@ export class Agent {
     // 顺序与 `ingressGate()` 一致：**stopping 先判**，因为 `stop()` 内部一定会调 `dispose()`，
     // 先判 disposeInFlight 会把整个收摊过程报成 runtime-disposed。
     if (this.quiescing || this.stopInFlight !== undefined || this.phase === "stopping") {
-      return "Agent 正在停止（stopping），不接受新工作";
+      return { reason: "stopping", text: "Agent 正在停止（stopping），不接受新工作" };
     }
     if (this.disposeInFlight !== undefined || this.phase === "stopped") {
-      return "Agent 已收摊（runtime-disposed），不接受新工作：要新的实例请重新装配";
+      return { reason: "stopped", text: "Agent 已收摊（runtime-disposed），不接受新工作：要新的实例请重新装配" };
     }
     // 同理，这几个相位也与「有没有锁」无关：pausing 是 handoff 的 drain 接缝、restored 持锁但还没激活、
     // lost 是租约已经归别人。低层 Agent 走到这几个相位一样不能起 run。
     if (this.phase === "pausing" || this.phase === "restored" || this.phase === "lost") {
-      return `Agent 当前状态是 ${this.phaseLabel}，不接受新工作`;
+      return { reason: "not_running", text: `Agent 当前状态是 ${this.phaseLabel}，不接受新工作` };
     }
     // **带持久化装配的 Agent 还要求恰好 running**：`new` / `starting` 时锁可能还没拿到、也可能随后回退。
     // 没有这条时实测过：旧 Agent stop() 之后、另一个 holder 已经拿到锁，旧 Agent 仍能写进两条 session message——单写者当场破。
     // 低层 `new Agent()` 不取锁也不恢复，`new` 阶段就能干活——**这是既有语义，唯一保留的那条**。
     if (this.lifecycleManaged && this.phase !== "running") {
-      return `Agent 当前状态是 ${this.phaseLabel}，不接受新工作（只有 running 才接）`;
+      return { reason: "not_running", text: `Agent 当前状态是 ${this.phaseLabel}，不接受新工作（只有 running 才接）` };
     }
     // 声明了「宿主会回答 ask」却没人订阅——在 run 入口就 fail-loud，不能等到 Tool 已经暂停才发现无人回答。
     const permission = this.policySlots.values.permission;
     if (permission.responder === "host" && permission.askTimeoutMs === null && !this.hooks.hasSubscribers()) {
-      return 'permission 策略声明了 responder:"host" 且 ask 不超时，但没有任何 subscribeLifecycle() 订阅者——无人回答，拒绝开始 run';
+      return { reason: "no_responder", text: 'permission 策略声明了 responder:"host" 且 ask 不超时，但没有任何 subscribeLifecycle() 订阅者——无人回答，拒绝开始 run' };
     }
     return null;
   }
 
-  private assertAcceptsWork(): void {
-    const reason = this.refuseWorkReason();
-    if (reason !== null) throw new Error(reason);
+  /** 请求的入口拒了它：抛出给调用方的那句话（不变）。给了 `method` 就同时记一条受理的拒绝（`AGENT_REQUEST`）。 */
+  private assertAcceptsWork(method?: string): void {
+    const refusal = this.refuseWorkReason();
+    if (refusal === null) return;
+    if (method !== undefined) this.noteRequestRefused(method, refusal.reason, refusal.text);
+    throw new Error(refusal.text);
+  }
+
+  /**
+   * 一个请求被拒（受理，`AGENT_REQUEST`）：入口是哪个（`method`）、原因码；给调用方的那句话照旧，它进 note（content 档）。
+   * Host-internal：装配层（热部署的 reload / requestReload）也经它记，因为那几种拒绝在 `createEcho` 里判。
+   */
+  noteRequestRefused(method: string, reason: RequestRefusalReason, text: string, attrs: Readonly<Record<string, string>> = {}): void {
+    probeAgent(this.agentProbeNow(), { kind: "decision", decision: decide({ point: AGENT_REQUEST, outcome: "reject", reason, attrs: { ...attrs, method }, note: text }) });
   }
 
   /** 用户 run：经 admission 取 permit、等 ticket 结算。rejected 只来自关门（stopping / lease-lost），抛出来。 */
@@ -4366,7 +4423,8 @@ export class Agent {
   private lastAvailability: string | null | undefined = undefined;
   /** `acceptsWork` 的判据变了就发 `availability_changed`。调用点见 `refuseWorkReason()` 的说明。 */
   private syncAvailability(): void {
-    const reason = this.refuseWorkReason();
+    // 对外的 `availability_changed` 带的是那句话（公开事件不变），比较也按那句话
+    const reason = this.refuseWorkReason()?.text ?? null;
     if (reason === this.lastAvailability) return;
     this.lastAvailability = reason;
     this.emitDetached({ type: "availability_changed", acceptsWork: reason === null, reason });
