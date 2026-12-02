@@ -1005,7 +1005,7 @@ function buildRows(vm) {
       case "tool.execute": {
         const r = toolRow(a.toolCallId, a.toolName, t);
         if (t.kind === "span_start") r.exec = { start: t, end: null };
-        else { if (r.exec === null) r.exec = { start: t, end: t }; else r.exec.end = t; r.isError = a.isError === true; }
+        else { if (r.exec === null) r.exec = { start: t, end: t }; else r.exec.end = t; r.isError = a.isError === true; r.crashed = a.crashed === true; r.spilled = a.spilled === true; }
         continue;
       }
       case "tool.execute.progress":
@@ -1219,8 +1219,10 @@ function describe(r, ctx) {
       const open = r.segs.some((s) => s.open);
       r.durText = open ? LEX.runStatus.running.zh : fmtMs(r.dur);
       if (!r.exec?.end || r.exec.end === r.exec.start) r.status = LEX.runStatus.running.zh;
-      else r.status = r.isError ? "出错" : "成功";
+      else r.status = r.crashed ? "工具崩溃" : r.isError ? "出错" : "成功";
       if (r.isError) { r.tag = "bad"; r.bad = true; }
+      // 结果超了上限：进对话的只有说明加头尾预览，全文另存（2026-12-02）
+      if (r.spilled) r.marks.push({ text: "结果已外存", tone: "info", title: "结果超了上限：模型看到的是说明加头尾预览，全文另存在会话目录" });
       if (content && typeof endBody.content === "string") r.snippet = `${r.isError ? "出错：" : "→ "}${firstLine(endBody.content, 70)}`;
       else if (!content) r.snippet = `参数 ${(startBody.argsBytes ?? 0).toLocaleString()} B${r.exec?.end ? ` · 结果 ${(endBody.resultChars ?? 0).toLocaleString()} 字` : ""}`;
       else if (r.isError) r.snippet = "出错";

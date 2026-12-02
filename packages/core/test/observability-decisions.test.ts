@@ -879,3 +879,41 @@ test("跳过欠账（2026-12-02）：投影成 schedule.fire 的跳过 · missed
   expect(missed.map((p) => p.attributes)).toEqual([{ scheduleId: "every-1", scheduleKind: "every", via: "catch-up", point: "schedule.fire", outcome: "skip", reason: "missed" }]);
   expect(handed.some((p) => p.name === "schedule.missed")).toBe(false);
 });
+
+test("授权拒绝细分（2026-12-02）：策略交回的裁决不合法记 invalid_verdict、authorize 抛了记 authorize_threw，都是 fail-closed、by policy；给模型的话不变", async () => {
+  const cases: Array<[string, PermissionPolicy, string]> = [
+    ["invalid_verdict", { authorize: () => ({ kind: "bogus" }) as never, askTimeoutMs: 1000 }, "authorization returned an invalid verdict (denied, fail-closed)"],
+    ["authorize_threw", { authorize: () => { throw new Error("策略炸了"); }, askTimeoutMs: 1000 }, "authorization threw (denied, fail-closed): 策略炸了"],
+  ];
+  for (const [reason, permission, text] of cases) {
+    const ran = { n: 0 };
+    const { echo } = await echoWith({ turns: [toolTurn("c1", "ping", {}), textTurn("ok")], tools: [ping(ran)], permission, capture: "content" });
+    const r = await echo.send("go");
+    const records = await recordsOf(echo, r.runId);
+    const rejected = toolDecisions(records);
+    expect(rejected.map((e) => e.attributes), reason).toEqual([{ toolName: "ping", point: "tool.permission", outcome: "reject", reason, by: "policy", toolCallId: "c1" }]);
+    expect((rejected[0]!.body as { note?: string }).note).toBe(text);
+    expect(ran.n).toBe(0);
+    // 给模型的工具结果就是那句话（与改之前一字不差）
+    const result = agentOf(echo).state.messages.find((m) => m.role === "toolResult");
+    expect(result?.role === "toolResult" ? result.content : undefined).toBe(text);
+  }
+});
+
+test("tool.execute 结束的两个标记（2026-12-02）：工具抛了记 crashed（与工具自己交回 error 分开）；结果超上限被外存记 spilled；正常结束两者都没有", async () => {
+  const boom: ModelTool = { ...ping({ n: 0 }), name: "boom", label: "boom", execute: async () => { throw new Error("炸了"); } };
+  const fails: ModelTool = { ...ping({ n: 0 }), name: "fails", label: "fails", execute: async () => ({ content: "我自己报的错", isError: true, metadata: null }) };
+  const big: ModelTool = { ...ping({ n: 0 }), name: "big", label: "big", maxInlineTokens: 100, execute: async () => toolOk("x".repeat(5_000)) };
+  const { echo } = await echoWith({
+    turns: [toolTurn("c1", "boom", {}), toolTurn("c2", "fails", {}), toolTurn("c3", "big", {}), toolTurn("c4", "ping", {}), textTurn("ok")],
+    tools: [boom, fails, big, ping({ n: 0 })],
+  });
+  const r = await echo.send("go");
+  const ends = (await recordsOf(echo, r.runId)).filter((e) => e.name === "tool.execute" && e.kind === "span_end");
+  expect(ends.map((e) => [e.attributes.toolName, e.attributes.isError, e.attributes.crashed ?? null, e.attributes.spilled ?? null])).toEqual([
+    ["boom", true, true, null],
+    ["fails", true, null, null],
+    ["big", false, null, true],
+    ["ping", false, null, null],
+  ]);
+});

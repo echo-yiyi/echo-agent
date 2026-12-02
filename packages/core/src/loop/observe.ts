@@ -53,8 +53,13 @@ export const TOOL_ARGUMENTS = { id: "tool.arguments", reasons: ["bad_params"], p
  * 按拦下处理）；改写 · `patched`（改了参数且合法，2026-12-01）。改动前后的参数是正文，不进决定。
  */
 export const TOOL_PRE_TOOL_USE = { id: "tool.preToolUse", reasons: ["blocked", "bad_params", "hook_failed", "patched"], pass: "drop" } as const satisfies DecisionPoint;
-/** 授权：拒绝（策略 / 人 / 超时）、等人时被撤掉、等授权时 run 被中止。 */
-export const TOOL_PERMISSION = { id: "tool.permission", reasons: ["denied", "cancelled", "aborted"], pass: "drop" } as const satisfies DecisionPoint;
+/**
+ * 授权：拒绝 · `denied`（策略 / 人 / 超时说拒，`by` 是谁）/ `invalid_verdict`（裁决形状不对，fail-closed，2026-12-02）/
+ * `authorize_threw`（authorize 抛了，fail-closed，2026-12-02）/ `cancelled`（等人时被撤掉）/ `aborted`（等授权时 run 被中止）。
+ * Agent 的 stage 里「没有应答方」「声明了宿主却没人订阅」「安全分类器拦下」今天折成策略拒绝（`denied`，by policy）：
+ * 要分开得让 `PermissionStage` 的裁决带上原因，那是公开类型的改动，待拍板。
+ */
+export const TOOL_PERMISSION = { id: "tool.permission", reasons: ["denied", "invalid_verdict", "authorize_threw", "cancelled", "aborted"], pass: "drop" } as const satisfies DecisionPoint;
 /** 启动前：run 停了、被中断、插话改了方向——系统没去跑它，记 `skip`。 */
 export const TOOL_START = { id: "tool.start", reasons: ["aborted", "interrupted", "superseded"], pass: "drop" } as const satisfies DecisionPoint;
 /**
@@ -126,7 +131,11 @@ export type LoopFactBody =
   | { kind: "usage"; usage: Usage }
   | { kind: "tool_started"; toolCallId: string; toolName: string; params: unknown }
   | { kind: "tool_progress"; toolCallId: string; partial: unknown }
-  | { kind: "tool_ended"; toolCallId: string; toolName: string; result: AgentToolResult }
+  /**
+   * `crashed`：工具违约（抛了、或交回来的不是一份结果），result 是循环替它写的那条错误——与工具自己交回 error 结果分开；
+   * `spilled`：结果超了上限，进对话的只有说明加头尾预览、全文另存（存不下也算）。两者都只在为真时给（2026-12-02）。
+   */
+  | { kind: "tool_ended"; toolCallId: string; toolName: string; result: AgentToolResult; crashed?: true; spilled?: true }
   /**
    * 一个决定点的判断（工具的几道门、方言丢调用、排重试；点在本文件上方声明）。放行也交，记不记由点声明的 `pass` 定，
    * 投影是观测的唯一一份（`projectDecision`）。
@@ -576,7 +585,13 @@ export function projectLoopFact(fact: LoopFact, policy: ObservationCapturePolicy
         kind: "span_end",
         name: SPAN_TOOL_EXECUTE,
         scope: scopeOf(fact, { toolCallId: fact.toolCallId }),
-        attributes: { toolName: fact.toolName, toolCallId: fact.toolCallId, isError: r.isError },
+        attributes: {
+          toolName: fact.toolName,
+          toolCallId: fact.toolCallId,
+          isError: r.isError,
+          ...(fact.crashed === true ? { crashed: true } : {}),
+          ...(fact.spilled === true ? { spilled: true } : {}),
+        },
         body,
       };
     }

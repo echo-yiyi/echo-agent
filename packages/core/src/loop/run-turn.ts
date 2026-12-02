@@ -25,13 +25,13 @@
 import { agentError, errText, type AgentError } from "../errors.ts";
 import type { createCompactor } from "../compaction/pipeline.ts";
 import { hookFailuresOf, type HookWorkset } from "../hooks/runtime.ts";
-import { deepFreezePlain, normalizeVerdict } from "../permission/ledger.ts";
+import { deepFreezePlain, INVALID_VERDICT, normalizeVerdict } from "../permission/ledger.ts";
 import type { PermissionVerdict } from "../permission/types.ts";
 import type { AgentMessage, AssistantMessage, ToolResultMessage, ToolUseBlock } from "../messages.ts";
 import { emptyAssistant, finalizeError } from "../event-stream.ts";
 import { defaultConvertToLlm, toolResultMessage, toolUsesFromMessage } from "../messages.ts";
 import { isModelVisible, toolSchemas, type AgentTool, type AgentToolResult, type McpTool, type ModelTool } from "../tools/types.ts";
-import { spillToolResult, TOOL_OUTPUT_INLINE_TOKENS, TOOL_OUTPUT_READ } from "../tools/output.ts";
+import { exceedsInline, spillOversized, TOOL_OUTPUT_INLINE_TOKENS, TOOL_OUTPUT_READ } from "../tools/output.ts";
 import { buildWorkingMessages } from "../compaction/view.ts";
 import { clampDelay, sleep } from "./backoff.ts";
 import { turnIdOf } from "./ids.ts";
@@ -614,6 +614,8 @@ async function runOneTool(
     params,
   });
   let verdict: PermissionVerdict;
+  // 拒绝是从哪一支来的（决定点 `TOOL_PERMISSION` 的原因）：策略说拒、裁决形状不对、authorize 抛了
+  let denial: "denied" | "invalid_verdict" | "authorize_threw" = "denied";
   try {
     // authorizer 也受 run signal 管：永不 resolve 的 authorize() 不能拖住 abort/超时（实测）
     const raw = await raceAbort(Promise.resolve(config.permission.authorize(authInput)), signal);
@@ -625,8 +627,10 @@ async function runOneTool(
     }
     // 循环不信任任何 PermissionStage 实现：这里再验一次形（Agent 的 stage 也验，两道都是 fail-closed）
     verdict = normalizeVerdict(raw.value);
+    if (verdict === INVALID_VERDICT) denial = "invalid_verdict";
   } catch (e) {
     verdict = { kind: "deny", reason: `authorization threw (denied, fail-closed): ${errText(e)}` }; // 抛错 = 拒，不放行
+    denial = "authorize_threw";
   }
   if (verdict.kind === "ask") {
     const askReason = verdict.reason;
@@ -693,7 +697,7 @@ async function runOneTool(
     probe({ kind: "decision", decision: decide({ point: TOOL_PERMISSION, outcome: "pass", by: "human", ...subject }) }, turnId);
     await notify(hooks, config, { type: "permissionGranted", permissionId, toolCallId: use.id, decidedBy: "human" });
   } else if (verdict.kind === "deny") {
-    probe({ kind: "decision", decision: decide({ point: TOOL_PERMISSION, outcome: "reject", reason: "denied", by: "policy", ...subject, note: verdict.reason }) }, turnId);
+    probe({ kind: "decision", decision: decide({ point: TOOL_PERMISSION, outcome: "reject", reason: denial, by: "policy", ...subject, note: verdict.reason }) }, turnId);
     await notify(hooks, config, { type: "permissionDenied", toolCallId: use.id, toolName: use.name, reason: verdict.reason, decidedBy: "policy" });
     await notify(hooks, config, { type: "toolUseDenied", toolCallId: use.id, toolName: use.name, by: "permission", reason: verdict.reason });
     return toolResultMessage(use.id, use.name, verdict.reason, true);
@@ -720,7 +724,8 @@ async function runOneTool(
   const crashedWith = async (message: string) => {
     await notify(hooks, config, { type: "toolUseFailed", toolCallId: use.id, toolName: use.name, cause: "crashed", message });
     const crashed: AgentToolResult = { content: message, isError: true, metadata: null };
-    probe({ kind: "tool_ended", toolCallId: use.id, toolName: use.name, result: crashed }, turnId);
+    // `crashed`：工具违约，与工具自己交回一份 error 结果分开（2026-12-02）
+    probe({ kind: "tool_ended", toolCallId: use.id, toolName: use.name, result: crashed, crashed: true }, turnId);
     await emit({ type: "tool_execution_end", toolCallId: use.id, toolName: use.name, result: crashed });
     return toolResultMessage(use.id, use.name, message, true);
   };
@@ -788,16 +793,14 @@ async function runOneTool(
     probe({ kind: "decision", decision: decide({ point: TOOL_POST_TOOL_USE, outcome: "pass", ...subject }) }, turnId);
   }
 
-  probe({ kind: "tool_ended", toolCallId: use.id, toolName: use.name, result: finalResult }, turnId);
+  // 超不超上限只判这一次：探针的 `spilled` 与下面的外存用同一个结果（2026-12-02，不为观测多数一遍字）
+  const save = config.saveToolOutput;
+  const spills = save !== undefined && exceedsInline(finalResult.content, tool.maxInlineTokens ?? TOOL_OUTPUT_INLINE_TOKENS);
+  probe({ kind: "tool_ended", toolCallId: use.id, toolName: use.name, result: finalResult, ...(spills ? { spilled: true } : {}) }, turnId);
   await emit({ type: "tool_execution_end", toolCallId: use.id, toolName: use.name, result: finalResult });
   // **入账前外存**（2026-11-02）：事件与 hook 拿的是全文，记进对话的超上限就只剩说明加头尾预览、全文进会话目录。
   // 读回工具不在本轮菜单上（比如角色收紧掉了）就不在说明里点它的名——不教模型用它没有的工具
-  const recorded =
-    config.saveToolOutput === undefined
-      ? finalResult
-      : await spillToolResult(finalResult, use.id, tool.maxInlineTokens ?? TOOL_OUTPUT_INLINE_TOKENS, config.saveToolOutput, {
-          readBack: tools.some((t) => t.name === TOOL_OUTPUT_READ),
-        });
+  const recorded = spills && save !== undefined ? await spillOversized(finalResult, use.id, save, { readBack: tools.some((t) => t.name === TOOL_OUTPUT_READ) }) : finalResult;
   return toolResultMessage(
     use.id,
     use.name,
