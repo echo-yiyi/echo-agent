@@ -1888,7 +1888,12 @@ function verbFor(name, attrs, body) {
   if (name === "extension.generation.mounted") return { verb: zh, obj: `${attrs.generation ?? ""} · ${attrs.fibers ?? 0} 个` };
   if (name === "extension.generation.mount_failed") return { verb: zh, obj: `${attrs.generation ?? ""} · ${attrs.stage === "prepare" ? "声明被拒" : `${attrs.failedEntryId ?? "?"} 抛错`}` };
   if (name.startsWith("extension.generation.")) return { verb: zh, obj: attrs.generation ?? "" };
-  if (name === "agent.phase.changed") return { verb: zh, obj: `${attrs.from ?? "?"} → ${attrs.to ?? "?"}${attrs.restoredReason ? `（${attrs.restoredReason}）` : ""}` };
+  if (name === "extension.reload.completed") return { verb: zh, obj: `${attrs.changes ?? 0} 处变化${attrs.problems ? ` · ${attrs.problems} 处没换成` : ""}` };
+  if (name === "agent.phase.changed") {
+    const why = { requested: "宿主停", handoff: "让位", lease_lost: "丢锁", start_failed: "启动失败" }[attrs.cause] ?? attrs.cause;
+    return { verb: zh, obj: `${attrs.from ?? "?"} → ${attrs.to ?? "?"}${attrs.restoredReason ? `（${attrs.restoredReason}）` : ""}${why ? ` · ${why}` : ""}` };
+  }
+  if (name === "agent.diagnostic") return { verb: zh, obj: `${attrs.code ?? "?"}${attrs.source === "host" ? " · 装配" : ""}` };
   if (name === "agent.equipment.changed") return { verb: zh, obj: `${attrs.field ?? ""} ${attrs.from ?? "?"} → ${attrs.to ?? "?"}` };
   if (name.startsWith("agent.input.")) return { verb: zh, obj: `${attrs.channel ?? ""}${attrs.reason ? ` · ${attrs.reason}` : ""}${attrs.inputId ? ` · ${attrs.inputId}` : ""}` };
   if (name === "context.compact") return { verb: zh, obj: attrs.stage ?? attrs.trigger ?? "" };

@@ -399,8 +399,9 @@ describe("send → getRun → render（completed）", () => {
         { from: "new", to: "starting" },
         { from: "starting", to: "restored", restoredReason: "deferred-start" },
         { from: "restored", to: "running" },
-        // 观测是 stop 流程里被告知收摊的东西之一，`stopping → stopped` 在那之后才成立，观测线程已经不收它
-        { from: "running", to: "stopping" },
+        // 观测是 stop 流程里被告知收摊的东西之一，`stopping → stopped` 在那之后才成立，观测线程已经不收它。
+        // 宿主调的 stop()：cause 是 requested（2026-12-02，与让位 / 丢锁分开）
+        { from: "running", to: "stopping", cause: "requested" },
       ]);
       for (const e of phases) expect(e.instrumentation.name).toBe("echo.agent");
     } finally {

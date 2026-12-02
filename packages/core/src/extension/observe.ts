@@ -9,10 +9,11 @@
 // 纯 Web-standard（不碰 `node:`）。
 
 import type { ExtensionScope, ReloadBoundary } from "./abi.ts";
+import type { ReloadChange } from "./reload.ts";
 import type { CapabilityFactDescriptor, CapabilityFactSink, ObservationFactProjection } from "../observability/fact-sink.ts";
 import type { ObservationCapturePolicy } from "../observability/types.ts";
 
-export const EXTENSION_INSTRUMENTATION = { name: "echo.extension", version: "1" } as const;
+export const EXTENSION_INSTRUMENTATION = { name: "echo.extension", version: "2" } as const;
 
 /** 一个装上的 extension。全是 id 与声明，不含 config 正文。 */
 export type ExtensionFiberFact = Readonly<{
@@ -37,7 +38,12 @@ export type ExtensionFactBody =
   | { kind: "generation_mount_failed"; generation: string; entryIds: readonly string[]; stage: "prepare" | "apply"; failedEntryId?: string; error: unknown; unwindErrors: number }
   | { kind: "generation_unmounted"; generation: string; entryIds: readonly string[]; cleanupErrors: number }
   /** 别的代还有 consumer 绑在这一代的 provider 上，卸载被拒，这一代原样留着。 */
-  | { kind: "generation_unmount_refused"; generation: string; entryIds: readonly string[]; error: unknown };
+  | { kind: "generation_unmount_refused"; generation: string; entryIds: readonly string[]; error: unknown }
+  /**
+   * 一次热部署的总结论（2026-12-02，观测白盒化 §5「extension」）：每个盘上扩展一条变化（与 `ReloadReport` 同一份）。
+   * 装 / 卸的细节仍各有 `extension.generation.*`；这条回答「这一次换下来，谁变了、谁没换成」。没被受理的热部署记在 `agent.request`。
+   */
+  | { kind: "reload_completed"; reloadId: string; changes: readonly ReloadChange[] };
 
 export type ExtensionFact = ExtensionFactBody & Readonly<{ at: number }>;
 
@@ -91,6 +97,13 @@ export function projectExtensionFact(fact: ExtensionFact, policy: ObservationCap
       const body: Record<string, unknown> = { ...attrs, entryIds: [...fact.entryIds] };
       if (content) body.errorMessage = errorMessage(fact.error);
       return { ...base, kind: "event", name: "extension.generation.unmount_refused", scope: {}, attributes: attrs, body };
+    }
+    case "reload_completed": {
+      // 计数与入口路径（与 generation 记录里的 entryId 同一种标识）metadata 档就记；没换成的那句原因只在 content 档
+      const problems = fact.changes.filter((c) => c.kind === "refused" || c.kind === "rolled_back" || c.kind === "failed" || c.kind === "lost").length;
+      const attrs = { reloadId: fact.reloadId, changes: fact.changes.filter((c) => c.kind !== "unchanged").length, problems };
+      const changes = fact.changes.map((c) => ({ kind: c.kind, file: c.file, ...("reason" in c && content ? { reason: c.reason } : {}) }));
+      return { ...base, kind: "event", name: "extension.reload.completed", scope: {}, attributes: attrs, body: { ...attrs, changes } };
     }
   }
 }

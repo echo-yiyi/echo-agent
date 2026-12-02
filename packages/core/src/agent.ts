@@ -42,7 +42,7 @@ import { attachTaskObserver, taskFactDescriptor } from "./task/observe.ts";
 import { scheduleFactDescriptor } from "./schedule/observe.ts";
 import { loopFactDescriptor, loopProbeFor } from "./loop/observe.ts";
 import { compactionFactDescriptor } from "./compaction/observe.ts";
-import { AGENT_REQUEST, agentFactDescriptor, INPUT_USER_PROMPT_SUBMIT, probeAgent, RUN_ADMISSION, type AgentProbe, type RequestRefusalReason } from "./agent-observe.ts";
+import { AGENT_REQUEST, agentFactDescriptor, INPUT_USER_PROMPT_SUBMIT, probeAgent, RUN_ADMISSION, type AgentProbe, type PhaseCause, type RequestRefusalReason } from "./agent-observe.ts";
 
 /** 接不接新工作的那份判据拒了：原因码与给调用方的那句话（`Agent.refuseWorkReason`）。 */
 type WorkRefusal = Readonly<{ reason: "busy" | "inbox_pending" | "inbox_failed" | "lease_lost" | "stopping" | "stopped" | "not_running" | "no_responder"; text: string }>;
@@ -2000,7 +2000,7 @@ export class Agent {
    * `finalDisposables`，排在 root store 关闭与空会话目录清理之前，这个顺序不能动），`stopped` 在它关闭之后才成立。
    * 所以一次正常收摊在账本里的最后一拍相位是 `running → stopping`。
    */
-  private setPhase(to: AgentLifecyclePhase): void {
+  private setPhase(to: AgentLifecyclePhase, why?: Readonly<{ cause: PhaseCause; error?: string }>): void {
     const from = this.phase;
     this.phase = to;
     this.syncAvailability();
@@ -2009,6 +2009,7 @@ export class Agent {
       from,
       to,
       ...(to === "restored" && this.restoredReason !== null ? { restoredReason: this.restoredReason } : {}),
+      ...(why === undefined ? {} : why),
     });
   }
 
@@ -2250,7 +2251,7 @@ export class Agent {
       // install 之后失败则由 `startFencedError` 挡住重试；**lost 也是终态**，不能被这一行打回可重试。
       if (this.phase === "starting" || this.phase === "restored") {
         this.restoredReason = null;
-        this.setPhase("new");
+        this.setPhase("new", { cause: "start_failed", error: errText(e) });
       }
       throw e;
     }
@@ -2422,17 +2423,20 @@ export class Agent {
    * 那些还没 settle 的 write，不是「调一个 flush 方法」。
    */
   async stop(): Promise<void> {
-    return this.stopWith(true);
+    return this.stopWith("requested");
   }
 
-  /** `drainMemory`：收摊前补提取一次。handoff 让位传 false——有人在等这把锁（`watchHandoff`）。 */
-  private async stopWith(drainMemory: boolean): Promise<void> {
+  /**
+   * `cause` 进相位记录（`→ stopping` 的 cause）。宿主要停（requested）先补提取一次；handoff 让位不补——有人在等这把锁（`watchHandoff`）。
+   */
+  private async stopWith(cause: "requested" | "handoff"): Promise<void> {
+    const drainMemory = cause === "requested";
     // 外层只做同操作的 in-flight 共享；**幂等（phase === "stopped"）由 `doStop()` 在 actor 内判**——
     // 在外层判等于读入队那一刻的旧相位。共享同样要求「那次 stop 仍是队尾」（理由同 `start()`）。
     if (this.stopInFlight !== undefined && this.stopInFlight.ticket === this.lastQueuedTicket) {
       return this.stopInFlight.promise;
     }
-    const { ticket, promise } = this.enqueueLifecycle(() => this.doStop(drainMemory));
+    const { ticket, promise } = this.enqueueLifecycle(() => this.doStop(drainMemory, cause));
     this.stopInFlight = { ticket, promise };
     this.syncAvailability();
     try {
@@ -2443,7 +2447,7 @@ export class Agent {
     }
   }
 
-  private async doStop(drainMemory: boolean): Promise<void> {
+  private async doStop(drainMemory: boolean, cause: "requested" | "handoff"): Promise<void> {
     // **启动一定已经收干净了**：start / activate / pause / resume / stop 排在同一条 lifecycle actor 上，
     // 轮到 stop 时前面那个 transition 必然已经 settle。上一版靠 `await this.startInFlight` 自己等，
     // 那在「stop 先入队、start 后入队」时会死等一个还没轮到的 promise。
@@ -2451,7 +2455,7 @@ export class Agent {
     // 退出前补提取一次（2026-11-03）：**必须排在改相位之前**——理由见 `drainExtract`。
     // 不补的话，最后一句答完就退出，那一轮永远不会被提取（续会话时游标直接设到末尾）。
     if (drainMemory) await this.drainExtract();
-    this.setPhase("stopping"); // 吸收态：从这里起任何在飞的 transition 都不许再写回 running
+    this.setPhase("stopping", { cause }); // 吸收态：从这里起任何在飞的 transition 都不许再写回 running
 
     // **收摊期间租约还在手上，`this.lease` 就不能提前清掉。**
     // 上一版在这里就置 undefined，于是 `watchLease` 的过期判据（`this.lease !== lease`）
@@ -2559,7 +2563,7 @@ export class Agent {
     }
     // 不补提取：人优先，后台让位（2026-09-07）——不为记忆让等锁的人多等。被叫醒的会话处理的是 inbox 消息，
     // 没有用户亲口说的话，本来也过不了提取的门槛
-    await this.stopWith(false);
+    await this.stopWith("handoff");
   }
 
   private async watchLease(lease: Lease): Promise<void> {
@@ -2573,7 +2577,7 @@ export class Agent {
     this.persistSealed = true; // ① 的另一半：任务清单与 skill 落盘也是持久化，此前它们没被封
     this.leaseLostError = error; // ③ 的开关，先置上免得 abort 触发的收尾又开新活
     this.syncAvailability();
-    this.setPhase("lost");
+    this.setPhase("lost", { cause: "lease_lost" });
     this.intake.closeForReconfiguration(); // 新的 steer / followUp 不再 accepted
     this.abort(ABORT_REASON.leaseLost); // ②
     // admission 关门：排队的 rejected(lease-lost)，在跑的（含整理）abort 并**等它真停**——
@@ -3067,6 +3071,14 @@ export class Agent {
    */
   noteDecision(decision: Decision): void {
     probeAgent(this.agentProbeNow(), { kind: "decision", decision });
+  }
+
+  /**
+   * 一条诊断入账（`agent.diagnostic`，观测白盒化 §7）：Agent 自己的诊断出口经它，装配层（`createEcho`）往 `Echo.diagnostics`
+   * 里加的那些也经它（`source: "host"`）。Host-internal。同步、不抛；还没挂观测（构造期）就不记。
+   */
+  noteDiagnostic(d: Diagnostic, source: "agent" | "host"): void {
+    probeAgent(this.agentProbeNow(), { kind: "diagnostic", source, code: d.code, message: d.message, ...(d.path === undefined ? {} : { path: d.path }) });
   }
 
   /**
@@ -4201,8 +4213,9 @@ export class Agent {
 
   /** 交给各 harness 的宿主口。**没有 assertMutable**——生效时机靠 ResourceStatus 在轮边界解决，
    *  异步源（MCP 回调、文件监听）没法「先问再改」。 */
-  /** harness 的诊断出口：变成一条 notification。**不上报就是静默失败**。 */
+  /** harness 的诊断出口：变成一条 notification，同时入账（`agent.diagnostic`）。**不上报就是静默失败**。 */
   private reportDiagnostic(d: Diagnostic): void {
+    this.noteDiagnostic(d, "agent");
     void this.hooks.notify(
       { type: "notification", kind: "error", message: `[${d.code}] ${d.message}${d.path !== undefined ? ` (${d.path})` : ""}` },
       this.hookContext(),

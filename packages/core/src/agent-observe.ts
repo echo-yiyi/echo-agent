@@ -12,8 +12,9 @@
 import type { AgentLifecyclePhase, RestoredReason } from "./agent.ts";
 import type { ResourceChange } from "./events.ts";
 import type { CapabilityFactDescriptor, CapabilityFactSink, ObservationFactProjection } from "./observability/fact-sink.ts";
-import type { ObservationCapturePolicy } from "./observability/types.ts";
+import type { ObservationCapturePolicy, ObservationValue } from "./observability/types.ts";
 import { projectDecision, type Decision, type DecisionMemo, type DecisionPoint } from "./observability/decision.ts";
+import { MAX_PROJECTED_TEXT_BYTES, takePrefix } from "./observability/projection.ts";
 
 export const AGENT_INSTRUMENTATION = { name: "echo.agent", version: "2" } as const;
 
@@ -57,12 +58,18 @@ export const RUN_ADMISSION = { id: "run.admission", reasons: ["stopping", "lease
 /** Agent 自身声明的决定点（公开读面 `DECISION_POINTS` 从这里汇总）。 */
 export const AGENT_DECISION_POINTS: readonly DecisionPoint[] = [INPUT_USER_PROMPT_SUBMIT, AGENT_REQUEST, RUN_ADMISSION];
 
+/**
+ * 相位为什么变（2026-12-02，观测白盒化 §5「生命周期」）：`requested` = 宿主调 `stop()` 正常收摊；`handoff` = 有人等锁、做完手上的活让位；
+ * `lease_lost` = 锁丢了（→ lost）；`start_failed` = 启动失败退回 new（错误原文只在 content 档）。其余迁移是常规路径，不带。
+ */
+export type PhaseCause = "requested" | "handoff" | "lease_lost" | "start_failed";
+
 export type AgentFactBody =
   /**
    * 生命周期相位迁移。进 `restored` 时带上是哪一种 restored（启动恢复完 / handoff 暂停完）。
    * 账本里不会出现 `→ stopped`：写入端在 stop 流程里先关了，见 `Agent.setPhase`。
    */
-  | { kind: "phase_changed"; from: AgentLifecyclePhase; to: AgentLifecyclePhase; restoredReason?: RestoredReason }
+  | { kind: "phase_changed"; from: AgentLifecyclePhase; to: AgentLifecyclePhase; restoredReason?: RestoredReason; cause?: PhaseCause; error?: string }
   /**
    * 装备换了（只能在 idle 时换，setter 先守 idle）：模型记 `provider/id`，思考档记档名。
    * 与事件协议的 `equipment_changed` 同一个节点、各记各的——观测是插桩，不订阅事件。
@@ -87,7 +94,13 @@ export type AgentFactBody =
   /** `text`：拼好的 system（只是引用，`content` 档才交给观测线程存成 blob）；没有 system 为 null。 */
   | { kind: "prompt_assembled"; sections: readonly PromptSectionStat[]; variables: readonly string[]; chars: number; text: string | null }
   /** `ResourceChange` 自带一个 `kind`（tool / skill / mcp …），与本联合的判别字段同名，所以整个嵌进 `change`。 */
-  | { kind: "resource_changed"; change: ResourceChange };
+  | { kind: "resource_changed"; change: ResourceChange }
+  /**
+   * 一条诊断（2026-12-02，观测白盒化 §7「诊断入账」）：Agent 的诊断出口（`reportDiagnostic`，照旧变成一条 hook 通知）与
+   * 装配层的诊断（`Echo.diagnostics`，照旧进那个数组）同时记一条。`source` 说是哪一边报的。`code` 是标识，metadata 档就记；
+   * 消息与路径可能带本地路径与原文，content 档直出，metadata 档只留摘要。
+   */
+  | { kind: "diagnostic"; source: "agent" | "host"; code: string; message: string; path?: string };
 
 /**
  * `prompt.assembled` 里的一段。`carrier`：这段放在哪（`PromptSection.carrier`）——`messages` 的不在拼好的 system 里，
@@ -111,7 +124,24 @@ export function projectAgentFact(fact: AgentFact, policy: ObservationCapturePoli
     case "phase_changed": {
       const attrs: Record<string, string> = { from: fact.from, to: fact.to };
       if (fact.restoredReason !== undefined) attrs.restoredReason = fact.restoredReason;
-      return { ...base, kind: "event", name: "agent.phase.changed", scope: {}, attributes: attrs, body: { ...attrs } };
+      if (fact.cause !== undefined) attrs.cause = fact.cause;
+      // 启动失败的错误原文：content 档才带（取前缀），metadata 档只有 cause
+      const body: Record<string, ObservationValue> = { ...attrs };
+      if (fact.error !== undefined && policy === "content") body.error = takePrefix(fact.error, MAX_PROJECTED_TEXT_BYTES).text;
+      return { ...base, kind: "event", name: "agent.phase.changed", scope: {}, attributes: attrs, body };
+    }
+    case "diagnostic": {
+      // code 与来源是标识，metadata 档就记；消息与路径 content 档直出（取前缀），metadata 档只留摘要
+      const attrs = { code: fact.code, source: fact.source };
+      if (policy !== "content") {
+        const text = fact.path === undefined ? fact.message : `${fact.message} (${fact.path})`;
+        return { ...base, kind: "event", name: "agent.diagnostic", scope: {}, attributes: attrs, body: { ...attrs }, digests: { messageDigest: { text } } };
+      }
+      const message = takePrefix(fact.message, MAX_PROJECTED_TEXT_BYTES);
+      const body: Record<string, ObservationValue> = { ...attrs, message: message.text };
+      if (message.truncated) body.messageTruncated = true;
+      if (fact.path !== undefined) body.path = fact.path;
+      return { ...base, kind: "event", name: "agent.diagnostic", scope: {}, attributes: attrs, body };
     }
     case "equipment_changed": {
       const attrs = { field: fact.field, from: fact.from, to: fact.to };
