@@ -12,7 +12,8 @@
 //   · 拒答是 HTTP 200 + `stop_reason: "refusal"`，不是错误码（见 `mapStop`）。
 //
 // 线上形状的依据：Anthropic 官方文档（Messages API、streaming、prompt caching、errors、各模型的迁移指南），2026-11 的版本。
-// **没有用真 key 实跑过**：假 fetch 只能证明请求体长什么样、流翻译得对不对，证明不了端点接受它。
+// **只零星用真 key 实跑过**（见决策记录 2026-11-26-anthropic-provider 的「后续」）：其余全靠假 fetch，
+// 它只能证明请求体长什么样、流翻译得对不对，证明不了端点接受它；决策记录「没验证的」各条仍没有逐条确认。
 
 import { agentError, errText, type AgentError } from "../errors.ts";
 import type { ProviderEvent } from "../events.ts";
@@ -692,7 +693,7 @@ const HAIKU_LEVELS = Object.freeze({ off: Object.freeze({ thinking: Object.freez
  *
  * 这三款都不收采样参数、不收 assistant 预填、不收强制的 `tool_choice`，方言一样都不发。
  *
- * **没有用真 key 实跑过**（文件头同一句）。`baseUrl` 可覆盖，但别的端点不一定认 `anthropic-beta` 里那个值。
+ * **只零星用真 key 实跑过**（文件头同一句）。`baseUrl` 可覆盖，但别的端点不一定认 `anthropic-beta` 里那个值。
  */
 export function anthropicProvider(opts: BuiltinProviderOptions = {}): Provider {
   const baseUrl = opts.baseUrl ?? "https://api.anthropic.com";

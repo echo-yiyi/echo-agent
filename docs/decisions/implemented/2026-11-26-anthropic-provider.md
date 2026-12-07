@@ -1,6 +1,6 @@
 # 接上 Claude：Anthropic Messages 方言，fetch 直写进 core
 
-> 状态:implemented · 提出 2026-11-26（要拿 Claude 的模型看产品质量的上限；参照 pi 的 `anthropic-messages` 实现）· 拍板 2026-11-26（用户：「按照你推荐的来」——推荐的是下面的选项 A）· 落地 `packages/core/src/provider/anthropic.ts`，判据见文末 · **没有用真 key 实跑过**
+> 状态:implemented · 提出 2026-11-26（要拿 Claude 的模型看产品质量的上限；参照 pi 的 `anthropic-messages` 实现）· 拍板 2026-11-26（用户：「按照你推荐的来」——推荐的是下面的选项 A）· 落地 `packages/core/src/provider/anthropic.ts`，判据见文末 · **没有用真 key 实跑过** · **后续** 2026-12-07 合进 main（用户当天拍板；11-30 曾定「不合 main、下游从本机目录引」）。合之前用真 key 零星跑过三次（2026-11-30：`echo-coding` 的闲聊与改界面各一次、一个下游产品的进程内装配经它自己的模型转发一次），下文「没验证的」各条仍没有逐条确认；首次配置验 key 改成按方言问（[`verifyApiKey`](../../../packages/base/src/setup.ts#symbol=verifyApiKey)：这家走 `GET /v1/models` + `x-api-key`）
 
 **给谁看**：改这个方言、往目录里加 Claude 型号、或排查 Claude 请求被拒的人。假设已知[写方言的契约](../../../packages/core/src/provider/dialect.ts#symbol=Dialect)（只做翻译，不重试、不累积 partial、不编造 usage）和思考块的来源判据（[`ThinkingBlock`](../../../packages/core/src/messages.ts#symbol=ThinkingBlock) 的 `origin`）。
 

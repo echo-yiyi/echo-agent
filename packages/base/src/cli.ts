@@ -122,7 +122,7 @@ const PROVIDERS: Record<ProviderName, () => Provider> = {
   // MiniMax 挂的是 **M3**：目录换成它之后 thinking 可以关掉，不再需要「先改消息契约才能用」。
   // **仍未经真 key 实跑验证**（假 fetch 只证明请求体形状）。
   minimax: () => minimaxProvider(),
-  // Claude（Anthropic Messages 方言）。**同样未经真 key 实跑验证**。
+  // Claude（Anthropic Messages 方言）。只零星用真 key 实跑过（见 anthropic.ts 文件头）。
   anthropic: () => anthropicProvider(),
 };
 

@@ -41,8 +41,8 @@ model with `--model`; the default provider is Kimi.
 | `minimax` | `MINIMAX_API_KEY` or `ECHO_LLM_API_KEY` |
 | `anthropic` | `ANTHROPIC_API_KEY` |
 
-The `anthropic` provider (Claude, over the Anthropic Messages API) is covered by fixtures but has
-not yet been exercised against the live service.
+The `anthropic` provider (Claude, over the Anthropic Messages API) is covered by fixtures and has
+only been run against the live service a handful of times.
 
 ## What this package is
 
