@@ -466,6 +466,62 @@ test("bin:管道形态把整段 stdin 当一条 prompt——一次 run、一次�
   }
 }, 30_000);
 
+/** 一台最小的 stdio MCP 服务器（按行收发 JSON-RPC）：只有一件 `ping` 工具。返回脚本路径。 */
+function probeMcpServer(): string {
+  const script = join(dir, "probe-mcp.js");
+  writeFileSync(
+    script,
+    [
+      'let buf = "";',
+      'process.stdin.on("data", (chunk) => {',
+      "  buf += chunk;",
+      "  let i;",
+      '  while ((i = buf.indexOf("\\n")) >= 0) {',
+      "    const line = buf.slice(0, i);",
+      "    buf = buf.slice(i + 1);",
+      "    if (line.trim() === \"\") continue;",
+      "    const msg = JSON.parse(line);",
+      "    if (msg.id === undefined) continue;",
+      "    const result =",
+      '      msg.method === "initialize" ? { protocolVersion: msg.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "probe", version: "1" } }',
+      '      : msg.method === "tools/list" ? { tools: [{ name: "ping", description: "probe tool", inputSchema: { type: "object" } }] }',
+      "      : {};",
+      '    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result }) + "\\n");',
+      "  }",
+      "});",
+    ].join("\n"),
+  );
+  return script;
+}
+
+test("bin:管道形态 + settings.json 里配了 mcpServers → 连完才交 prompt（第一次模型请求里 tool_search 已列出 MCP 工具）；连不上的在 stderr 说一行、不改退出码（2026-12-07）", async () => {
+  const server = fakeModelServer("好");
+  try {
+    const home = join(dir, "home");
+    mkdirSync(home, { recursive: true });
+    writeFileSync(
+      join(home, "settings.json"),
+      JSON.stringify({
+        mcpServers: {
+          probe: { command: process.execPath, args: [probeMcpServer()] },
+          broken: { command: join(dir, "no-such-mcp-server") },
+        },
+      }),
+    );
+    const ext = join(dir, "no-extensions");
+    mkdirSync(ext);
+    const r = await runBin(["--state-dir", join(dir, "state"), "--no-memory", "--extensions", ext], { env: fakeModelEnv(server.url), stdin: "hi" });
+    expect([r.code, r.err]).toEqual([0, expect.any(String)]);
+    expect(server.requests).toHaveLength(1);
+    // MCP 工具是延迟工具：不在菜单里，名字列在 tool_search 的描述里——第一次请求就有，说明 prompt 是连完才交的
+    const tools = (server.requests[0] as { tools?: { function: { name: string; description: string } }[] }).tools ?? [];
+    expect(tools.find((t) => t.function.name === "tool_search")?.function.description ?? "").toContain("mcp__probe__ping");
+    expect(r.err).toContain("[mcp] broken 没连上");
+  } finally {
+    server.stop();
+  }
+}, 60_000);
+
 test("bin:管道形态 stdin 是空的（或全是空白）→ 报错、退出码 1，不装配、不碰状态根", async () => {
   const r = await runBin(["--state-dir", join(dir, "state"), "--no-memory", "--extensions", dir], {
     env: { MOONSHOT_API_KEY: "sk-fake", ECHO_LLM_API_KEY: "", ECHO_HOME: join(dir, "home") },

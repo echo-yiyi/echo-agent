@@ -3,7 +3,7 @@
 // 为什么是端口而不是实现（2026-08-11 开源计划拍定）：
 // SDK-backed 的 MCP 实现会把 `@modelcontextprotocol/sdk` 拖进 core 的根依赖图——
 // 装 `@echo-agent/core` 只想跑一个 agent 的人，被迫装上整套 MCP 协议栈。
-// 所以 core 只留「怎么接」，「怎么连」出去到适配器一侧（不在本仓）。
+// 所以 core 只留「怎么接」，「怎么连」出去到适配器一侧（`@echo-agent/mcp`，`packages/mcp`）。
 //
 // 边界一句话：**core 定义 Agent 能观测什么、能收摊什么；适配器定义服务器怎么配、怎么连**。
 // 所以这里没有 McpServerConfig、没有 transport、没有超时选项——那些都是适配器的词汇。

@@ -12,12 +12,13 @@
 
 **边界。** 本文不复制 API 清单、子系统算法或历史实施计划。设计取舍保存在 decisions，代码审阅快照保存在 code-review；术语以 [CONTEXT](../CONTEXT.md) 为准。
 
-## 1. 六个包，一个方向
+## 1. 七个包，一个方向
 
-依赖只有一个方向：`@echo-agent/core` ← `@echo-agent/base` ← `@echo-agent/tui` 与 `@echo-agent/tools`（两者互不依赖）← 各产品（`echo-agent` 与 `echo-coding`，两者平级、互不依赖）。包边界取舍见 [装配层独立成包](decisions/implemented/2026-09-09-assembly-layer-packages.md) 与 [工具独立成包](decisions/implemented/2026-11-15-tools-package.md)。各包的职责见 [CLAUDE.md](../CLAUDE.md) 的仓库地图，这里只说边界：
+依赖只有一个方向：`@echo-agent/core` ← `@echo-agent/mcp` ← `@echo-agent/base` ← `@echo-agent/tui` 与 `@echo-agent/tools`（两者互不依赖）← 各产品（`echo-agent` 与 `echo-coding`，两者平级、互不依赖）。包边界取舍见 [装配层独立成包](decisions/implemented/2026-09-09-assembly-layer-packages.md)、[工具独立成包](decisions/implemented/2026-11-15-tools-package.md) 与 [MCP 客户端独立成包](decisions/implemented/2026-12-07-mcp-package.md)。各包的职责见 [CLAUDE.md](../CLAUDE.md) 的仓库地图，这里只说边界：
 
 - **core 是纯库**：零运行时依赖（门：`packages/core/test/zero-runtime-deps.test.ts`），不出可执行文件。
 - **base 是装配层**：启动器部件、产品契约、壳端口、宿主能力（凭据、设置、项目指令、`observe` 面板）、管道形态。**它不认识任何界面技术**——交互形态由产品挑一个 `Shell` 实现交进来，所以做 web 界面的产品依赖它而不必装终端库。
+- **mcp 是 MCP 客户端**：core 只定义端口 `AgentMcpPort`（`packages/core/src/mcp/port.ts`），连服务器的实现与 MCP SDK 在这个包里（`createMcpPort`，`packages/mcp/src/runtime.ts`）。base 只在使用者的 `settings.json` 配了 `mcpServers` 时才动态加载它、造端口交给 `createEcho`。隔离消费门（`test/distribution-gate.test.ts` 的「mcp 隔离消费」）断言它的依赖恰好是 core 与 MCP SDK。
 - **tui 是终端壳**：界面本体与引导设置，打成 `terminalShell` 一件东西。它是壳端口的终端实现，换壳就是换这个包。
 - **tools 是对外部世界动手的工具**：文件与搜索、shell（含操作系统沙箱）、web 三条 extension（`packages/tools/src/extensions.ts`）。它们不进 core（core 不碰子进程与网络），也不属于哪个产品——产品之间互不依赖，放在一个产品里别的产品就拿不到；哪个产品要就在 preset 里挂。隔离消费门（`test/distribution-gate.test.ts` 的「tools 隔离消费」）断言它的依赖恰好是 core 与 base。
 - **两个产品都很薄**：各出自己的身份段、纪律段的挂载与可执行文件。`Product = { name, version, preset }`（`packages/base/src/product.ts`），`preset` 返回 createEcho 的 agent、extensions 与 memory 装配片段（`packages/coding/src/agent.ts` 的 `codingPreset`）；可执行文件是 `mainFor(产品, 壳)`，参数解析、凭据、形态分叉、装配、收摊一行不复制。

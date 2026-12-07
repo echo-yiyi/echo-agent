@@ -40,11 +40,14 @@ import {
   inspectStateLock,
   listSessions,
   zaiCodingProvider,
+  type AgentMcpPort,
   type CredentialStore,
   type ObservationCapturePolicy,
   type Provider,
   type SessionRunner,
 } from "@echo-agent/core";
+// 只取类型：`@echo-agent/mcp` 在配了服务器时才动态 import（`mcpPort`）
+import type { McpServerConfig } from "@echo-agent/mcp";
 import { realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { instructionsEntry } from "./instructions.ts";
@@ -95,6 +98,8 @@ export type CliOptions = {
   safetyClassifier?: boolean;
   /** 命令进不进操作系统沙箱：来自设置文件的 `sandbox`（没有对应的命令行旗子）。不给 = 不进（`presetForm`）。 */
   sandbox?: boolean;
+  /** 要连的 MCP 服务器：来自设置文件的 `mcpServers`（没有对应的命令行旗子）。不给或为空 = 不接 MCP（`mcpPort`）。 */
+  mcpServers?: Readonly<Record<string, McpServerConfig>>;
 };
 
 /** `--observe` 能接的值。与 `ObservationCapturePolicy` 同一份枚举——多写少写 `satisfies` 都会报。 */
@@ -165,6 +170,11 @@ export function usage(name: string): string {
 **安全分类器**：$ECHO_HOME/settings.json 里写 "safetyClassifier": true 或 false。开着时，工具执行前先让模型判一次
 该不该自动执行，判拦的不跑、判不了的也不跑；一次请求里连着判拦到上限，交互形态改问你，管道形态这次请求就此停下并说明原因。
 不写就按形态：交互开、管道关；写了两种形态都照写的来。
+
+**MCP 服务器**：$ECHO_HOME/settings.json 里写 "mcpServers"，与 Claude Code / Cursor 的同名配置同形：
+{ "名字": { "command": "npx", "args": [...], "env": {...} } }（stdio）或 { "名字": { "url": "https://…", "headers": {...} } }
+（Streamable HTTP，认证只有静态请求头）。它们的工具叫 mcp__<名字>__<工具>，不上菜单，模型经 tool_search 找到再用。
+交互形态起来后在后台连、不等；管道形态连完（每台最多等 20 秒）才交 prompt，连不上的在 stderr 说一行。
 
 上次在界面里选的模型记在 $ECHO_HOME/settings.json（D7）：**显式 --provider / --model 永远赢**，
 设置只是「没说就用上次的」；文件坏了不挡启动，如实说一句然后用缺省。
@@ -290,11 +300,17 @@ export function echoOptions(
    * 不受信就显式给 `extensionDirs: []`（不发现）。给了 `--extensions` 时不看它。
    */
   workspaceTrusted: boolean,
+  /** 设置里配了 MCP 服务器时 `mcpPort()` 造出来的端口（2026-12-07）；不给 = 不接 MCP。 */
+  mcp?: AgentMcpPort,
 ): Parameters<typeof createEcho>[0] {
   // **产品层的装配片段**（`product.ts`）：`agent`（权限策略等）、`extensions`（产品自带的，含它的 prompt 段）
   // 与 `memory`（记忆的形状）。能来自产品的只有这三个字段——`Product.preset` 的返回类型就这么窄——所以它盖不掉下面任何一项，
   // 尤其盖不掉 `extensionDirs`：去哪发现扩展归 `--extensions`、归用户。
   const preset = product.preset?.(form, { credentials }) ?? {};
+  // 一个 agent 只接一个 MCP 端口：产品自带了一个、设置里又配了服务器，静默丢哪一边都是「写了没生效」
+  if (mcp !== undefined && preset.agent?.mcp !== undefined) {
+    throw new Error(`${product.name} 自带了 MCP 端口，$ECHO_HOME/settings.json 里的 mcpServers 接不上——删掉设置里的 mcpServers，或让产品不带端口`);
+  }
   return {
     provider,
     // 五家全注册（P3b-a）：Ctrl+L 跨家换模的派发靠它；初始模型仍从 `provider` 解析
@@ -333,6 +349,8 @@ export function echoOptions(
       ...(form.safetyClassifier === true && preset.agent?.permission === undefined
         ? { permission: { authorize: () => ({ kind: "allow" as const }), askTimeoutMs: null, responder: form.interactive ? ("host" as const) : ("none" as const) } }
         : {}),
+      // MCP 端口（2026-12-07）：设置里配了服务器才有；连接在 `start()` 之后由各形态自己发起
+      ...(mcp !== undefined ? { mcp } : {}),
     },
     // 安全分类器（2026-11-15）：内核的能力，开不开归使用者（`form.safetyClassifier`），形状归产品（自己哪些工具不用判、给它的说明）
     safetyClassifier: form.safetyClassifier === true ? (preset.safetyClassifier ?? true) : false,
@@ -342,6 +360,22 @@ export function echoOptions(
     // 读 workspace 的文件是宿主能力，core 是纯 JS 够不着（`docs/design/prompt.md` 的所有权表）。
     extensions: [instructionsEntry(), ...(preset.extensions ?? [])],
   };
+}
+
+/**
+ * 设置里配了 MCP 服务器就造一个 MCP 端口（2026-12-07），没配（或配了个空表）返回 `undefined`——那时
+ * `@echo-agent/mcp` 与 MCP SDK 都不加载，启动不为没用的东西付代价。
+ *
+ * **一次装配造一个**：端口只服务一个 agent（attach 是一次性的），交互形态 `/resume` 换段时每段各造一个。
+ * 连接不在这里：各形态在 `echo.start()` 之后自己发起（交互与 `--serve` 不等，管道形态等）。
+ *
+ * 导出只为判据（与 `echoOptions` 同例）；包入口不转出。
+ */
+export async function mcpPort(opts: Pick<CliOptions, "mcpServers">): Promise<AgentMcpPort | undefined> {
+  const servers = opts.mcpServers;
+  if (servers === undefined || Object.keys(servers).length === 0) return undefined;
+  const { createMcpPort } = await import("@echo-agent/mcp");
+  return createMcpPort(servers);
 }
 
 /**
@@ -547,12 +581,13 @@ function launcher(product: Product, shell: Shell): (argv: readonly string[], int
       // 工作区信任（2026-11-03）：约定目录里的扩展只在受信的工作区里加载。交互形态要问人，所以在装配之前定。
       const trusted = await trustConventionDir(product, shell, opts, interactive, settingsRead.settings.trustedWorkspaces ?? [], notices, controller.signal, deps);
       // 安全分类器开不开只有设置文件这一个入口（2026-11-15）：不写 = 没说，按形态（`presetForm`）
-      const { safetyClassifier, sandbox } = settingsRead.settings;
+      const { safetyClassifier, sandbox, mcpServers } = settingsRead.settings;
       const effective: CliOptions = {
         ...opts,
         ...(model !== undefined ? { model } : {}),
         ...(safetyClassifier !== undefined ? { safetyClassifier } : {}),
         ...(sandbox !== undefined ? { sandbox } : {}),
+        ...(mcpServers !== undefined ? { mcpServers } : {}),
       };
       // 会话（2026-09-01 用户拍板）：缺省新建一段；`--continue` / `--resume` 才续。续哪段要在装配前定。
       const sessionId = await resolveSessionId(product, opts);
@@ -719,7 +754,8 @@ async function runServe(
   workspaceTrusted: boolean,
   signal: AbortSignal,
 ): Promise<number> {
-  const base = echoOptions(product, form, opts, provider, choices, credentials, sessionId, workspaceTrusted);
+  const mcp = await mcpPort(opts);
+  const base = echoOptions(product, form, opts, provider, choices, credentials, sessionId, workspaceTrusted, mcp);
   const echo = await createEcho({ ...base, preemptible: true });
   try {
     // 退出只认两件事（review 2026-09-07，#6 拍板：不开新公共面）：**让位 / 丢锁**——Agent 在这两条路上各发一条诊断
@@ -732,6 +768,8 @@ async function runServe(
     });
     try {
       await echo.start();
+      // MCP 服务器在后台连、不等（2026-12-07）：连接结果与失败走 agent 的诊断；收摊时端口随 agent 一起关
+      if (mcp !== undefined) void mcp.connectAll();
       // 起来这一下就会把盘上攒着的 inbox 吃掉（`start()` 里那句 `consumeInbox()`）。
       // 之后靠每秒一拍的轮询接着收别人写进来的；连着空闲够久就收摊。
       let idleSince = Date.now();
@@ -774,7 +812,8 @@ async function runPiped(
     return 1;
   }
   // **唯一 composition root**：壳子不自己装配，只把装好的 Echo 接到进程与输入源上。
-  const base = echoOptions(product, form, opts, provider, choices, credentials, sessionId, workspaceTrusted);
+  const mcp = await mcpPort(opts);
+  const base = echoOptions(product, form, opts, provider, choices, credentials, sessionId, workspaceTrusted, mcp);
   // 管道形态的交互面段（`echo:pipe`）：与交互形态的 `echo:tui` 注册的是同名 `surface` 段，两者互斥。
   // 显式续会话一定续得上（2026-11-15）：没人可问，占着它的进程（多半已随沙箱一起没了）一律接管
   const echo = await createEcho({
@@ -786,7 +825,22 @@ async function runPiped(
   if (sessionId !== undefined) process.stderr.write(`[会话] 续 ${sessionId}\n`); // 续了就说，无声恢复是禁止的
   for (const n of notices) process.stderr.write(`${n}\n`);
   for (const d of echo.diagnostics) process.stderr.write(`[扩展] [${d.code}] ${d.message}${d.path !== undefined ? `（${d.path}）` : ""}\n`);
-  return await run({ echo, input: [prompt], signal });
+  return await run({ echo, input: mcp === undefined ? [prompt] : afterMcpConnected(mcp, prompt), signal });
+}
+
+/**
+ * 管道形态的输入源（配了 MCP 服务器时，2026-12-07）：**先等全部连完再交出那条 prompt**。
+ * 管道只跑一个 run，不等的话这个 run 与连接赛跑、多半看不到 MCP 工具。等待有上界：每台各有连接超时（缺省 20 秒），
+ * 连不上的在 stderr 说一行（诊断只进 agent 的通知，管道形态不打它们）。
+ *
+ * 写成输入源而不是在 `run()` 前面 await：连接要在 `echo.start()` 之后（端口在 agent 构造时 attach，`start()` 拿锁），
+ * 而 `run()` 先 `start()` 再读输入——这里的第一步正好落在两者之间。
+ */
+async function* afterMcpConnected(mcp: AgentMcpPort, prompt: string): AsyncIterable<string> {
+  for (const r of await mcp.connectAll()) {
+    if (!r.ok) process.stderr.write(`[mcp] ${r.name} 没连上：${r.error}\n`);
+  }
+  yield prompt;
 }
 
 /**
@@ -846,7 +900,9 @@ async function runInteractive(
         ...(deps.verify !== undefined ? { verify: deps.verify } : {}),
       },
     });
-    const base = echoOptions(product, form, opts, chosen.provider, choices, credentials, toOpen, workspaceTrusted);
+    // 每一段各造一个端口：端口只服务一个 agent，换段时旧的随旧 agent 收摊
+    const mcp = await mcpPort(opts);
+    const base = echoOptions(product, form, opts, chosen.provider, choices, credentials, toOpen, workspaceTrusted, mcp);
     const echo = await createEcho({
       ...base,
       ...(takeover ? { takeover: true } : {}),
@@ -869,6 +925,8 @@ async function runInteractive(
       fallback = undefined;
       continue;
     }
+    // MCP 服务器在后台连、不挡界面（2026-12-07）：连上一台，它的工具进工具池；失败走 agent 的诊断
+    if (mcp !== undefined) void mcp.connectAll();
     // 缺省新建时命令行没给 id，真正的 id 只有起来之后才知道——退回去要用它。
     // `null`（没有状态根的裸跑）= 无处可退，那时换段失败就照旧 fail-loud。
     const openedId = echo.agent.state.sessionId ?? undefined;

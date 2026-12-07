@@ -3,7 +3,8 @@
 // 三个键：上次选的模型（**显式 `--provider` / `--model` 永远赢**——设置只是「没说就用上次的」），
 // 受信的工作区（2026-11-03：约定目录 `<cwd>/extensions` 只在受信的工作区里才加载），
 // 安全分类器的开关（2026-11-15：使用者自己定开不开，装配层把它交给 `createEcho({ safetyClassifier })`），
-// 与沙箱的开关（2026-11-16：缺省不开，使用者写了 true 才把命令包进操作系统沙箱）。
+// 沙箱的开关（2026-11-16：缺省不开，使用者写了 true 才把命令包进操作系统沙箱），
+// 与 MCP 服务器（2026-12-07：`mcpServers`，与 Claude Code / Cursor 的同名配置同形；配了才加载 `@echo-agent/mcp`）。
 // 为什么在 cli 不在 core：记住哪个模型是**壳的启动策略**（选装配入参），core 没有对应的端口；
 // 凭据不同——`CredentialStore` 端口在 core，所以它的文件实现在 core。
 //
@@ -12,6 +13,8 @@
 // 坏 JSON / 权限不对 → 如实带一条口信回去、当没有设置用缺省，绝不静默、也绝不因此起不来。
 
 import { echoHome, expandHome } from "@echo-agent/core";
+// 只取类型：运行时不加载 `@echo-agent/mcp`（没配服务器的启动不为它付代价，见 `cli.ts` 的 `mcpPort`）
+import type { McpServerConfig } from "@echo-agent/mcp";
 import { promises as fs } from "node:fs";
 import { dirname, join } from "node:path";
 
@@ -35,6 +38,12 @@ export type CliSettings = Readonly<{
    * 外面那层就是边界，里面再包一层既多余、多半也起不来。设了 `true` 两种形态都包。只有手写这一个入口。
    */
   sandbox?: boolean;
+  /**
+   * MCP 服务器（2026-12-07）：名字 → 配置，`{ command, args?, env?, cwd? }`（stdio）或 `{ url, headers? }`（Streamable HTTP），
+   * 可带 `type: "stdio" | "http"`。配了就由装配层造一个 MCP 端口交给 agent，起来之后去连。只有手写这一个入口。
+   * 条目里认不出的键照原样留着（写回时不丢），只是不用。
+   */
+  mcpServers?: Readonly<Record<string, McpServerConfig>>;
 }>;
 
 export type SettingsReadResult = Readonly<{
@@ -67,7 +76,7 @@ export async function readSettings(): Promise<SettingsReadResult> {
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
     return { settings: {}, problem: `设置文件的顶层应当是一个对象：${path}——先用缺省` };
   }
-  const raw = parsed as { model?: unknown; trustedWorkspaces?: unknown; safetyClassifier?: unknown; sandbox?: unknown };
+  const raw = parsed as { model?: unknown; trustedWorkspaces?: unknown; safetyClassifier?: unknown; sandbox?: unknown; mcpServers?: unknown };
   let model: CliSettings["model"];
   if (raw.model !== undefined) {
     const m = raw.model as { provider?: unknown; id?: unknown };
@@ -93,14 +102,68 @@ export async function readSettings(): Promise<SettingsReadResult> {
     return { settings: {}, problem: `设置文件里 sandbox 那条认不出来（应是 true 或 false）：${path}——先用缺省` };
   }
   const sandbox = raw.sandbox as boolean | undefined;
+  let mcpServers: CliSettings["mcpServers"];
+  if (raw.mcpServers !== undefined) {
+    const checked = checkMcpServers(raw.mcpServers);
+    if (typeof checked === "string") {
+      return { settings: {}, problem: `设置文件里 mcpServers 那条认不出来（${checked}）：${path}——先用缺省` };
+    }
+    mcpServers = checked;
+  }
   return {
     settings: {
       ...(model === undefined ? {} : { model }),
       ...(trustedWorkspaces === undefined ? {} : { trustedWorkspaces }),
       ...(safetyClassifier === undefined ? {} : { safetyClassifier }),
       ...(sandbox === undefined ? {} : { sandbox }),
+      ...(mcpServers === undefined ? {} : { mcpServers }),
     },
   };
+}
+
+/**
+ * `mcpServers` 的形状判据：对了原样交回（条目里认不出的键也留着——写回时不丢），不对返回一句说哪台、哪里不对。
+ * 每台按有 `command`（stdio）还是有 `url`（Streamable HTTP）分；`type` 可省，写了要与之相符。SSE 传输不支持。
+ */
+function checkMcpServers(value: unknown): Readonly<Record<string, McpServerConfig>> | string {
+  if (!isPlainObject(value)) return "应是「名字 → 配置」的对象";
+  for (const [name, entry] of Object.entries(value)) {
+    if (name === "") return "服务器名不能是空串";
+    const why = checkMcpServer(entry);
+    if (why !== undefined) return `'${name}'：${why}`;
+  }
+  return value as Readonly<Record<string, McpServerConfig>>;
+}
+
+function checkMcpServer(entry: unknown): string | undefined {
+  if (!isPlainObject(entry)) return "应是一个对象";
+  const e = entry as { type?: unknown; command?: unknown; args?: unknown; env?: unknown; cwd?: unknown; url?: unknown; headers?: unknown };
+  if (e.type === "sse") return "SSE 传输不支持，只认 stdio（command）与 Streamable HTTP（url）";
+  if (e.type !== undefined && e.type !== "stdio" && e.type !== "http") return "type 只能是 stdio 或 http";
+  if (e.command !== undefined && e.url !== undefined) return "command 与 url 只能给一个";
+  if (e.command !== undefined) {
+    if (e.type === "http") return "type 是 http 却给了 command";
+    if (typeof e.command !== "string" || e.command === "") return "command 应是非空字符串";
+    if (e.args !== undefined && !(Array.isArray(e.args) && e.args.every((a) => typeof a === "string"))) return "args 应是字符串列表";
+    if (e.env !== undefined && !isStringRecord(e.env)) return "env 应是「名字 → 字符串」的对象";
+    if (e.cwd !== undefined && typeof e.cwd !== "string") return "cwd 应是字符串";
+    return undefined;
+  }
+  if (e.url !== undefined) {
+    if (e.type === "stdio") return "type 是 stdio 却给了 url";
+    if (typeof e.url !== "string" || !/^https?:\/\//.test(e.url) || !URL.canParse(e.url)) return "url 应是 http(s) 地址";
+    if (e.headers !== undefined && !isStringRecord(e.headers)) return "headers 应是「名字 → 字符串」的对象";
+    return undefined;
+  }
+  return "要么给 command（stdio），要么给 url（Streamable HTTP）";
+}
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+function isStringRecord(v: unknown): boolean {
+  return isPlainObject(v) && Object.values(v).every((x) => typeof x === "string");
 }
 
 /**

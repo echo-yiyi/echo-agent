@@ -69,6 +69,17 @@ Use repeatable `--extensions <directory>` flags to choose the extension search d
 
 Every launch starts a new session. `--continue` resumes the latest session of this command in the current directory; `--resume <id>` resumes a specific one. A session belongs to a directory and a command, so `echo-agent` and `echo-coding` never share a conversation even in the same directory, and a resumed session announces how many messages it brought back.
 
+To give both commands the tools of MCP servers, list the servers under `"mcpServers"` in `$ECHO_HOME/settings.json`. An entry with `command` (and optional `args`, `env` and `cwd`) starts the server as a child process and talks to it over stdio; an entry with `url` (and optional `headers`, for example a fixed `Authorization` token) connects over Streamable HTTP. Each tool appears as `mcp__<server>__<tool>`. These tools are deferred: the model sees their names in `tool_search` and loads one before calling it. The interactive UI and `--serve` connect in the background after start-up; a piped run first connects to all of them (in parallel, giving each server at most 20 seconds), reports on stderr any server it could not connect to, and only then sends the prompt. Only tools are supported: no OAuth, no SSE transport, and no MCP resources or prompts.
+
+```json
+{
+  "mcpServers": {
+    "everything": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-everything"] },
+    "docs": { "url": "https://example.com/mcp", "headers": { "Authorization": "Bearer <token>" } }
+  }
+}
+```
+
 ## See what a run did
 
 Every run writes a record of itself as documents under `observability/` in the session state root: run boundaries, the reply / turn / attempt nesting, each model generation and tool call, and the capability facts behind them (memory, tasks, schedules, inbox). `--observe <policy>` chooses how much is kept. Nothing is deleted unless the product calls `expireObservations()`; `echo-agent` does not.
@@ -130,6 +141,7 @@ try {
 | Package | Role |
 |---|---|
 | `@echo-agent/core` | Runtime, engine, provider adapters, persistence, memory, tasks, and the extension API |
+| `@echo-agent/mcp` | MCP client: connects MCP servers over stdio or Streamable HTTP and registers their tools on the agent, as the implementation of core's `AgentMcpPort`. Depends on core and the official MCP SDK only |
 | `@echo-agent/base` | Assembly layer: the product contract, launcher parts, host capabilities (credentials, settings, project instructions, the observe panel) and the pipe shell. No terminal dependency |
 | `@echo-agent/tools` | Standard tool packs any product can mount: `echo:workspace` (files and search), `echo:shell` (bash, background jobs and the OS sandbox) and `echo:web` (fetch and search). Depends on core and base only |
 | `@echo-agent/tui` | Terminal shell: the interactive TUI and first-run setup, packaged as the terminal implementation of the shell port |
@@ -143,6 +155,7 @@ Runnable consumers live in [`examples/`](examples/): a real-provider hello world
 | Path | Contents |
 |---|---|
 | [`packages/core/`](packages/core/) | `@echo-agent/core` runtime and SDK |
+| [`packages/mcp/`](packages/mcp/) | `@echo-agent/mcp` MCP client |
 | [`packages/base/`](packages/base/) | `@echo-agent/base` assembly layer |
 | [`packages/tools/`](packages/tools/) | `@echo-agent/tools` standard tool packs |
 | [`packages/tui/`](packages/tui/) | `@echo-agent/tui` terminal shell |
