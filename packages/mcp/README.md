@@ -20,7 +20,9 @@ MCP dependency; this package brings the official SDK, `@modelcontextprotocol/cli
   elicitation is refused.
 - **Tool names.** Each tool is registered as `mcp__<server>__<tool>`. Characters outside
   `[a-zA-Z0-9_-]` become `_`, and a name longer than 64 characters is cut and given a hash suffix,
-  so two long names stay distinct.
+  so two long names stay distinct. Creating the port throws if, after that replacement, two
+  server names are the same (`my.server` and `my_server`) or a server name contains `__` or ends
+  in `_`: the tool names would no longer say which server a tool belongs to.
 - **Deferred tools.** By default the tools are deferred: they are not on the model's menu, their
   names are listed in `tool_search`, and the model loads one before calling it. Pass
   `{ deferred: false }` to put them on the menu directly.

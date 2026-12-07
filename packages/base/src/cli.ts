@@ -767,9 +767,16 @@ async function runServe(
       if (e.type === "notification" && (e.message.startsWith("[lease_handoff]") || e.message.startsWith("[lease_lost]"))) gone = true;
     });
     try {
-      await echo.start();
-      // MCP 服务器在后台连、不等（2026-12-07）：连接结果与失败走 agent 的诊断；收摊时端口随 agent 一起关
-      if (mcp !== undefined) void mcp.connectAll();
+      if (mcp === undefined) await echo.start();
+      else {
+        // 配了 MCP 服务器：**先连完再吃 inbox**（2026-12-07）——被叫醒就是为了处理那条消息，不等的话它与连接赛跑、
+        // 多半看不到 MCP 工具（管道形态先连完再交 prompt 是同一个理由）。`deferred` 只恢复、拿锁，不起 inbox 消费：
+        // 叫醒方等的是锁，不被这段等待拖住；等待期间投进来的照样落盘。上界是连接超时（各台并发，缺省 20 秒）；
+        // 连不上的走 agent 的诊断。再 `start()` 一次就是激活，那一下才吃 inbox。等的时候被请走 / 中止了就不激活。
+        await echo.start({ activation: "deferred" });
+        await mcp.connectAll();
+        if (!signal.aborted && !gone) await echo.start();
+      }
       // 起来这一下就会把盘上攒着的 inbox 吃掉（`start()` 里那句 `consumeInbox()`）。
       // 之后靠每秒一拍的轮询接着收别人写进来的；连着空闲够久就收摊。
       let idleSince = Date.now();
@@ -825,19 +832,33 @@ async function runPiped(
   if (sessionId !== undefined) process.stderr.write(`[会话] 续 ${sessionId}\n`); // 续了就说，无声恢复是禁止的
   for (const n of notices) process.stderr.write(`${n}\n`);
   for (const d of echo.diagnostics) process.stderr.write(`[扩展] [${d.code}] ${d.message}${d.path !== undefined ? `（${d.path}）` : ""}\n`);
-  return await run({ echo, input: mcp === undefined ? [prompt] : afterMcpConnected(mcp, prompt), signal });
+  return await run({ echo, input: mcp === undefined ? [prompt] : afterMcpConnected(mcp, prompt, signal), signal });
 }
 
 /**
  * 管道形态的输入源（配了 MCP 服务器时，2026-12-07）：**先等全部连完再交出那条 prompt**。
  * 管道只跑一个 run，不等的话这个 run 与连接赛跑、多半看不到 MCP 工具。等待有上界：每台各有连接超时（缺省 20 秒），
  * 连不上的在 stderr 说一行（诊断只进 agent 的通知，管道形态不打它们）。
+ * **中止就不等了**：`run()` 的 `for await` 不会因为 abort 而放弃一个挂着的 `next()`，所以等待自己看信号，中止时不交 prompt。
  *
  * 写成输入源而不是在 `run()` 前面 await：连接要在 `echo.start()` 之后（端口在 agent 构造时 attach，`start()` 拿锁），
- * 而 `run()` 先 `start()` 再读输入——这里的第一步正好落在两者之间。
+ * 而 `run()` 先 `start()` 再读输入——这里的第一步正好落在两者之间。导出只为判据。
  */
-async function* afterMcpConnected(mcp: AgentMcpPort, prompt: string): AsyncIterable<string> {
-  for (const r of await mcp.connectAll()) {
+export async function* afterMcpConnected(mcp: AgentMcpPort, prompt: string, signal: AbortSignal): AsyncIterable<string> {
+  if (signal.aborted) return;
+  let onAbort = (): void => {};
+  const aborted = new Promise<undefined>((resolve) => {
+    onAbort = () => resolve(undefined);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  let results: Awaited<ReturnType<AgentMcpPort["connectAll"]>> | undefined;
+  try {
+    results = await Promise.race([mcp.connectAll(), aborted]);
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
+  if (results === undefined) return;
+  for (const r of results) {
     if (!r.ok) process.stderr.write(`[mcp] ${r.name} 没连上：${r.error}\n`);
   }
   yield prompt;

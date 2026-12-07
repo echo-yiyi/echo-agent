@@ -4,13 +4,14 @@
 // initialize / tools/list / tools/call）——不起进程、不碰网络。HTTP 那条起一个本机的 Bun.serve。
 
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   createEcho,
   createProvider,
   createProviderStreams,
+  HookRuntime,
   toolOk,
   type AgentMessage,
   type Diagnostic,
@@ -301,9 +302,13 @@ test("attach 是 one-shot：同一个端口挂第二个宿主直接 fail-loud", 
   expect(() => port.attach(bareHost().host)).toThrow(/已经 attach 过/);
 });
 
-test("没 attach 就连：fail-loud", () => {
+// 2026-12-07 review 第 5 条：此前是同步抛（箭头函数先求值 `need()`），签名却说返回 Promise——
+// 调用方 `void mcp.connectAll()` 接不住，同步抛直接炸穿调用处。错误要走 Promise 通道。
+test("没 attach 就连：fail-loud，错误走 Promise 通道（不是同步抛）", async () => {
   const port = createMcpRuntime({ fs: { create: () => failingTransport() } });
-  expect(() => port.connectAll()).toThrow(/尚未 attach/);
+  await expect(port.connectAll()).rejects.toThrow(/尚未 attach/);
+  await expect(port.connect("fs")).rejects.toThrow(/尚未 attach/);
+  await expect(port.disconnect("fs")).rejects.toThrow(/尚未 attach/);
 });
 
 test("dispose 是终态：之后 connect 被拒，transport 工厂不再执行；快照仍可读；幂等", async () => {
@@ -321,8 +326,9 @@ test("dispose 是终态：之后 connect 被拒，transport 工厂不再执行�
   expect(creates).toBe(1);
 
   await port.dispose();
-  expect(() => port.connect("fs")).toThrow(/已收摊/);
-  expect(() => port.connectAll()).toThrow(/已收摊/);
+  await expect(port.connect("fs")).rejects.toThrow(/已收摊/);
+  await expect(port.connectAll()).rejects.toThrow(/已收摊/);
+  await expect(port.disconnect("fs")).rejects.toThrow(/已收摊/);
   expect(creates).toBe(1);
   expect(port.list().length).toBe(1);
   await port.dispose();
@@ -616,6 +622,205 @@ test("并发 dispose：两个调用等的是同一次收摊，不许提前返回
   expect(closed).toBe(true);
 });
 
+/* ══════════ 2026-12-07 review：连接与断开交错、收摊、服务器名、stderr ══════════ */
+
+/** 一个 start() 被挡住的活传输：`release()` 之前握手不开始。拿它把一次连接卡在半路。 */
+function gatedTransport(opts: Parameters<typeof liveTransport>[0] = {}): { transport: McpTransportLike; release: () => void; started: Promise<void> } {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => {
+    release = r;
+  });
+  let markStarted!: () => void;
+  const started = new Promise<void>((r) => {
+    markStarted = r;
+  });
+  const t = liveTransport(opts);
+  const start = t.start.bind(t);
+  t.start = async () => {
+    markStarted();
+    await gate;
+    await start();
+  };
+  return { transport: t, release, started };
+}
+
+test("拉清单期间被 disconnect：这次连接作废，不以 ready 复活、不注册工具、关掉自己的 client", async () => {
+  let listing!: () => void;
+  const listStarted = new Promise<void>((r) => {
+    listing = r;
+  });
+  let closed = 0;
+  const port = createMcpRuntime({
+    fs: { create: () => liveTransport({ tools: ["ping"], listDelayMs: 100, onList: () => listing(), onClose: async () => void (closed += 1) }) },
+  });
+  const h = bareHost();
+  port.attach(h.host);
+
+  const connecting = port.connect("fs");
+  await listStarted; // 握手已过，卡在 tools/list 上
+  await port.disconnect("fs");
+  expect(await connecting).toEqual({ ok: false, name: "fs", error: "连接期间被取消" });
+  await sleep(150); // 清单回来之后也不许再注册
+  expect(port.list()[0]?.status).toBe("disconnected");
+  expect(h.tools.size).toBe(0);
+  expect(closed).toBe(1);
+  await port.dispose();
+});
+
+test("连接中途 disconnect、紧接着再 connect：另起一次真连接，不拿回旧代的「连接期间被取消」", async () => {
+  let made = 0;
+  const port = createMcpRuntime({
+    fs: {
+      create: () => {
+        made += 1;
+        return liveTransport({ tools: ["ping"] });
+      },
+    },
+  });
+  const h = bareHost();
+  port.attach(h.host);
+
+  const first = port.connect("fs");
+  const off = port.disconnect("fs");
+  const second = port.connect("fs");
+  expect(await second).toEqual({ ok: true, name: "fs", tools: 1 });
+  expect(await first).toEqual({ ok: false, name: "fs", error: "连接期间被取消" });
+  await off;
+  expect(made).toBe(2);
+  expect(port.list()[0]?.status).toBe("ready");
+  expect(activeTools(h.tools).map((t) => t.name)).toEqual(["mcp__fs__ping"]);
+  await port.dispose();
+});
+
+test("被顶替的旧代连接后来失败了：不把新连接的状态改成 disconnected、不报连接失败", async () => {
+  let made = 0;
+  let failOld!: (e: Error) => void;
+  let markStarted!: () => void;
+  const oldStarted = new Promise<void>((r) => {
+    markStarted = r;
+  });
+  const port = createMcpRuntime({
+    fs: {
+      create: () => {
+        if (made++ > 0) return liveTransport({ tools: ["ping"] });
+        return {
+          start: () =>
+            new Promise<void>((_, reject) => {
+              failOld = reject;
+              markStarted();
+            }),
+          send: async () => {},
+          close: async () => {},
+        };
+      },
+    },
+  });
+  const h = bareHost();
+  port.attach(h.host);
+
+  const first = port.connect("fs");
+  await oldStarted; // 旧代已经在起进程了
+  void port.disconnect("fs");
+  expect(await port.connect("fs")).toEqual({ ok: true, name: "fs", tools: 1 });
+  h.reports.length = 0;
+  failOld(new Error("旧进程起不来"));
+  expect(await first).toEqual({ ok: false, name: "fs", error: "连接期间被取消" });
+  expect(port.list()[0]?.status).toBe("ready");
+  expect(h.reports.map((d) => d.code)).not.toContain("mcp_connect_failed");
+  expect(activeTools(h.tools).map((t) => t.name)).toEqual(["mcp__fs__ping"]);
+  await port.dispose();
+});
+
+test("收摊也等被顶替的旧代连接落定：返回时它的 client 已经关了（不留孤儿子进程）", async () => {
+  let made = 0;
+  let oldClosed = false;
+  let releaseOld!: () => void;
+  let oldStarted!: Promise<void>;
+  const port = createMcpRuntime({
+    fs: {
+      create: () => {
+        if (made++ > 0) return liveTransport({ tools: ["ping"] });
+        const g = gatedTransport({ tools: ["ping"], onClose: async () => void (oldClosed = true) });
+        releaseOld = g.release;
+        oldStarted = g.started;
+        return g.transport;
+      },
+    },
+  });
+  port.attach(bareHost().host);
+
+  void port.connect("fs");
+  await sleep(0);
+  await oldStarted; // 旧代卡在起进程上
+  void port.disconnect("fs");
+  expect((await port.connect("fs")).ok).toBe(true);
+
+  let disposed = false;
+  const disposing = port.dispose().then(() => {
+    disposed = true;
+  });
+  await sleep(30);
+  expect(disposed).toBe(false); // 旧代还卡在握手上，收摊得等它
+  releaseOld();
+  await disposing;
+  expect(oldClosed).toBe(true);
+});
+
+test("收摊走的断开不给模型投「工具不可用」：agent 已在收摊，那条投递只会被拒成一条假诊断", async () => {
+  const port = createMcpRuntime({ fs: { create: () => liveTransport({ tools: ["ping"] }) } });
+  const h = bareHost();
+  port.attach(h.host);
+  await port.connect("fs");
+  await port.dispose();
+  expect(h.delivered).toEqual([]);
+  // 主动 disconnect 照投（模型还在跑，要知道工具暂时没了）
+  const port2 = createMcpRuntime({ fs: { create: () => liveTransport({ tools: ["ping"] }) } });
+  const h2 = bareHost();
+  port2.attach(h2.host);
+  await port2.connect("fs");
+  await port2.disconnect("fs");
+  expect(h2.delivered.length).toBe(1);
+  await port2.dispose();
+});
+
+test("服务器名换成工具名前缀后撞名、含 __ 或以 _ 结尾：创建端口时就拒，说清是哪几台", () => {
+  const cfg = { create: () => liveTransport() };
+  expect(() => createMcpRuntime({ "my.server": cfg, my_server: cfg })).toThrow(/'my\.server'.*'my_server'.*'my_server'/);
+  expect(() => createMcpRuntime({ a__b: cfg })).toThrow(/'a__b'/);
+  expect(() => createMcpRuntime({ "a..b": cfg })).toThrow(/'a\.\.b'/); // 净化后才出现的 __ 也算
+  expect(() => createMcpRuntime({ a_: cfg })).toThrow(/'a_'/); // 「a_」+「__」+「x」= 「a」+「__」+「_x」
+  expect(() => createMcpPort({ "my.server": { command: "x" }, my_server: { command: "y" } })).toThrow(/撞名/);
+  // 正常的名字照收
+  expect(() => createMcpRuntime({ fs: cfg, "github-mcp": cfg, my_server: cfg })).not.toThrow();
+});
+
+test("stdio 服务器的 stderr 按 UTF-8 拼：多字节字符跨两块到达也不乱码", async () => {
+  const work = mkdtempSync(join(tmpdir(), "echo-mcp-stderr-"));
+  try {
+    const script = join(work, "split-stderr.js");
+    writeFileSync(
+      script,
+      [
+        'const b = Buffer.from("中文错误", "utf8");',
+        "process.stderr.write(b.subarray(0, 4)); // 从「文」的中间切开",
+        "setTimeout(() => {",
+        "  process.stderr.write(b.subarray(4));",
+        "  setTimeout(() => process.exit(1), 50);",
+        "}, 50);",
+      ].join("\n"),
+    );
+    const port = createMcpPort({ bad: { command: process.execPath, args: [script] } });
+    port.attach(bareHost().host);
+    const [r] = await port.connectAll();
+    expect(r?.ok).toBe(false);
+    expect(r?.ok === false ? r.error : "").toContain("中文错误");
+    expect(r?.ok === false ? r.error : "").not.toContain("�");
+    await port.dispose();
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
 /* ══════════ Streamable HTTP：静态请求头真送到服务器 ══════════ */
 
 test("HTTP 服务器：带着配置里的请求头握手、拉清单、调工具", async () => {
@@ -721,6 +926,36 @@ test("createEcho({ agent: { mcp } })：state.mcp 跟着连接变；延迟工具�
   await echo.stop();
   running.length = 0;
   expect(closed).toBe(1);
+});
+
+test("正常收摊不留假诊断：echo.stop() 断开 MCP 时不往已在收摊的 agent 投消息（此前每台多一条 inbox_persist_failed）", async () => {
+  sessionsRoot = mkdtempSync(join(tmpdir(), "echo-mcp-sessions-"));
+  home = mkdtempSync(join(tmpdir(), "echo-mcp-home-"));
+  savedHome = process.env["ECHO_HOME"];
+  process.env["ECHO_HOME"] = home;
+
+  const notices: string[] = [];
+  const hooks = new HookRuntime();
+  hooks.on("notification", (e) => {
+    notices.push(e.message);
+  });
+  const port = createMcpRuntime({ fs: { create: () => liveTransport({ tools: ["echo"] }) }, web: { create: () => liveTransport({ tools: ["get"] }) } });
+  const echo = await createEcho({
+    provider: scripted([]),
+    sessionsRoot,
+    allowNetwork: false,
+    withoutMemory: true,
+    extensionDirs: [],
+    agent: { mcp: port, hooks },
+  });
+  running.push(echo);
+  await echo.start();
+  expect((await port.connectAll()).map((r) => r.ok)).toEqual([true, true]);
+
+  await echo.stop();
+  running.length = 0;
+  await sleep(50); // 被拒的投递是异步报出来的
+  expect(notices.filter((m) => m.includes("inbox_persist_failed"))).toEqual([]);
 });
 
 /**

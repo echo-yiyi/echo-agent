@@ -19,13 +19,14 @@
    - 依赖方向变成 `core ← mcp ← base ← tools / tui ← 产品`。base 依赖它，但只在设置里配了服务器时才动态 import（[`mcpPort`](../../../packages/base/src/cli.ts#symbol=mcpPort)）。
 2. **用 v2 的 `@modelcontextprotocol/client`，钉死 `2.4.0`**。版本协商用 SDK 的缺省。不用 v1 的 `@modelcontextprotocol/sdk`：1.32.2 有 17 个直接运行时依赖，其中 express、hono、cors 这些是服务端才用的；v2 拆出来的客户端包是 7 个。
 3. **工具名 `mcp__<服务器>__<工具>`**：字符集外的换成 `_`，超过 64 个字符的截断并缀哈希（[`mcpToolName`](../../../packages/mcp/src/adapter.ts#symbol=mcpToolName)）。64 与字符集是 Anthropic 和 OpenAI 两家 API 对工具名的共同上限。
+   - 服务器名换完字符后不许撞名（`my.server` 与 `my_server`），不许含 `__`、不许以 `_` 结尾：这几种情况下工具名分不清是哪台的，后连上的那台工具会被逐件跳过、服务器却报 ready。造端口时就拒（[`serverNamesProblem`](../../../packages/mcp/src/adapter.ts#symbol=serverNamesProblem)），命令行随之启动失败、退出码 1。
 4. **缺省注册成延迟工具**（`deferred: true`）：不上模型菜单，名字列在 `tool_search` 里，模型取过 schema 再调。接几台服务器、几十件工具时，schema 全塞进每轮请求会先把上下文吃掉。`createMcpPort(servers, { deferred: false })` 可关。
 5. **v1 范围**：只接工具；传输只有 stdio 与 Streamable HTTP；鉴权只有配置里写死的请求头。客户端不声明任何能力，服务器反过来要 sampling、elicitation、roots 一律拒。
 6. **设置键 `mcpServers`**：`$ECHO_HOME/settings.json` 里 `名字 → { command, args?, env?, cwd? }`（stdio）或 `{ url, headers? }`（Streamable HTTP）。
    - 可带 `type: "stdio" | "http"`，好让别处现成的配置直接粘过来。`type: "sse"` 明确拒，说 SSE 不支持。
    - 条目里认不出的键照留，写回时不抹。
    - 形状不对的处理与其余设置键相同：口信点名哪一台、哪里不对，整份设置按没有处理，不挡启动。
-7. **三种形态什么时候连**：交互与 `--serve` 在 `echo.start()` 之后 `void mcp.connectAll()`，后台连，不挡第一屏。管道形态先连完再交 prompt，连不上的在 stderr 说一行（`[mcp] <名字> 没连上：…`），退出码不受影响。
+7. **三种形态什么时候连**：交互形态在 `echo.start()` 之后 `void mcp.connectAll()`，后台连，不挡第一屏。管道形态先连完再交 prompt，连不上的在 stderr 说一行（`[mcp] <名字> 没连上：…`），退出码不受影响；等待中 Ctrl-C 就不等了、不交 prompt。`--serve` 先连完再吃 inbox：`echo.start({ activation: "deferred" })` 只恢复、拿锁（叫醒方等的是锁，不被这段等待拖住），连完再 `echo.start()` 激活，那一下才开始消费 inbox。
 8. **连接上限管整段**：`connectTimeoutMs`（缺省 20 秒）从起进程、握手一直管到拉完工具清单。只管握手的话，握手成功、卡在 `tools/list` 的服务器会落到 SDK 的缺省 60 秒上。
 9. **stdio 服务器的 stderr 不直通终端**：直通会把服务器的日志打进 TUI 的画面。末尾 2000 个字符留着，连接失败与意外断开时拼进诊断与返回的错误里。
 
@@ -39,7 +40,7 @@
 
 ## 待拍板
 
-- **管道形态先连后跑**（决定第 7 条后半）：方案原文只说三处都 `connectAll()`。管道只跑一轮，后台连的话那一轮模型多半看不到 MCP 工具，所以实现成等连完再交 prompt。最坏多等一个 `connectTimeoutMs`（各台并发连）。
+- **管道形态与 `--serve` 先连后跑**（决定第 7 条后半）：方案原文只说三处都 `connectAll()`。管道只跑一轮，后台连的话那一轮模型多半看不到 MCP 工具，所以实现成等连完再交 prompt。`--serve` 被叫醒就是为了处理 inbox 里那条消息，理由相同，代码审查后也改成先连完再吃 inbox。两者最坏都多等一个 `connectTimeoutMs`（各台并发连）。
 - **产品自带端口又配了服务器 → 启动失败**：产品 preset 已经给了 `agent.mcp`，设置文件里又有 `mcpServers` 时，[`echoOptions`](../../../packages/base/src/cli.ts#symbol=echoOptions) 抛错说清楚，不静默丢掉哪一边。目前没有产品自带端口。
 
 ## 已知代价
@@ -52,8 +53,8 @@
 ## 验收
 
 - [mcp 隔离消费](../../../test/distribution-gate.test.ts#test=mcp-隔离消费把-workspace-链接换成-tarball-之后它的-typecheck-与全套单测仍绿)：依赖恰好是 core 与 `@modelcontextprotocol/client`，换成 tarball 后 typecheck 与全套单测仍绿。
-- [64 字符上限](../../../packages/mcp/test/mcp.test.ts#test=工具名夹在-64-个字符以内两家-api-的上限截断的缀哈希彼此仍不同)与[缺省延迟](../../../packages/mcp/test/mcp.test.ts#test=连上工具注册成-mcptool缺省是延迟工具不上菜单toolsearch-取过才上状态-ready带-serverinfo)。
+- [64 字符上限](../../../packages/mcp/test/mcp.test.ts#test=工具名夹在-64-个字符以内两家-api-的上限截断的缀哈希彼此仍不同)、[服务器名有歧义就拒](../../../packages/mcp/test/mcp.test.ts#test=服务器名换成工具名前缀后撞名含-或以-结尾创建端口时就拒说清是哪几台)与[缺省延迟](../../../packages/mcp/test/mcp.test.ts#test=连上工具注册成-mcptool缺省是延迟工具不上菜单toolsearch-取过才上状态-ready带-serverinfo)。
 - [经 `createEcho` 的整条路](../../../packages/mcp/test/mcp.test.ts#test=createecho-agent-mcp-statemcp-跟着连接变延迟工具经-toolsearch-取到后真被调用echostop-关掉连接)：`state.mcp` 跟着连接变，延迟工具经 `tool_search` 取到后真被调用，`echo.stop()` 关掉连接。
 - 设置：[读回与写回不丢](../../../packages/base/test/settings.test.ts#test=mcp-服务器2026-12-07stdio-与-http-两种可带-type手写进文件读得回切模型写回时整条不丢条目里认不出的键也留着)、[形状不对给口信](../../../packages/base/test/settings.test.ts#test=mcp-服务器形状不对口信点名哪一台哪里不对-空缺省不抛)。
-- 命令行：[没配不造端口](../../../packages/base/test/mcp-wiring.test.ts#test=mcpport没配或配了个空表-不造端口)；[管道形态先连后跑](../../../packages/cli/test/cli.test.ts#test=bin管道形态-settingsjson-里配了-mcpservers-连完才交-prompt第一次模型请求里-toolsearch-已列出-mcp-工具连不上的在-stderr-说一行不改退出码2026-12-07)——把等待去掉，这条就红（实现时实测过）。
+- 命令行：[没配不造端口](../../../packages/base/test/mcp-wiring.test.ts#test=mcpport没配或配了个空表-不造端口)；[管道形态先连后跑](../../../packages/cli/test/cli.test.ts#test=bin管道形态-settingsjson-里配了-mcpservers-连完才交-prompt第一次模型请求里-toolsearch-已列出-mcp-工具连不上的在-stderr-说一行不改退出码2026-12-07)——把等待去掉，这条就红（实现时实测过）；[`--serve` 先连后吃 inbox](../../../packages/cli/test/cli.test.ts#test=bin--serve-配了-mcpservers-先连完才吃-inbox被叫醒处理的那条消息第一次模型请求里-toolsearch-已列出-mcp-工具)——改之前这条红（实测）。
 - 发布脚本的 `ORDER` 与 `packages/` 下的包一一对应（`scripts/release.ts` 的 `checkComplete`）。

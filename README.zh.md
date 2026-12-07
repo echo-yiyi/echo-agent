@@ -69,7 +69,7 @@ MiniMax adapter 目前有 fixture 覆盖，但还没有用真实服务验证。
 
 每次启动都是新的一段会话。`--continue` 续本命令在当前目录的最近一段；`--resume <id>` 续指定的那一段。会话归属于「目录 + 命令」，所以 `echo-agent` 与 `echo-coding` 即使在同一目录里也不会共用一段对话；续上的会话会说明带回了多少条消息。
 
-要让两个命令用上 MCP 服务器的工具，在 `$ECHO_HOME/settings.json` 的 `"mcpServers"` 下列出这些服务器。带 `command`（可选 `args`、`env` 与 `cwd`）的条目把服务器作为子进程启动、经 stdio 与它通信；带 `url`（可选 `headers`，比如一个固定的 `Authorization` token）的条目经 Streamable HTTP 连接。每件工具以 `mcp__<server>__<tool>` 的名字出现。这些工具是延迟工具：模型在 `tool_search` 里看到它们的名字，调用前先加载。交互界面与 `--serve` 在启动后于后台连接；管道形态先把它们全部连上（并发连，每台服务器最多等 20 秒），在 stderr 报告没连上的服务器，然后才发出 prompt。只支持工具：不支持 OAuth，不支持 SSE 传输，也不支持 MCP 的 resources 与 prompts。
+要让两个命令用上 MCP 服务器的工具，在 `$ECHO_HOME/settings.json` 的 `"mcpServers"` 下列出这些服务器。带 `command`（可选 `args`、`env` 与 `cwd`）的条目把服务器作为子进程启动、经 stdio 与它通信；带 `url`（可选 `headers`，比如一个固定的 `Authorization` token）的条目经 Streamable HTTP 连接。每件工具以 `mcp__<server>__<tool>` 的名字出现，`[a-zA-Z0-9_-]` 以外的字符换成 `_`；换完之后如果两台服务器名相同（`my.server` 与 `my_server`），或某个服务器名含 `__`、以 `_` 结尾，命令拒绝启动。这些工具是延迟工具：模型在 `tool_search` 里看到它们的名字，调用前先加载。交互界面在启动后于后台连接。管道形态先把它们全部连上（并发连，每台服务器最多等 20 秒），在 stderr 报告没连上的服务器，然后才发出 prompt；`--serve` 同样先连完，再读自己的 inbox。只支持工具：不支持 OAuth，不支持 SSE 传输，也不支持 MCP 的 resources 与 prompts。
 
 ```json
 {

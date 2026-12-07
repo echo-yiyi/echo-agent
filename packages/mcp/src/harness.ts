@@ -9,6 +9,7 @@
 //   ② **收摊等在途**：connect 到一半 dispose，client 还没进表，子进程就活过了 agent。
 //   ③ **generation 计数**：resync 拿结果期间 disconnect 完成 → 给死服务器重新注册一批工具。
 
+import type { Readable } from "node:stream";
 import { Client } from "@modelcontextprotocol/client";
 import { environmentMessage, errText, type McpTool } from "@echo-agent/core";
 import { MCP_KIND, type McpHost } from "@echo-agent/core/mcp";
@@ -57,12 +58,24 @@ export function addMcpServer(servers: McpMap, name: string, config: McpServerSpe
 export function connectMcp(ctx: McpContext, name: string): Promise<McpConnectResult> {
   const server = ctx.servers.get(name);
   if (server === undefined) return Promise.resolve({ ok: false, name, error: `未声明的 MCP 服务器：${name}` });
-  // 防线①：同名并发返回同一个 promise
-  if (server.connecting !== undefined) return server.connecting;
-  const p = doConnect(ctx, server).finally(() => {
-    delete server.connecting;
+  // 防线①：同名并发返回同一个 promise——但只认**同一代**的。期间 disconnect 过的那次在途连接
+  // 会在下一个检查点作废（「连接期间被取消」），拿它当这次的结果就等于没重连。
+  if (server.connecting !== undefined) {
+    if (server.connectingGeneration === server.generation) return server.connecting;
+    // 旧代的那次另起一次顶掉；它自己作废、关掉自己的 client，收摊要等它（`disposeMcp`）
+    const old = server.connecting;
+    const before = server.superseded;
+    server.superseded = Promise.allSettled([old, before]);
+  }
+  const p: Promise<McpConnectResult> = doConnect(ctx, server).finally(() => {
+    if (server.connecting === p) {
+      delete server.connecting;
+      delete server.connectingGeneration;
+    }
   });
   server.connecting = p;
+  // `doConnect` 在第一个 await 之前就把 generation 加过了，此刻的值就是这次连接的那一代
+  server.connectingGeneration = server.generation;
   return p;
 }
 
@@ -86,8 +99,14 @@ async function doConnect(ctx: McpContext, server: McpServer): Promise<McpConnect
   announce(ctx, name, "connecting");
 
   let client: Client | undefined;
+  /** 期间 disconnect / dispose 过、或被另起的连接顶替：这次作废。`stderrTail` 与状态都已归新的那一代，一样不碰。 */
+  const cancelled = (): boolean => server.generation !== generation || !ctx.servers.has(name);
   try {
     const created = await createTransport(server.config);
+    if (cancelled()) {
+      await created.transport.close().catch(() => {});
+      return { ok: false, name, error: "连接期间被取消" };
+    }
     if (created.stderrTail !== undefined) server.stderrTail = created.stderrTail;
     else delete server.stderrTail;
     // **capabilities 留空 = 拒绝 sampling / elicitation / roots**。不注册任何请求处理器，
@@ -104,7 +123,7 @@ async function doConnect(ctx: McpContext, server: McpServer): Promise<McpConnect
     );
 
     // 防线②：await 之后重查——期间可能已被 disconnect / dispose
-    if (server.generation !== generation || !ctx.servers.has(name)) {
+    if (cancelled()) {
       await client.close().catch(() => {});
       return { ok: false, name, error: "连接期间被取消" };
     }
@@ -115,6 +134,12 @@ async function doConnect(ctx: McpContext, server: McpServer): Promise<McpConnect
     // ② 卸得太早也不行：握手成功但 `tools/list` 失败时，旧工具已经删了，模型再点名只会得到「未知工具」，
     //    而不是准确的「服务已断开」。所以 listAllTools 抛错时走 catch，旧工具原样保持禁用（原因仍准确）。
     const defs = await listAllTools(ctx, server, client, opts, Math.max(1, deadline - Date.now()));
+    // 拉清单也是一次 await：期间 disconnect 的话，往下走就会以 ready 复活、把工具注册回去，
+    // 而 onclose / onerror / resync 的闭包拿的还是这一代的 generation
+    if (cancelled()) {
+      await client.close().catch(() => {});
+      return { ok: false, name, error: "连接期间被取消" };
+    }
     if (server.tools.length > 0) {
       unregisterOwnTools(ctx, server);
       server.tools = [];
@@ -141,6 +166,11 @@ async function doConnect(ctx: McpContext, server: McpServer): Promise<McpConnect
     announce(ctx, name, "ready");
     return { ok: true, name, tools: registered };
   } catch (e) {
+    // 已被顶替的旧代失败了：状态归新的那一代，不改、不报
+    if (cancelled()) {
+      await client?.close().catch(() => {});
+      return { ok: false, name, error: "连接期间被取消" };
+    }
     const error = errText(e);
     server.status = "disconnected";
     server.error = error;
@@ -158,7 +188,15 @@ async function doConnect(ctx: McpContext, server: McpServer): Promise<McpConnect
  * 断开：**工具禁用而不是卸掉**——模型这一轮若已点名，`resolveTool()` 给出「服务已断开」，而不是「未知工具」。
  * 禁用不是为了重连时原样放回：重连拿到的是新 client，旧工具的闭包绑着旧的，所以 doConnect 会把这批整个换掉。
  */
-export async function disconnectMcp(ctx: McpContext, name: string): Promise<void> {
+export function disconnectMcp(ctx: McpContext, name: string): Promise<void> {
+  return disconnect(ctx, name, true);
+}
+
+/**
+ * `tellModel`：要不要给模型投「工具暂时不可用」。主动断开要投（模型还在跑）；收摊不投——
+ * 那时 agent 已在收摊、拒收投递，投了只会被拒成一条假的 `inbox_persist_failed` 诊断。
+ */
+async function disconnect(ctx: McpContext, name: string, tellModel: boolean): Promise<void> {
   const server = ctx.servers.get(name);
   if (server === undefined || server.status === "idle") return;
   const generation = ++server.generation; // 让在途的 resync / connect 结果作废
@@ -172,14 +210,17 @@ export async function disconnectMcp(ctx: McpContext, name: string): Promise<void
   // 就是拿旧连接的结局去污染新连接的状态。
   if (server.generation !== generation) return;
   announce(ctx, name, "disconnected");
-  if (n > 0) deliverUnavailable(ctx, name, n);
+  if (tellModel && n > 0) deliverUnavailable(ctx, name, n);
 }
 
-/** 收摊：先等在途连接落定（否则它们完成时会给已收摊的 agent 留下孤儿子进程），再逐个断开。 */
+/**
+ * 收摊：先等在途连接落定（否则它们完成时会给已收摊的 agent 留下孤儿子进程）——含被顶替掉的旧代连接——
+ * 再逐个断开。断开不给模型投消息（见 `disconnect`）。
+ */
 export async function disposeMcp(ctx: McpContext): Promise<void> {
-  const inFlight = [...ctx.servers.values()].map((s) => s.connecting).filter((p) => p !== undefined);
+  const inFlight = [...ctx.servers.values()].flatMap((s) => [s.connecting, s.superseded]).filter((p) => p !== undefined);
   await Promise.allSettled(inFlight);
-  await Promise.allSettled([...ctx.servers.keys()].map((n) => disconnectMcp(ctx, n)));
+  await Promise.allSettled([...ctx.servers.keys()].map((n) => disconnect(ctx, n, false)));
 }
 
 /* ─────────────── 内部 ─────────────── */
@@ -376,8 +417,12 @@ async function createTransport(config: McpServerSpec): Promise<CreatedTransport>
     stderr: "pipe",
   });
   let tail = "";
-  transport.stderr?.on("data", (chunk: Buffer | string) => {
-    tail = (tail + chunk.toString()).slice(-STDERR_TAIL_CHARS);
+  // 按 UTF-8 流式解码：逐块 `toString()` 会把跨块的多字节字符切成乱码。
+  // SDK 把它标成 `Stream`，`stderr: "pipe"` 时实际是一个可读流（PassThrough）
+  const stderr = transport.stderr as Readable | null;
+  stderr?.setEncoding("utf8");
+  stderr?.on("data", (chunk: string) => {
+    tail = (tail + chunk).slice(-STDERR_TAIL_CHARS);
   });
   return { transport: transport as unknown as McpTransportLike, stderrTail: () => tail };
 }

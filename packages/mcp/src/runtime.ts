@@ -4,6 +4,7 @@
 // 服务器配置、SDK Client、传输、超时全在这一侧，不进 core 的类型或依赖闭包。
 
 import type { AgentMcpPort, McpConnectOutcome, McpHost, McpServerSnapshot } from "@echo-agent/core/mcp";
+import { serverNamesProblem } from "./adapter.ts";
 import { addMcpServer, connectAllMcp, connectMcp, disconnectMcp, disposeMcp, type McpContext } from "./harness.ts";
 import type { McpMap, McpPortOptions, McpServer, McpServerConfig, McpServerSpec } from "./types.ts";
 
@@ -23,6 +24,9 @@ export function createMcpPort(servers: Readonly<Record<string, McpServerConfig>>
  * `createMcpPort` 的实质，多收一种配置：`{ create }` 自造传输。**不从包入口导出**——只给同包的测试注入假服务器。
  */
 export function createMcpRuntime(servers: Readonly<Record<string, McpServerSpec>>, options?: McpPortOptions): AgentMcpPort {
+  // 服务器名决定工具名前缀：前缀撞了或有歧义，连上之后工具被逐件跳过、服务器却报 ready——在这里就拒
+  const nameProblem = serverNamesProblem(Object.keys(servers));
+  if (nameProblem !== undefined) throw new Error(nameProblem);
   const table: McpMap = new Map();
   for (const [name, config] of Object.entries(servers)) addMcpServer(table, name, config);
   let ctx: McpContext | undefined;
@@ -53,9 +57,10 @@ export function createMcpRuntime(servers: Readonly<Record<string, McpServerSpec>
       attached = true;
       ctx = { ...host, servers: table, ...(options !== undefined ? { options } : {}) };
     },
-    connect: (name: string): Promise<McpConnectOutcome> => connectMcp(need(), name),
-    connectAll: (): Promise<McpConnectOutcome[]> => connectAllMcp(need()),
-    disconnect: (name: string): Promise<void> => disconnectMcp(need(), name),
+    // `async`：闸的错误走 Promise 通道——签名说返回 Promise，调用方 `void mcp.connectAll()` 接不住同步抛
+    connect: async (name: string): Promise<McpConnectOutcome> => connectMcp(need(), name),
+    connectAll: async (): Promise<McpConnectOutcome[]> => connectAllMcp(need()),
+    disconnect: async (name: string): Promise<void> => disconnectMcp(need(), name),
     // attach 之前也能读：`AgentState` 在构造完成前就会被投影一次
     list: (): readonly McpServerSnapshot[] => [...table.values()].map(toSnapshot),
     // 幂等 + 并发安全：重复调用返回同一个 promise，都等到真的收干净为止

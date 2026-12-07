@@ -85,6 +85,10 @@ export type McpServer = {
   generation: number;
   /** 在途的连接：并发 connect 同一台 → 去重。 */
   connecting?: Promise<McpConnectResult>;
+  /** 在途连接属于哪一代。期间 disconnect 过（generation 变了）就不再拿它去重——再 connect 要另起一次。 */
+  connectingGeneration?: number;
+  /** 被另起的新连接顶替掉的旧代连接：它们自己会作废并关掉 client，收摊要等它们落定。 */
+  superseded?: Promise<unknown>;
   /**
    * 在途的 resync：清单变更通知可能连着来，而 JSON-RPC 响应允许乱序返回——两次 `tools/list` 并发时，
    * 先回的可能是后发那次，旧结果会覆盖新结果。串行跑，配下面的 dirty 位。
