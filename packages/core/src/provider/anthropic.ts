@@ -3,7 +3,7 @@
 // 第二个方言：`POST {baseUrl}/v1/messages` 的 SSE。fetch 直写，**零依赖**；`fetchFn` 可注入（测试喂假的 SSE，不碰网络）。
 // 与 `openai.ts` 同一套纪律（DO / DON'T 见 dialect.ts 头注）：只做翻译，不重试、不累积观测 partial、不编造 usage，
 // 预期失败编码成 `error` 事件；`done.message` 是定稿权威，所以这里自己攒最终消息。
-// 空闲计时、SSE 行读取、抛错与等待头的归类、从环境变量取 key 用的是 `openai.ts` 里那一份。
+// 空闲计时、SSE 行读取、HTTP 状态 / 抛错 / 等待头的归类、思考块的同源判据、从环境变量取 key 用的是 `openai.ts` 里那一份。
 //
 // 这家与 OpenAI 兼容那一片不同的地方，都在本文件里：
 //   · system 在请求顶层，不是一条消息；工具结果是 user 消息里的 `tool_result` 块，带 `is_error`。
@@ -26,7 +26,6 @@ import type {
   ProviderMessage,
   ProviderToolResultBlock,
   StopReason,
-  ThinkingBlock,
   Usage,
 } from "../messages.ts";
 import { createProviderStreams, type Dialect } from "./dialect.ts";
@@ -35,12 +34,13 @@ import {
   ANTHROPIC_KEY_ENV,
   IdleWatch,
   STREAM_IDLE_TIMEOUT_MS,
+  classifyHttp,
   classifyThrown,
   envApiKey,
   isAbort,
   isContextOverflowText,
+  isSameOrigin,
   parseArgs,
-  retryAfterMs,
   sseLines,
   type BuiltinProviderOptions,
 } from "./openai.ts";
@@ -144,7 +144,9 @@ export function anthropicDialect(opts: AnthropicDialectOptions): Dialect {
       }
 
       if (!res.ok) {
-        yield { type: "error", error: await classifyHttp(res) };
+        // 状态码的含义照官方错误表，与共用的那份一致（529 过载落在 ≥ 500 里、404 是模型不存在或这个组织用不了）；
+        // 这家多一种：月度消费上限也是 429，但没有 retry-after，等多久都不会好——不重试
+        yield { type: "error", error: await classifyHttp(res, isSpendLimit) };
         return;
       }
       if (res.body === null) {
@@ -246,12 +248,6 @@ function markCacheBreakpoints(body: Record<string, unknown>): void {
   // 思考块上不能打断点：从最后一块往前找第一个能打的
   const last = (body.messages as WireMessage[]).at(-1);
   mark(last?.content.findLast((b) => b.type !== "thinking" && b.type !== "redacted_thinking"));
-}
-
-/** 这段思考是不是**当前这个模型**产的。三元组全等才算；没有 `origin` 按跨源处理（与 OpenAI 兼容方言同一判据）。 */
-function isSameOrigin(origin: ThinkingBlock["origin"], model: Model): boolean {
-  if (origin === undefined) return false;
-  return origin.provider === model.provider && origin.api === model.api && origin.model === model.id;
 }
 
 /**
@@ -612,30 +608,7 @@ function mapStop(reason: string, details: StopDetails | null | undefined): StopR
 
 /* ─────────────── 错误归类 ─────────────── */
 
-/**
- * HTTP 错误。状态码的含义照官方错误表：401 / 403 凭据；413 请求体太大（与撞窗同一种处理）；429 限流；≥ 500（含 529 过载）可重试；
- * 输入超过上下文窗口是 400 + `prompt is too long`。其余 400 / 402 / 404（模型不存在或这个组织用不了）都是改了请求才会好的，不可重试。
- */
-async function classifyHttp(res: Response): Promise<AgentError> {
-  const text = await res.text().catch(() => "");
-  const msg = `HTTP ${res.status}:${text.slice(0, 500)}`;
-  const waitHint = (e: AgentError): AgentError => {
-    const ms = retryAfterMs(res.headers, res.status === 429);
-    return ms === undefined ? e : { ...e, retryAfterMs: ms };
-  };
-  if (res.status === 401 || res.status === 403) return agentError("provider", "auth", msg, false);
-  if (res.status === 408) return waitHint(agentError("provider", "timeout", msg));
-  if (res.status === 413) return agentError("provider", "context_overflow", msg, false);
-  if (res.status === 429) {
-    // 月度消费上限也是 429，但没有 retry-after，等多久都不会好：不重试
-    if (isSpendLimit(text)) return agentError("provider", "rate_limit", msg, false);
-    return waitHint(agentError("provider", "rate_limit", msg));
-  }
-  if (res.status >= 500) return waitHint(agentError("provider", "server", msg));
-  if (res.status === 400 && isContextOverflowText(text)) return agentError("provider", "context_overflow", msg, false);
-  return agentError("provider", "protocol", msg, false);
-}
-
+/** 429 的正文是不是月度消费上限（`error.details.error_code`）：交给共用的 `classifyHttp` 判「这个 429 不重试」。 */
 function isSpendLimit(body: string): boolean {
   try {
     const parsed = JSON.parse(body) as { error?: { details?: { error_code?: unknown } | null } | null };

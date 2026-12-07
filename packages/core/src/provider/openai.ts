@@ -3,8 +3,9 @@
 // 一个方言覆盖一整片生态:kimi(moonshot)、deepseek、openai 本尊、任何 chat/completions
 // 兼容网关——它们只差 baseUrl、模型目录、取 key 的环境变量,方言本体一行不差。
 // fetch 直写,**零新依赖**;`fetchFn` 可注入(测试喂假的 SSE,不碰网络)。
-// 与协议无关的那几件——空闲计时(`IdleWatch`)、SSE 行(`sseLines`)、抛错与等待头的归类、从环境变量取 key——
-// `anthropic.ts` 直接用这里的,不另抄一份(带 `export` 的那几个;它们不进包的公共导出)。
+// 与协议无关的那几件——空闲计时(`IdleWatch`)、SSE 行(`sseLines`)、HTTP 状态 / 抛错 / 等待头的归类、思考块的同源判据、
+// 从环境变量取 key——`anthropic.ts` 与 `openai-responses.ts` 直接用这里的,不另抄一份(带 `export` 的那几个;它们不进包的公共导出)。
+// `openaiProvider` 反过来装 `openai-responses.ts` 的方言:两个文件互相引用,顶层都不碰对方的 const / class(只在函数体里用)。
 //
 // 方言只做翻译(DO/DON'T 见 dialect.ts 头注):重试、partial 累积、错误抢救都在
 // `createProviderStreams` 壳里,这里**不重试、不累积观测 partial**;
@@ -30,6 +31,7 @@ import type {
 } from "../messages.ts";
 import { createProviderStreams, type Dialect } from "./dialect.ts";
 import { createProvider } from "./models.ts";
+import { OPENAI_RESPONSES_API, openaiResponsesDialect } from "./openai-responses.ts";
 import type { Model, Provider, ProviderAuth, StreamOptions, ThinkingLevel } from "./types.ts";
 
 export const OPENAI_COMPLETIONS_API = "openai-completions";
@@ -203,12 +205,12 @@ function buildRequest(model: Model, context: Context, alwaysSendReasoningField: 
 }
 
 /**
- * 这段思考是不是**当前这个模型**产的。三元组全等才算——与 pi 的 `transform-messages.ts` 同一口径。
+ * 这段思考是不是**当前这个模型**产的。三元组全等才算——与 pi 的 `transform-messages.ts` 同一口径。三个方言回放思考都用它。
  *
  * **没有 `origin` 一律判为跨源**（2026-08-28 之前落盘的老会话、或某个方言忘了盖）：
  * 保守方向是「不回放」而不是「赌它同源」——赌错的代价是把别家的不透明数据发出去。
  */
-function isSameOrigin(origin: ThinkingBlock["origin"], model: Model): boolean {
+export function isSameOrigin(origin: ThinkingBlock["origin"], model: Model): boolean {
   if (origin === undefined) return false;
   return origin.provider === model.provider && origin.api === model.api && origin.model === model.id;
 }
@@ -695,7 +697,13 @@ export function isContextOverflowText(text: string): boolean {
   return !NOT_OVERFLOW.test(text) && CONTEXT_OVERFLOW_PATTERNS.some((p) => p.test(text));
 }
 
-async function classifyHttp(res: Response): Promise<AgentError> {
+/**
+ * HTTP 错误（三个方言共用）。401 / 403 凭据；408 超时；413 请求体太大（与撞窗同一种处理）；429 限流；≥ 500 可重试；
+ * 400 且正文是明确的超限说法（`isContextOverflowText`）是撞窗。其余 400 / 402 / 404（模型不存在、这个账号用不了）都是改了请求才会好的，不可重试。
+ * 可等的几种带上服务端要求的等待（`retryAfterMs`）。
+ * `permanentRateLimit`：这家「等多久都不会好」的 429 怎么从正文认出来（Anthropic 的月度消费上限）——认出来就不重试；不给则一律可重试。
+ */
+export async function classifyHttp(res: Response, permanentRateLimit?: (body: string) => boolean): Promise<AgentError> {
   const text = await res.text().catch(() => "");
   const msg = `HTTP ${res.status}:${text.slice(0, 500)}`;
   const waitHint = (e: AgentError): AgentError => {
@@ -706,7 +714,10 @@ async function classifyHttp(res: Response): Promise<AgentError> {
   if (res.status === 408) return waitHint(agentError("provider", "timeout", msg));
   // 413：请求体太大，与上下文超限同一种处理——应急压缩一次再来
   if (res.status === 413) return agentError("provider", "context_overflow", msg, false);
-  if (res.status === 429) return waitHint(agentError("provider", "rate_limit", msg));
+  if (res.status === 429) {
+    if (permanentRateLimit?.(text) === true) return agentError("provider", "rate_limit", msg, false);
+    return waitHint(agentError("provider", "rate_limit", msg));
+  }
   if (res.status >= 500) return waitHint(agentError("provider", "server", msg));
   if (res.status === 400 && isContextOverflowText(text)) return agentError("provider", "context_overflow", msg, false);
   return agentError("provider", "protocol", msg, false);
@@ -748,9 +759,9 @@ function durationMs(s: string): number | undefined {
 
 /**
  * 流里的 `error` 段：按 `code` / `type` 分。限流、过载、5xx 类可重试；上下文超限是撞窗；其余是不可重试的协议错误。
- * 不看 `message` 的措辞猜可不可重试——那是给人看的，各家写法不一。
+ * 不看 `message` 的措辞猜可不可重试——那是给人看的，各家写法不一。Responses 方言的流内错误也用它（那边的错误码是同一套）。
  */
-function classifyStreamError(err: OpenAiStreamError): AgentError {
+export function classifyStreamError(err: OpenAiStreamError): AgentError {
   const msg = err.message ?? "上游在流中报错";
   const tag = `${err.type ?? ""} ${typeof err.code === "string" ? err.code : ""}`;
   const status = typeof err.code === "number" ? err.code : undefined;
@@ -862,30 +873,38 @@ export function kimiProvider(opts: BuiltinProviderOptions = {}): Provider {
 }
 
 /**
- * GPT-5.x 在 Chat Completions 上带工具调用时，`reasoning_effort` 只许 `none`——官方迁移指南原话：
- * 「Starting with GPT-5.4, Chat Completions does not support tool calling with `reasoning_effort`
- * values other than `none`」。本仓只有 chat/completions 方言、每个请求都带工具，所以 GPT-5.x 进目录
- * 就得把推理关掉：它们在这里是**高配的非推理模型**，因此不标 `reasoning`（chat/completions 本来也
- * 不回传任何 reasoning 文本，标了就是许诺一个不存在的思考通道）。要推理 + 工具，得先有 Responses 方言。
- * 同理没有 `thinkingLevelMap`：`params` 最后合并，`reasoning_effort` 永远是 `none`，选了档位也不算数。
+ * GPT-5.6 的七档 `ThinkingLevel` → Responses 的 `reasoning`（目录数据，方言只合并）。官方各款模型页：`reasoning.effort`
+ * 收 none / low / medium（缺省）/ high / xhigh / max。`off` 发 `none`（真关）；`minimal` 这三款不收，按最低档发 low。
+ * 每一档都带上 `summary: "auto"`：浅合并会把方言缺省的 `reasoning`（只有 summary）整个换掉，不带的话选了档位就看不到思考的字。
+ * 不选档位就只发 summary，深度由服务端按缺省（medium）跑。
  */
-const OPENAI_REASONING_OFF = { reasoning_effort: "none" } as const;
+const responsesEffort = (level: "low" | "medium" | "high" | "xhigh" | "max"): Readonly<Record<string, unknown>> =>
+  Object.freeze({ reasoning: Object.freeze({ effort: level, summary: "auto" }) });
+const GPT_5_6_LEVELS = Object.freeze({
+  off: Object.freeze({ reasoning: Object.freeze({ effort: "none" }) }),
+  minimal: responsesEffort("low"), low: responsesEffort("low"), medium: responsesEffort("medium"),
+  high: responsesEffort("high"), xhigh: responsesEffort("xhigh"), max: responsesEffort("max"),
+});
 
 /**
- * OpenAI 本家。key:`OPENAI_API_KEY`。目录按 2026-09-01 官方文档（developers.openai.com，
- * `platform.openai.com/docs` 已 301 过去）。
+ * OpenAI 本家。key:`OPENAI_API_KEY`。**一个端点、两个方言**：按 `Model.api` 分派（`createProvider` 的 map 形式），baseUrl 同一个。
  *
- * GPT-5.6 三档（Sol / Terra / Luna，2026-07-09 发布）是现役旗舰、Chat Completions 支持，但见
- * `OPENAI_REASONING_OFF`。`gpt-4.1` / `gpt-4.1-mini` 是原生非推理模型、`max_tokens` 原生可用，保留。
+ * **GPT-5.6 三档（Sol / Terra / Luna）走 Responses 方言**（2026-12-07，`openai-responses.ts`），有思考通道、档位见 `GPT_5_6_LEVELS`。
+ * 此前它们在 Chat Completions 上：那里带工具调用时 `reasoning_effort` 只许 `none`（官方迁移指南：「Starting with GPT-5.4,
+ * Chat Completions does not support tool calling with `reasoning_effort` values other than `none`」），本仓每个请求都带工具，
+ * 只能把推理关掉当非推理模型用。三款的数按官方模型页（2026-12-07 核过）：1,050,000 上下文（其中输入至多 922,000）、
+ * 128,000 输出上限（含推理 token，方言发成 `max_output_tokens`），收图。
+ * **Responses 方言没有对着真端点跑过**（本机没有 OpenAI 的 key），只有假 fetch 的测试——见 `openai-responses.ts` 文件头。
+ *
+ * `gpt-4.1` / `gpt-4.1-mini` 留在 Chat Completions：原生非推理模型、`max_tokens` 原生可用。
  * `gpt-4o` / `gpt-4o-mini` 摘掉：2024 的一代，已被 4.1-mini / 5.6 Luna 覆盖，且 `gpt-4o-2024-05-13`
  * 快照 2026-10-23 关停。`gpt-5` / `gpt-5-mini` / `gpt-5-nano` 不进：2026-12-11 关停。
- * `gpt-5.3-codex` 等 Responses-only 的模型不进：本仓没有那个方言。
- *
- * **GPT-5.6 不填 `maxOutputTokens`**：官方把 `max_tokens` 标成 deprecated（改 `max_completion_tokens`，
- * 且上限含 reasoning token），方言只发 `max_tokens`（见 `buildRequest`），留空即不发。
+ * 只在 Responses 上有的模型这次一个没加（为什么，见决策记录 2026-12-07-openai-responses-dialect）。
  */
 export function openaiProvider(opts: BuiltinProviderOptions = {}): Provider {
   const baseUrl = opts.baseUrl ?? "https://api.openai.com/v1";
+  const fetchFn = opts.fetchFn !== undefined ? { fetchFn: opts.fetchFn } : {};
+  const gpt56 = { reasoning: true, vision: true, contextWindow: 1_050_000, maxOutputTokens: 128_000 } as const;
   return createProvider({
     id: "openai",
     name: "OpenAI",
@@ -894,13 +913,16 @@ export function openaiProvider(opts: BuiltinProviderOptions = {}): Provider {
     // 官方 Codex 模型文档：「If you are unsure, start with Sol」；Terra 给子代理类轻活，Luna 最便宜
     defaultModelId: "gpt-5.6-sol",
     models: [
-      { id: "gpt-5.6-sol", api: OPENAI_COMPLETIONS_API, name: "GPT-5.6 Sol", capabilities: { vision: true, contextWindow: 1_050_000 }, params: OPENAI_REASONING_OFF },
-      { id: "gpt-5.6-terra", api: OPENAI_COMPLETIONS_API, name: "GPT-5.6 Terra", capabilities: { vision: true, contextWindow: 1_050_000 }, params: OPENAI_REASONING_OFF },
-      { id: "gpt-5.6-luna", api: OPENAI_COMPLETIONS_API, name: "GPT-5.6 Luna", capabilities: { vision: true, contextWindow: 1_050_000 }, params: OPENAI_REASONING_OFF },
+      { id: "gpt-5.6-sol", api: OPENAI_RESPONSES_API, name: "GPT-5.6 Sol", capabilities: gpt56, thinkingLevelMap: GPT_5_6_LEVELS },
+      { id: "gpt-5.6-terra", api: OPENAI_RESPONSES_API, name: "GPT-5.6 Terra", capabilities: gpt56, thinkingLevelMap: GPT_5_6_LEVELS },
+      { id: "gpt-5.6-luna", api: OPENAI_RESPONSES_API, name: "GPT-5.6 Luna", capabilities: gpt56, thinkingLevelMap: GPT_5_6_LEVELS },
       { id: "gpt-4.1", api: OPENAI_COMPLETIONS_API, name: "GPT-4.1", capabilities: { contextWindow: 1_047_576, maxOutputTokens: 32_768, vision: true } },
       { id: "gpt-4.1-mini", api: OPENAI_COMPLETIONS_API, name: "GPT-4.1 mini", capabilities: { contextWindow: 1_047_576, maxOutputTokens: 32_768, vision: true } },
     ],
-    api: createProviderStreams(openAiDialect({ baseUrl, ...(opts.fetchFn !== undefined ? { fetchFn: opts.fetchFn } : {}) })),
+    api: {
+      [OPENAI_COMPLETIONS_API]: createProviderStreams(openAiDialect({ baseUrl, ...fetchFn })),
+      [OPENAI_RESPONSES_API]: createProviderStreams(openaiResponsesDialect({ baseUrl, ...fetchFn })),
+    },
   });
 }
 
