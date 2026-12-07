@@ -34,30 +34,30 @@ bun scripts/eval.ts run /tmp/cases --vs deepseek/deepseek-v4-pro --runs 3 --sect
 ## DO / DON'T
 
 - DO：真会话的 case 放在仓库外（缺省位置就是）；要进仓库的 case 手写，或确认里面没有对话原文。
-- DON'T：把重放结果当成「当时那一次的输出」。比的是基线与候选在同一份输入上的分布，见下面的已知差异。
+- DON'T：把重放结果当成「当时那一次的输出」。比的是基线与候选在同一份输入上的分布。
 
 ## Non-Goals
 
 - 多轮或执行工具的重放。
-- 改观测记录格式。
+- 改观测记录格式（唯一的例外是下面「键序」一节，用户另行拍板）。
 - 在 `packages/base` 加 CLI 子命令。
 - OpenTelemetry；让 LLM 当裁判。
 - 存原来的输出。
 - 把真会话的 case 提交进仓库。
 - 安全分类器的模型调用：它们有意不进观测，取不出来。
 
-## 已知差异：工具 schema 与工具参数的键序
+## 键序（实现时发现，2026-12-07 用户拍板修掉）
 
-账本里的 JSON 正文是键排序的：[`jsonBlob`](../../../packages/core/src/observability/blobs.ts#symbol=jsonBlob) 写 canonical JSON，同一个值同一个 digest。所以还原出来的工具 schema（`properties` 里参数的顺序、每个参数里 `type` 与 `description` 的顺序）和历史里工具调用的参数，键序与当时送出去的不同，值都一样。[重建测试](../../../packages/core/test/observability-blobs.test.ts#test=重建content-档工具两个-run撞窗应急压缩摘要调用撞-429-重试每次调模型都能只凭账本-blob-还原成-provider-收到的那一份) 用 `toEqual` 比，不计键序，所以没有拦下这一点；白盒化 §4 的目标是「逐字节重建」。
+**发现**：账本里的 JSON 正文原来是键排序的（canonical JSON，同一个值同一个 digest），还原出来的消息、工具 schema、工具调用参数，键序与当时送出去的不同，值都一样。重建测试只用 `toEqual` 比，不计键序，所以没拦下；白盒化 §4 的目标是「逐字节重建」。实测（DeepSeek `deepseek-flash`，一次带 22 个工具的调用）：录下时 provider 报输入 8,707 tokens，同一个 case 重放两次都报 8,693——方言按字段序列化，键序不同送出去的字节就不同。
 
-实测（2026-12-07，DeepSeek `deepseek-flash`，一次带 22 个工具的调用）：录下时 provider 报输入 8,707 tokens，同一个 case 重放两次都报 8,693。system 与组装记录的 digest 一致、消息里只有字符串，差异只能来自工具 schema 的键序；比如 `read_file` 的参数在源码里是 `path, offset, limit`，case 里是 `limit, offset, path`。
+**决定**：[`jsonBlob`](../../../packages/core/src/observability/blobs.ts#symbol=jsonBlob) 改成 `JSON.stringify` 原样写、不排键。代价是同一个值键序不同会存成两份正文（同一个消息对象每次序列化的键序相同，实际只在别的代码路径造出同值对象时多一份）。旧 blob 不迁移：改之前录下的 run 还原出来仍是排过序的，改之前存下的 case 也一样。
 
-影响：重放与原来那次调用不是逐字节相同。基线与候选拿到的是同一份输入，对比本身不受影响。要逐字节还原，得让 blob 保留键序，那是改观测记录格式，不在这次的范围里，改不改另行拍板。
+**守住它的测试**：[重建测试](../../../packages/core/test/observability-blobs.test.ts#test=重建content-档工具两个-run撞窗应急压缩摘要调用撞-429-重试每次调模型都能只凭账本-blob-还原成-provider-收到的那一份) 与 [save --call](../../../test/eval-script.test.ts#test=save---call存下的-case-与-provider-当时收到的那一份深相等写盘再读回也一样带段边界与来历) 都另比一次序列化后的消息与工具，修之前这两处是红的。
 
 ## 验收
 
 - 列调用：[save 不给 --call](../../../test/eval-script.test.ts#test=save-不给---call列出这个-run-的每次模型调用编号用途模型估算-token有没有正文)
-- 存下的 case 与 provider 收到的那一份深相等（不计键序），写盘再读回也一样，带段边界与来历：[save --call](../../../test/eval-script.test.ts#test=save---call存下的-case-与-provider-当时收到的那一份深相等写盘再读回也一样带段边界与来历)
+- 存下的 case 与 provider 收到的那一份深相等，消息与工具逐字节相同，写盘再读回也一样，带段边界与来历：[save --call](../../../test/eval-script.test.ts#test=save---call存下的-case-与-provider-当时收到的那一份深相等写盘再读回也一样带段边界与来历)
 - 目录配置变了警告、没变不警告：[catalog changed](../../../test/eval-script.test.ts#test=save录下之后目录里这个模型的配置变了警告-catalog-changed没变不警告)
 - metadata 档、编号越界、正文被清扫都报错：[还原不忠实就不存](../../../test/eval-script.test.ts#test=savemetadata-档没有正文调用编号越界正文被清扫都报错不存半份-case)
 - 换段：[--section](../../../test/eval-script.test.ts#test=--section按段边界换一段trim空段丢掉其余原样不认识的段名与没有段边界的-case-报错)

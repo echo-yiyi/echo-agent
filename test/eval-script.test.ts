@@ -112,12 +112,14 @@ test("save 不给 --call：列出这个 run 的每次模型调用（编号、用
   expect(r.calls.every((c) => c.purpose.startsWith("turn ") && c.estimatedTokens > 0)).toBe(true);
 });
 
-// 「深相等」不计键序：账本的 JSON 正文是键排序的（`jsonBlob`），工具 schema 与工具调用参数还原出来键序与原来不同，见决策记录「已知差异」
 test("save --call：存下的 case 与 provider 当时收到的那一份深相等（写盘再读回也一样），带段边界与来历", async () => {
   expect(rec.sent).toHaveLength(2);
   for (const call of [1, 2]) {
     const { case: c, warnings } = await extractCase({ ...rec, call, name: `call-${call}` });
     expect(c.context).toEqual(rec.sent[call - 1]!.context);
+    // `toEqual` 不计键序；方言按字段序列化，消息与工具逐字节相同，重放的请求才与原来那次一样
+    expect(JSON.stringify(c.context.messages)).toBe(JSON.stringify(rec.sent[call - 1]!.context.messages));
+    expect(JSON.stringify(c.context.tools)).toBe(JSON.stringify(rec.sent[call - 1]!.context.tools));
     expect(c.request).toEqual({ model: "scripted/only", thinkingLevel: "off" });
     expect(c.from).toMatchObject({ sessionId: rec.sessionId, runId: rec.runId });
     expect(typeof c.from!.seq).toBe("number");
