@@ -771,7 +771,10 @@ function durationMs(s: string): number | undefined {
 }
 
 /**
- * 流里的 `error` 段：按 `code` / `type` 分。限流、过载、5xx 类可重试；上下文超限是撞窗；其余是不可重试的协议错误。
+ * 流里的 `error` 段：按 `code` / `type` 分。限流、过载、5xx 类可重试；上下文超限是撞窗；
+ * 余额 / 额度用完（`insufficient_quota`、`credit_balance_exhausted`）是**不重试的**限流——等多久都不会好，
+ * 与 Anthropic 月度消费上限同一处理（用户 2026-12-08 拍板；实测 OpenAI 余额用完是 200 之后流里的这个错误，不是 429）；
+ * 其余是不可重试的协议错误。
  * 不看 `message` 的措辞猜可不可重试——那是给人看的，各家写法不一。Responses 方言的流内错误也用它（那边的错误码是同一套）。
  */
 export function classifyStreamError(err: OpenAiStreamError): AgentError {
@@ -779,6 +782,7 @@ export function classifyStreamError(err: OpenAiStreamError): AgentError {
   const tag = `${err.type ?? ""} ${typeof err.code === "string" ? err.code : ""}`;
   const status = typeof err.code === "number" ? err.code : undefined;
   if (isContextOverflowText(tag)) return agentError("provider", "context_overflow", msg, false);
+  if (/insufficient.?quota|credit.?balance.?exhausted/i.test(tag)) return agentError("provider", "rate_limit", msg, false);
   if (status === 429 || /rate.?limit|too.?many.?requests/i.test(tag)) return agentError("provider", "rate_limit", msg);
   if (status === 408) return agentError("provider", "timeout", msg);
   if ((status !== undefined && status >= 500) || /overload|server.?error|server.?busy|unavailable|internal.?error/i.test(tag)) {

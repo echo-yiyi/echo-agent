@@ -1177,13 +1177,15 @@ test("408 → 可重试的 timeout；413 → 撞窗（应急压缩）；400 只�
   }
 });
 
-test("流内 chunk.error 按 code / type 分：限流、过载类可重试，上下文超限是撞窗，其余仍是不可重试的协议错误", async () => {
+test("流内 chunk.error 按 code / type 分：限流、过载类可重试，上下文超限是撞窗，余额用完是不重试的限流，其余仍是不可重试的协议错误", async () => {
   const inStream = (error: unknown) => errorOf(() => new Response(sse([{ choices: [{ delta: { content: "半" } }] }, { error }])));
   expect(await inStream({ type: "overloaded_error", message: "Overloaded" })).toMatchObject({ code: "server", retryable: true });
   expect(await inStream({ code: "rate_limit_exceeded", message: "slow" })).toMatchObject({ code: "rate_limit", retryable: true });
   expect(await inStream({ code: 429, message: "Too Many Requests" })).toMatchObject({ code: "rate_limit", retryable: true });
   expect(await inStream({ code: 502, message: "upstream" })).toMatchObject({ code: "server", retryable: true });
   expect(await inStream({ code: "context_length_exceeded", message: "too long" })).toMatchObject({ code: "context_overflow", retryable: false });
+  expect(await inStream({ type: "insufficient_quota", code: "credit_balance_exhausted", message: "You have no credits remaining." })).toMatchObject({ code: "rate_limit", retryable: false });
+  expect(await inStream({ code: "insufficient_quota", message: "quota" })).toMatchObject({ code: "rate_limit", retryable: false });
   expect(await inStream({ message: "bad request" })).toMatchObject({ code: "protocol", retryable: false });
 });
 

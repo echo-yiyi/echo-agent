@@ -282,7 +282,7 @@ test("流里的 error 事件按 code 分：限流、server_error 可重试，con
     ["rate_limit_exceeded", "rate_limit", true],
     ["server_error", "server", true],
     ["context_length_exceeded", "context_overflow", false],
-    ["insufficient_quota", "protocol", false],
+    ["insufficient_quota", "rate_limit", false],
     ["ERR_SOMETHING", "protocol", false],
   ];
   for (const [code, expected, retryable] of cases) {
@@ -305,7 +305,8 @@ test("流里的 error 事件，真端点的形状（字段包在 error 里，202
   };
   const f = fakeFetch(() => new Response(sse([created, exhausted, failed({ code: "credit_balance_exhausted", message: "You have no credits remaining." })])));
   const err = errorOf(await collect(dialect(f.fn).request(SOL, CTX, {})));
-  expect(err).toMatchObject({ source: "provider", code: "protocol", retryable: false });
+  // 余额用完：不重试的限流（与 Anthropic 月度消费上限同一处理，用户 2026-12-08 拍板）
+  expect(err).toMatchObject({ source: "provider", code: "rate_limit", retryable: false });
   expect(err.message).toContain("credit_balance_exhausted");
   expect(err.message).toContain("You have no credits remaining");
 
