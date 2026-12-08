@@ -70,6 +70,17 @@ MiniMax adapter 目前有 fixture 覆盖，但还没有用真实服务验证。`
 
 每次启动都是新的一段会话。`--continue` 续本命令在当前目录的最近一段；`--resume <id>` 续指定的那一段。会话归属于「目录 + 命令」，所以 `echo-agent` 与 `echo-coding` 即使在同一目录里也不会共用一段对话；续上的会话会说明带回了多少条消息。
 
+要让两个命令用上 MCP 服务器的工具，在 `$ECHO_HOME/settings.json` 的 `"mcpServers"` 下列出这些服务器。带 `command`（可选 `args`、`env` 与 `cwd`）的条目把服务器作为子进程启动、经 stdio 与它通信；带 `url`（可选 `headers`，比如一个固定的 `Authorization` token）的条目经 Streamable HTTP 连接。每件工具以 `mcp__<server>__<tool>` 的名字出现，`[a-zA-Z0-9_-]` 以外的字符换成 `_`；换完之后如果两台服务器名相同（`my.server` 与 `my_server`），或某个服务器名含 `__`、以 `_` 结尾，命令拒绝启动。这些工具是延迟工具：模型在 `tool_search` 里看到它们的名字，调用前先加载。交互界面在启动后于后台连接。管道形态先把它们全部连上（并发连，每台服务器最多等 20 秒），在 stderr 报告没连上的服务器，然后才发出 prompt；`--serve` 同样先连完，再读自己的 inbox。只支持工具：不支持 OAuth，不支持 SSE 传输，也不支持 MCP 的 resources 与 prompts。
+
+```json
+{
+  "mcpServers": {
+    "everything": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-everything"] },
+    "docs": { "url": "https://example.com/mcp", "headers": { "Authorization": "Bearer <token>" } }
+  }
+}
+```
+
 ## 看一次 run 做了什么
 
 每次 run 都会把自己以文档的形式记进会话状态根下的 `observability/`：run 的起止、回应 / 轮 / 尝试的嵌套、每一次模型生成与工具调用，以及它们背后的能力事实（记忆、任务、闹钟、收件）。记多少由 `--observe <档>` 决定。除非产品调用 `expireObservations()`，否则一条都不删；`echo-agent` 没有调用。
@@ -131,6 +142,7 @@ try {
 | Package | 职责 |
 |---|---|
 | `@echo-agent/core` | Runtime、engine、provider adapters、持久化、记忆、任务与 extension API |
+| `@echo-agent/mcp` | MCP 客户端：经 stdio 或 Streamable HTTP 连 MCP 服务器，把它们的工具注册到 agent 上，是 core 的 `AgentMcpPort` 的实现。只依赖 core 与官方 MCP SDK |
 | `@echo-agent/base` | 装配层：产品契约、启动器部件、宿主能力（凭据、设置、项目指令、observe 面板）与管道壳。不依赖任何终端库 |
 | `@echo-agent/tools` | 任何产品都能挂的标准工具包：`echo:workspace`（文件与搜索）、`echo:shell`（bash、后台作业与操作系统沙箱）、`echo:web`（取网页与搜索）。只依赖 core 与 base |
 | `@echo-agent/tui` | 终端壳：交互 TUI 与首次运行引导，作为壳端口的终端实现打包 |
@@ -144,6 +156,7 @@ try {
 | 路径 | 内容 |
 |---|---|
 | [`packages/core/`](packages/core/) | `@echo-agent/core` runtime 与 SDK |
+| [`packages/mcp/`](packages/mcp/) | `@echo-agent/mcp` MCP 客户端 |
 | [`packages/base/`](packages/base/) | `@echo-agent/base` 装配层 |
 | [`packages/tools/`](packages/tools/) | `@echo-agent/tools` 标准工具包 |
 | [`packages/tui/`](packages/tui/) | `@echo-agent/tui` 终端壳 |

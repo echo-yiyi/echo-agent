@@ -40,7 +40,7 @@ test("写 → 读一轮；合并写不丢别的键；写完不留临时文件", 
   const after = JSON.parse(readFileSync(settingsPath(), "utf8")) as Record<string, unknown>;
   expect(after["model"]).toEqual({ provider: "kimi", id: "kimi-k3" });
   // 认不出的键读的时候不进 settings，但**写的时候不该被抹掉**……的前提是读得回来——
-  // readSettings 只认 model、trustedWorkspaces、safetyClassifier 与 sandbox，所以 futureKey 会丢。这是已知取舍：合并基于「读得懂的那份」，
+  // readSettings 只认 model、trustedWorkspaces、safetyClassifier、sandbox 与 mcpServers，所以 futureKey 会丢。这是已知取舍：合并基于「读得懂的那份」，
   // 宁可丢未知键也不把坏内容原样并回去。
   expect(readdirSync(home).filter((n) => n.endsWith(".tmp"))).toEqual([]);
 });
@@ -88,6 +88,44 @@ test("沙箱开关（2026-11-16）：手写进文件读得回；切模型写回�
   const r = await readSettings();
   expect(r.settings).toEqual({});
   expect(r.problem).toContain("sandbox");
+});
+
+test("MCP 服务器（2026-12-07）：stdio 与 HTTP 两种、可带 type，手写进文件读得回；切模型写回时整条不丢（条目里认不出的键也留着）", async () => {
+  const mcpServers = {
+    fs: { command: "npx", args: ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"], env: { DEBUG: "1" }, cwd: "/tmp" },
+    gh: { type: "http" as const, url: "https://example.com/mcp", headers: { Authorization: "Bearer x" } },
+    local: { type: "stdio" as const, command: "my-server", timeout: 30 }, // 别家配置里多出来的键：不用，但不抹
+  };
+  writeFileSync(settingsPath(), JSON.stringify({ mcpServers }));
+  expect(await readSettings()).toEqual({ settings: { mcpServers } });
+  await writeSettings({ model: { provider: "kimi", id: "kimi-k3" } }); // 界面里切模型会走这一下
+  expect((await readSettings()).settings).toEqual({ mcpServers, model: { provider: "kimi", id: "kimi-k3" } });
+  expect((JSON.parse(readFileSync(settingsPath(), "utf8")) as { mcpServers: unknown }).mcpServers).toEqual(mcpServers);
+});
+
+test("MCP 服务器形状不对：口信点名哪一台、哪里不对 + 空缺省，不抛", async () => {
+  const cases: [unknown, string][] = [
+    [["fs"], "名字 → 配置"],
+    [{ fs: "npx" }, "'fs'：应是一个对象"],
+    [{ fs: {} }, "'fs'：要么给 command"],
+    [{ fs: { command: "" } }, "command 应是非空字符串"],
+    [{ fs: { command: "npx", args: "-y" } }, "args 应是字符串列表"],
+    [{ fs: { command: "npx", env: { A: 1 } } }, "env 应是"],
+    [{ fs: { command: "npx", url: "https://x" } }, "只能给一个"],
+    [{ fs: { type: "http", command: "npx" } }, "type 是 http 却给了 command"],
+    [{ web: { url: "ftp://x" } }, "'web'：url 应是 http(s) 地址"],
+    [{ web: { url: "https://x", headers: { A: true } } }, "headers 应是"],
+    [{ web: { type: "sse", url: "https://x/sse" } }, "SSE 传输不支持"],
+    [{ web: { type: "ws", url: "https://x" } }, "type 只能是 stdio 或 http"],
+    [{ "": { command: "npx" } }, "服务器名不能是空串"],
+  ];
+  for (const [value, why] of cases) {
+    writeFileSync(settingsPath(), JSON.stringify({ sandbox: true, mcpServers: value }));
+    const r = await readSettings();
+    expect([why, r.settings]).toEqual([why, {}]);
+    expect(r.problem).toContain("mcpServers");
+    expect(r.problem).toContain(why);
+  }
 });
 
 test("trustedWorkspaces 形状不对：口信 + 空缺省（不是字符串列表就一条都不信）", async () => {

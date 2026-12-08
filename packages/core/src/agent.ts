@@ -284,7 +284,7 @@ export type AgentOptions = {
   tasks?: TaskSpec[];
   /**
    * 任务清单的落盘端口。不传 = 纯内存（清单仍在，只是不跨进程）。
-   * 文件实现走 `@echo-agent/core/task/fs`。**`loadTasks()` 不自动调**——与 `connectAllMcp()` 同款仪式。
+   * 文件实现走 `@echo-agent/core/task/fs`。**`loadTasks()` 不自动调**——与 MCP 端口的 `connectAll()`（实现在 `@echo-agent/mcp`）同款仪式。
    */
   taskStore?: TaskStore;
   /**
@@ -295,7 +295,7 @@ export type AgentOptions = {
   toolOutputStore?: StorageDir;
   /**
    * MCP 端口。不传 = 本 agent 不认识 MCP（`agent.mcp` 为 `undefined`，`state.mcp` 恒空）。
-   * 实现在适配器一侧（不在本仓）——服务器配置、传输、超时都是**它**的词汇，core 不认识。
+   * 实现在适配器一侧（`@echo-agent/mcp` 的 `createMcpPort`）——服务器配置、传输、超时都是**它**的词汇，core 不认识。
    * **装配 ≠ 连接**：`await agent.mcp?.connectAll()` 才连。
    */
   mcp?: AgentMcpPort;

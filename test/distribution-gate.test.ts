@@ -170,6 +170,8 @@ function expectNoNestedFileDeps(tgz: string, work: string): void {
 
 function packStack(work: string, coreTgz: string): Record<string, string> {
   const t: Record<string, string> = { "@echo-agent/core": coreTgz };
+  // MCP 客户端只依赖 core（外加 MCP SDK），排在 base 之前：base 依赖它（设置里配了服务器才动态 import）
+  t["@echo-agent/mcp"] = packWorkspace(work, "packages/mcp", t);
   t["@echo-agent/base"] = packWorkspace(work, "packages/base", t);
   // 工具包只依赖 core 与 base，排在 base 之后；只有挂它的产品（coding）会真装到它，别的消费者多 pack 一个不碍事
   t["@echo-agent/tools"] = packWorkspace(work, "packages/tools", t);
@@ -671,6 +673,16 @@ describe("Distribution Gate：打包产物能被真实消费", () => {
   );
 
   test(
+    "mcp 隔离消费：把 workspace 链接换成 tarball 之后，它的 typecheck 与全套单测仍绿",
+    () => {
+      // MCP SDK 是它唯一的外部运行时依赖（钉死 2.4.0），显式写出来——判据仍是「恰好等于」。
+      // 它不依赖 base、tools 与任何产品：这条绿着，就是「MCP 客户端谁都能单独装」的机器判据
+      isolatedConsumer("packages/mcp", 5, ["@modelcontextprotocol/client"]);
+    },
+    300_000,
+  );
+
+  test(
     "coding 隔离消费：把 workspace 链接换成 tarball 之后，它的 typecheck 与全套单测仍绿",
     () => {
       // base、tools 与 tui 是它真实的依赖（启动器部件来自 base、文件 / shell / web 工具来自 tools、壳来自 tui，见 `packages/coding/src/cli.ts` 与 `agent.ts`），显式写出来——判据仍是「恰好等于」
@@ -680,14 +692,14 @@ describe("Distribution Gate：打包产物能被真实消费", () => {
   );
 
   // **`echo-coding` 的分发门**：与 `echo-agent` 那条同形——它依赖装配层与壳，于是装出来的包要经过
-  // **三级**依赖（coding → tui / tools → base → core）才谈得上「用户拿到的能用」。
+  // **多级**依赖（coding → tui / tools → base → mcp → core）才谈得上「用户拿到的能用」。
   // 拷目录跑源文件对这一条同样恒绿（workspace 软链会把多级依赖全抹平），所以照样走真路。
   test(
     "echo-coding 分发：pack `echo-coding` → 干净项目安装 → 从 `node_modules/.bin` 真执行",
     () => {
       const { work, tarball: coreTgz, cleanup } = packCore();
       try {
-        // ① 链上每一环各出一个真 tarball（core → base → tools → tui），再 pack coding 自己。
+        // ① 链上每一环各出一个真 tarball（core → mcp → base → tools → tui），再 pack coding 自己。
         // **coding 不再依赖 `echo-agent`**（2026-09-09 拆包：产品之间平级），所以这里没有它。
         const stack = packStack(work, coreTgz);
         const codingTgz = packWorkspace(work, "packages/coding", stack, "echo-coding");

@@ -21,7 +21,9 @@ import {
   kimiProvider,
   SessionService,
   listSessions,
+  openSessionIngress,
   toolOk,
+  userMessage,
   type Context,
   type Echo,
   type Model,
@@ -466,6 +468,103 @@ test("bin:管道形态把整段 stdin 当一条 prompt——一次 run、一次�
     server.stop();
   }
 }, 30_000);
+
+/**
+ * 一台最小的 stdio MCP 服务器（按行收发 JSON-RPC）：只有一件 `ping` 工具。返回脚本路径。
+ * `initDelayMs`：握手晚这么久才回（模拟起得慢的服务器，`npx` 拉包之类）。
+ */
+function probeMcpServer(initDelayMs = 0): string {
+  const script = join(dir, "probe-mcp.js");
+  writeFileSync(
+    script,
+    [
+      'let buf = "";',
+      'process.stdin.on("data", (chunk) => {',
+      "  buf += chunk;",
+      "  let i;",
+      '  while ((i = buf.indexOf("\\n")) >= 0) {',
+      "    const line = buf.slice(0, i);",
+      "    buf = buf.slice(i + 1);",
+      "    if (line.trim() === \"\") continue;",
+      "    const msg = JSON.parse(line);",
+      "    if (msg.id === undefined) continue;",
+      "    const result =",
+      '      msg.method === "initialize" ? { protocolVersion: msg.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "probe", version: "1" } }',
+      '      : msg.method === "tools/list" ? { tools: [{ name: "ping", description: "probe tool", inputSchema: { type: "object" } }] }',
+      "      : {};",
+      '    const send = () => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result }) + "\\n");',
+      `    if (msg.method === "initialize") setTimeout(send, ${initDelayMs});`,
+      "    else send();",
+      "  }",
+      "});",
+    ].join("\n"),
+  );
+  return script;
+}
+
+test("bin:管道形态 + settings.json 里配了 mcpServers → 连完才交 prompt（第一次模型请求里 tool_search 已列出 MCP 工具）；连不上的在 stderr 说一行、不改退出码（2026-12-07）", async () => {
+  const server = fakeModelServer("好");
+  try {
+    const home = join(dir, "home");
+    mkdirSync(home, { recursive: true });
+    writeFileSync(
+      join(home, "settings.json"),
+      JSON.stringify({
+        mcpServers: {
+          probe: { command: process.execPath, args: [probeMcpServer()] },
+          broken: { command: join(dir, "no-such-mcp-server") },
+        },
+      }),
+    );
+    const ext = join(dir, "no-extensions");
+    mkdirSync(ext);
+    const r = await runBin(["--state-dir", join(dir, "state"), "--no-memory", "--extensions", ext], { env: fakeModelEnv(server.url), stdin: "hi" });
+    expect([r.code, r.err]).toEqual([0, expect.any(String)]);
+    expect(server.requests).toHaveLength(1);
+    // MCP 工具是延迟工具：不在菜单里，名字列在 tool_search 的描述里——第一次请求就有，说明 prompt 是连完才交的
+    const tools = (server.requests[0] as { tools?: { function: { name: string; description: string } }[] }).tools ?? [];
+    expect(tools.find((t) => t.function.name === "tool_search")?.function.description ?? "").toContain("mcp__probe__ping");
+    expect(r.err).toContain("[mcp] broken 没连上");
+  } finally {
+    server.stop();
+  }
+}, 60_000);
+
+// 2026-12-07 review 第 2 条：此前 `--serve` 先 `start()`（这一下就把盘上攒着的 inbox 吃掉、开跑）再在后台连，
+// 被叫醒去处理的那条消息与连接赛跑。服务器起得慢一点（这里握手晚 500 ms）就必然看不到 MCP 工具。
+test("bin:--serve + 配了 mcpServers → 先连完才吃 inbox（被叫醒处理的那条消息，第一次模型请求里 tool_search 已列出 MCP 工具）", async () => {
+  const server = fakeModelServer("好");
+  const root = join(dir, "state");
+  const id = "s-mcp";
+  const svc = new SessionService(new FileDir(join(root, id)));
+  await svc.createOrResume(id, { workspace: process.cwd(), product: "echo-agent" });
+  await svc.append(id, [{ kind: "message", message: { role: "user", source: "human", content: [{ type: "text", text: "开场" }], at: 1 } }]);
+  await svc.settle();
+  const inbox = await openSessionIngress({ sessionsRoot: root, sessionId: id });
+  expect((await inbox.deliverDurable({ message: userMessage("please use the probe"), dedupeKey: "k1" })).kind).toBe("accepted");
+
+  const home = join(dir, "home");
+  mkdirSync(home, { recursive: true });
+  writeFileSync(join(home, "settings.json"), JSON.stringify({ mcpServers: { probe: { command: process.execPath, args: [probeMcpServer(500)] } } }));
+  const ext = join(dir, "no-extensions");
+  mkdirSync(ext);
+  const child = Bun.spawn(["bun", BIN, "--serve", "--resume", id, "--state-dir", root, "--no-memory", "--extensions", ext], {
+    stdin: "ignore",
+    stdout: "ignore",
+    stderr: "ignore",
+    env: { ...process.env, ...fakeModelEnv(server.url) },
+  });
+  try {
+    await waitFor(() => server.requests.length > 0, "被叫醒的那条消息发出第一次模型请求", 20_000);
+    const tools = (server.requests[0] as { tools?: { function: { name: string; description: string } }[] }).tools ?? [];
+    expect(userText(server.requests[0]!)).toContain("please use the probe");
+    expect(tools.find((t) => t.function.name === "tool_search")?.function.description ?? "").toContain("mcp__probe__ping");
+  } finally {
+    child.kill();
+    await child.exited;
+    server.stop();
+  }
+}, 60_000);
 
 test("bin:管道形态 stdin 是空的（或全是空白）→ 报错、退出码 1，不装配、不碰状态根", async () => {
   const r = await runBin(["--state-dir", join(dir, "state"), "--no-memory", "--extensions", dir], {
@@ -1059,6 +1158,35 @@ test("mainFor：preset 的 Extension 装不上 → 整个启动失败、退出�
     });
     expect(code).toBe(1);
     expect(ui.screen(), "装配失败了却起了界面").not.toContain("模型 kimi-k3");
+  } finally {
+    restore();
+  }
+});
+
+// 2026-12-07 review 第 8 条说「抛错发生在 shell.open() 之后，界面已开、没人关」。这条是反证：终端壳的 `open()` 只造一条
+// extension，界面在 createEcho 把它 mount 上去时才起来（`runTui` 里的 `ui.start()`）——抛错在 createEcho 之前，界面从没起来过。
+test("mainFor：产品自带 MCP 端口、设置里又配了 mcpServers → 退出码 1，终端界面从没起来过（没有留着没人关的界面）", async () => {
+  const restore = isolate();
+  const ui = fakeTui();
+  let started = 0;
+  let stopped = 0;
+  ui.start = () => void (started += 1);
+  ui.stop = () => void (stopped += 1);
+  try {
+    const credentials = new FileCredentialStore(join(dir, "credentials.json"));
+    await credentials.write("kimi", { type: "api_key", key: "sk-FROM-FILE" });
+    mkdirSync(join(dir, "home"), { recursive: true });
+    writeFileSync(join(dir, "home", "settings.json"), JSON.stringify({ mcpServers: { fs: { command: "npx" } } }));
+    const productPort = { attach() {}, connect: async () => ({ ok: true }), connectAll: async () => [], disconnect: async () => {}, list: () => [], dispose: async () => {} };
+    const productMain = mainFor({ name: "echo-试产品", version: "9.9.9", preset: () => ({ agent: { mcp: productPort as never } }) }, terminalShell);
+    const code = await productMain(["--state-dir", join(dir, "state"), "--no-memory", "--extensions", dir], true, {
+      ui,
+      credentials,
+      verify: async () => ({ ok: true }),
+    });
+    expect(code).toBe(1);
+    expect([started, stopped, ui.renders()]).toEqual([0, 0, 0]);
+    expect(ui.screen()).toBe("");
   } finally {
     restore();
   }
