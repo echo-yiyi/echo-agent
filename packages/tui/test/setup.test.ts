@@ -8,7 +8,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { FileCredentialStore, InMemoryCredentialStore, kimiProvider, type CredentialStore } from "@echo-agent/core";
+import { anthropicProvider, FileCredentialStore, InMemoryCredentialStore, kimiProvider, type CredentialStore } from "@echo-agent/core";
 import { CredentialSetup, type CredentialSetupOptions } from "../src/setup.ts";
 // 判据与验证在装配层（不碰界面），组件在这里——2026-09-09 拆包时分的家
 import { isConfigured, verifyApiKey, type VerifyFn } from "@echo-agent/base";
@@ -295,6 +295,22 @@ test("verifyApiKey：key 只进 Authorization 头，绝不进 URL", async () => 
   expect(seen!.url).toBe("https://api.moonshot.cn/v1/models");
   expect(seen!.url, "key 进了 URL——会被日志和代理记下来").not.toContain("sk-SECRET");
   expect(seen!.auth).toBe("Bearer sk-SECRET");
+});
+
+test("verifyApiKey：Anthropic 走 /v1/models + x-api-key，不发 Bearer", async () => {
+  let seen: { url: string; headers: Record<string, string> } | null = null;
+  const fetchFn = (async (url: unknown, init?: RequestInit) => {
+    seen = { url: String(url), headers: (init?.headers ?? {}) as Record<string, string> };
+    return new Response("{}", { status: 200 });
+  }) as typeof fetch;
+
+  const outcome = await verifyApiKey({ provider: anthropicProvider(), apiKey: "sk-ant-SECRET", fetchFn });
+
+  expect(outcome).toEqual({ ok: true });
+  expect(seen!.url).toBe("https://api.anthropic.com/v1/models");
+  expect(seen!.headers["x-api-key"]).toBe("sk-ant-SECRET");
+  expect(seen!.headers["anthropic-version"]).toBeDefined();
+  expect(seen!.headers["authorization"], "Anthropic 不认 Bearer，带上只会让 key 多出现一处").toBeUndefined();
 });
 
 test("verifyApiKey：401/403 说「被拒了」，其他非 2xx 说「没能确认」——都不含 key", async () => {

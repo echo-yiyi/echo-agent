@@ -25,6 +25,7 @@
 // 等于让用户以为配上了——那是本仓的原罪「假绿」在 CLI 上的形态。
 
 import {
+  anthropicProvider,
   createEcho,
   deepseekProvider,
   discoverExtensionFiles,
@@ -61,7 +62,7 @@ import { isConfigured, type VerifyFn } from "./setup.ts";
 import { readAll } from "./stdin.ts";
 import type { PresetForm, Product } from "./product.ts";
 
-export type ProviderName = "kimi" | "deepseek" | "openai" | "zai" | "minimax";
+export type ProviderName = "kimi" | "deepseek" | "openai" | "zai" | "minimax" | "anthropic";
 
 export type CliOptions = {
   /** 状态根。不给则由 core 决定（`ECHO_HOME`，再退到 `~/.echo`）。 */
@@ -121,6 +122,8 @@ const PROVIDERS: Record<ProviderName, () => Provider> = {
   // MiniMax 挂的是 **M3**：目录换成它之后 thinking 可以关掉，不再需要「先改消息契约才能用」。
   // **仍未经真 key 实跑验证**（假 fetch 只证明请求体形状）。
   minimax: () => minimaxProvider(),
+  // Claude（Anthropic Messages 方言）。只零星用真 key 实跑过（见 anthropic.ts 文件头）。
+  anthropic: () => anthropicProvider(),
 };
 
 /** `--help` 的正文。`name` 是可执行文件名：`echo-agent` 自己，或依赖本包的产品（`product.ts`）。 */
@@ -133,7 +136,7 @@ export function usage(name: string): string {
 
 选项：
   --state-dir <路径>   会话目录的上一层（缺省：$ECHO_HOME/sessions，再退到 ~/.echo/sessions）
-  --provider <名字>    kimi | deepseek | openai | zai | minimax（缺省：上次选的，其次 kimi）
+  --provider <名字>    kimi | deepseek | openai | zai | minimax | anthropic（缺省：上次选的，其次 kimi）
   --model <id>         模型 id（缺省：上次选的，其次由 provider 声明）
   --continue           续本命令在当前目录的最近一段会话
   --resume <id>        续指定的那一段会话

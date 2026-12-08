@@ -3,6 +3,8 @@
 // 一个方言覆盖一整片生态:kimi(moonshot)、deepseek、openai 本尊、任何 chat/completions
 // 兼容网关——它们只差 baseUrl、模型目录、取 key 的环境变量,方言本体一行不差。
 // fetch 直写,**零新依赖**;`fetchFn` 可注入(测试喂假的 SSE,不碰网络)。
+// 与协议无关的那几件——空闲计时(`IdleWatch`)、SSE 行(`sseLines`)、抛错与等待头的归类、从环境变量取 key——
+// `anthropic.ts` 直接用这里的,不另抄一份(带 `export` 的那几个;它们不进包的公共导出)。
 //
 // 方言只做翻译(DO/DON'T 见 dialect.ts 头注):重试、partial 累积、错误抢救都在
 // `createProviderStreams` 壳里,这里**不重试、不累积观测 partial**;
@@ -284,7 +286,7 @@ function convertMessage(m: ProviderMessage, model: Model, alwaysSendReasoningFie
       out.push({
         role: "tool",
         tool_call_id: b.tool_use_id,
-        // 模型面全英文（review 2026-09-07：此前是中文「[工具执行失败]」，而这是唯一方言的必经之路）
+        // 模型面全英文（review 2026-09-07：此前是中文「[工具执行失败]」，而当时这是唯一方言的必经之路）
         content: b.is_error ? `[tool execution failed]\n${b.content}` : b.content,
       });
       // 工具带回的图（`ProviderToolResultBlock.images`）：OpenAI 的 role:"tool" 只收文本，图走紧随其后的那条 user 消息，
@@ -574,7 +576,7 @@ function mapStop(reason: string): StopReason | { error: AgentError } {
   }
 }
 
-function parseArgs(raw: string): Record<string, unknown> | null {
+export function parseArgs(raw: string): Record<string, unknown> | null {
   const s = raw.trim();
   if (s === "") return {};
   try {
@@ -587,7 +589,7 @@ function parseArgs(raw: string): Record<string, unknown> | null {
 
 /* ─────────────── SSE 解析(逐行,跨 chunk 缓冲) ─────────────── */
 
-async function* sseLines(body: ReadableStream<Uint8Array>, idle: IdleWatch): AsyncGenerator<string> {
+export async function* sseLines(body: ReadableStream<Uint8Array>, idle: IdleWatch): AsyncGenerator<string> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buf = "";
@@ -618,7 +620,7 @@ async function* sseLines(body: ReadableStream<Uint8Array>, idle: IdleWatch): Asy
  * 到点就 abort 自己的 controller；`signal` 是它与外层 signal 的合并，交给 fetch，也是 `wait` 赛跑的对手——
  * 假的或不认 signal 的 body 也掐得断。
  */
-class IdleWatch {
+export class IdleWatch {
   private readonly own = new AbortController();
   readonly signal: AbortSignal;
 
@@ -689,7 +691,7 @@ const CONTEXT_OVERFLOW_PATTERNS: readonly RegExp[] = [
 /** 限流的说法偶尔也带 token 字样（「too many tokens per minute」），先排除。 */
 const NOT_OVERFLOW = /rate.?limit|too many requests/i;
 
-function isContextOverflowText(text: string): boolean {
+export function isContextOverflowText(text: string): boolean {
   return !NOT_OVERFLOW.test(text) && CONTEXT_OVERFLOW_PATTERNS.some((p) => p.test(text));
 }
 
@@ -715,7 +717,7 @@ async function classifyHttp(res: Response): Promise<AgentError> {
  * 都没有且是 429 时，取 OpenAI 系限流 reset 头（`x-ratelimit-reset-requests` / `-tokens`，形如 `1s`、`6m0s`、`20ms`）里较晚的那个。
  * 认不出或已过期返回 undefined——不编一个等待时长。封顶归 loop。
  */
-function retryAfterMs(headers: Headers, rateLimited: boolean): number | undefined {
+export function retryAfterMs(headers: Headers, rateLimited: boolean): number | undefined {
   const ms = headers.get("retry-after-ms");
   if (ms !== null && /^\s*\d+(?:\.\d+)?\s*$/.test(ms)) return positive(Number.parseFloat(ms));
   const after = headers.get("retry-after");
@@ -768,14 +770,14 @@ function classifyStreamError(err: OpenAiStreamError): AgentError {
  *   · 只是空闲计时到点 → 可重试的 timeout（连接当作已断）；
  *   · 其余 → network，可重试（fetch 的连接失败是 TypeError——「再试一次可能就好了」）。
  */
-function classifyThrown(e: unknown, outer?: AbortSignal, idle?: IdleWatch): AgentError {
+export function classifyThrown(e: unknown, outer?: AbortSignal, idle?: IdleWatch): AgentError {
   if (outer?.aborted === true || isAbort(e)) return agentError("provider", "aborted", "请求被中止", false);
   if (idle?.fired === true) return agentError("provider", "timeout", `流空闲 ${STREAM_IDLE_TIMEOUT_MS / 1000}s 没有收到任何数据，已中止这次请求`);
   return agentError("provider", "network", errText(e));
 }
 
 /** AbortError 形状的中止（含 `AbortReason`）。 */
-function isAbort(e: unknown): boolean {
+export function isAbort(e: unknown): boolean {
   return e instanceof DOMException && e.name === "AbortError";
 }
 
@@ -794,6 +796,8 @@ const OPENAI_KEY_ENV = ["OPENAI_API_KEY", "ECHO_LLM_API_KEY"] as const;
 const ZAI_KEY_ENV = ["ZAI_CODING_CN_API_KEY", "ZHIPU_API_KEY", "ECHO_LLM_API_KEY"] as const;
 const MINIMAX_KEY_ENV = ["MINIMAX_API_KEY", "ECHO_LLM_API_KEY"] as const;
 const DEEPSEEK_KEY_ENV = ["DEEPSEEK_API_KEY"] as const;
+/** Anthropic 那家（`anthropic.ts`）的。名字仍只在这里写一次，下面的汇总才不会漏掉它。 */
+export const ANTHROPIC_KEY_ENV = ["ANTHROPIC_API_KEY"] as const;
 
 /**
  * 内建 provider 认的全部 key 环境变量（2026-11-15）。产品起子进程跑模型给的命令时（coding 的 shell 工具）据此剥掉——
@@ -801,11 +805,11 @@ const DEEPSEEK_KEY_ENV = ["DEEPSEEK_API_KEY"] as const;
  * （`GITHUB_TOKEN`、`NPM_TOKEN`）是命令真要用的，不在这里。
  */
 export const BUILTIN_PROVIDER_KEY_ENV: readonly string[] = Object.freeze([
-  ...new Set([...KIMI_KEY_ENV, ...OPENAI_KEY_ENV, ...ZAI_KEY_ENV, ...MINIMAX_KEY_ENV, ...DEEPSEEK_KEY_ENV]),
+  ...new Set([...KIMI_KEY_ENV, ...OPENAI_KEY_ENV, ...ZAI_KEY_ENV, ...MINIMAX_KEY_ENV, ...DEEPSEEK_KEY_ENV, ...ANTHROPIC_KEY_ENV]),
 ]);
 
 /** 从环境变量取 key,**按声明顺序择一**。resolve 报告「配好了没」——undefined = 未配置,上层诚实拒跑。 */
-function envApiKey(names: readonly string[]): ProviderAuth {
+export function envApiKey(names: readonly string[]): ProviderAuth {
   return {
     apiKey: {
       async resolve() {
@@ -976,7 +980,7 @@ export function zaiCodingProvider(opts: BuiltinProviderOptions = {}): Provider {
  * 上一版填的 131072 来自 pi 的 **Anthropic 目录**，被「假 fetch 无条件收下请求」的测试测成了绿——
  * **没确认准确上限之前，宁可不发也不发一个抄错的数**。
  *
- * **仍未经真 key 实跑验证**：本仓只有 OpenAI 兼容方言（pi 那边 minimax 走 `anthropic-messages`），
+ * **仍未经真 key 实跑验证**：本仓的 MiniMax 走 OpenAI 兼容方言（pi 那边走 `anthropic-messages`），
  * 假 fetch 只能证明请求体长什么样，证明不了端点接受它。base URL 按账号所在区可能要调
  * （国内站官方文档现在写的是 `https://api.minimax.cn/v1`，传 `minimaxProvider({ baseUrl })`；CLI 没有 `--base-url`）。
  * 不因为进了 CLI 清单就当它验证过。
