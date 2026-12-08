@@ -16,6 +16,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSy
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
+  anthropicProvider,
   defaultConvertToLlm,
   deepseekProvider,
   echoHome,
@@ -68,10 +69,10 @@ export function defaultCasesDir(): string {
 
 /* ─────────────────────────── 模型目录 ─────────────────────────── */
 
-/** 内建的五家 provider（与 `echo-agent --provider` 那张表同一组工厂）。 */
+/** 内建的六家 provider（与 `echo-agent --provider` 那张表同一组工厂）。 */
 export function builtinModels(credentials?: CredentialStore): Models {
   const models = new Models(credentials);
-  for (const p of [kimiProvider(), deepseekProvider(), openaiProvider(), zaiCodingProvider(), minimaxProvider()]) models.setProvider(p);
+  for (const p of [kimiProvider(), deepseekProvider(), openaiProvider(), zaiCodingProvider(), minimaxProvider(), anthropicProvider()]) models.setProvider(p);
   return models;
 }
 
@@ -456,7 +457,7 @@ const USAGE = `用法：
 
 type Io = { out: (s: string) => void; err: (s: string) => void };
 
-/** 命令行入口：返回退出码。`models` 不给 = 内建五家 + `$ECHO_HOME/credentials.json`。 */
+/** 命令行入口：返回退出码。`models` 不给 = 内建六家 +`$ECHO_HOME/credentials.json`。 */
 export async function main(argv: readonly string[], io: Io = { out: (s) => process.stdout.write(s), err: (s) => process.stderr.write(s) }, models?: Models): Promise<number> {
   const [cmd, ...rest] = argv;
   if (cmd === undefined || cmd === "-h" || cmd === "--help") {
