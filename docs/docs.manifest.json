@@ -550,6 +550,10 @@
       "bilingual": false
     },
     {
+      "path": "docs/decisions/proposed/2026-12-08-correlation-one-home.md",
+      "bilingual": false
+    },
+    {
       "path": "docs/decisions/implemented/2026-11-30-decision-points-one-record.md",
       "bilingual": false
     },
