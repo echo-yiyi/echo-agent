@@ -91,6 +91,11 @@ export type StreamOptions = {
    * 重试的每一次各调一次。只供看（调试、评测）：发出的是调用之前序列化好的那份，改这个对象不影响请求；回调抛错被吞掉。
    */
   onPayload?: (payload: unknown) => void;
+  /**
+   * 看这次请求的 HTTP 响应：内建的三个方言在 fetch 拿到响应之后、判状态码之前同步调一次（4xx / 5xx 也调；
+   * 连接没建起来、fetch 抛错的不调），重试的每一次各调一次。交的是一个**没有 body 的 `Response`**：状态码、状态文字、
+   * 响应头（限流头、request id 都在这里）；body 是方言要读的流，不给。只供看，回调抛错被吞掉。
+   */
   onResponse?: (response: unknown) => void;
 };
 

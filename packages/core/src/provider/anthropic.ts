@@ -28,7 +28,7 @@ import type {
   StopReason,
   Usage,
 } from "../messages.ts";
-import { createProviderStreams, notifyPayload, type Dialect } from "./dialect.ts";
+import { createProviderStreams, notifyPayload, notifyResponse, type Dialect } from "./dialect.ts";
 import { createProvider } from "./models.ts";
 import {
   ANTHROPIC_KEY_ENV,
@@ -146,6 +146,7 @@ export function anthropicDialect(opts: AnthropicDialectOptions): Dialect {
         return;
       }
 
+      notifyResponse(options, res);
       if (!res.ok) {
         // 状态码的含义照官方错误表，与共用的那份一致（529 过载落在 ≥ 500 里、404 是模型不存在或这个组织用不了）；
         // 这家多一种：月度消费上限也是 429，但没有 retry-after，等多久都不会好——不重试
