@@ -62,8 +62,9 @@ Select a provider with `--provider`; override its default model with `--model`.
 | `openai` | `OPENAI_API_KEY` or `ECHO_LLM_API_KEY` |
 | `zai` | `ZAI_CODING_CN_API_KEY`, `ZHIPU_API_KEY`, or `ECHO_LLM_API_KEY` |
 | `minimax` | `MINIMAX_API_KEY` or `ECHO_LLM_API_KEY` |
+| `anthropic` | `ANTHROPIC_API_KEY` |
 
-The MiniMax adapter is covered by fixtures but has not yet been exercised against the live service.
+The MiniMax adapter is covered by fixtures but has not yet been exercised against the live service. The `anthropic` provider (Claude, over the Anthropic Messages API) is covered by fixtures and has only been run against the live service a handful of times.
 
 Use repeatable `--extensions <directory>` flags to choose the extension search directories; with no flag, the CLI searches `./extensions` but loads what it finds only in a trusted workspace, because loading an extension runs its code. The first time the interactive UI meets extensions in an untrusted directory it lists the files and asks once, and remembers a yes in `$ECHO_HOME/settings.json`; piped and `--serve` runs skip them and say so on stderr. Naming the directory with `--extensions` counts as trusting it. Pass `--no-memory` to omit Memory and Dream, or `--observe content` to record model text and tool payloads in the observation database (it defaults to `metadata`: shapes and counts only).
 

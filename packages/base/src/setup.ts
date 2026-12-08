@@ -4,9 +4,15 @@
 // 判据留在装配层——管道形态也要用它决定「缺 key 就在启动前报错退出」，而管道形态没有界面。
 //
 // 一条纪律贯穿本文件：**key 不进任何返回给人看的字符串**。验证失败的原因、写盘失败的报错里都没有它，
-// 它只出现在 Authorization 头里。
+// 它只出现在鉴权头里。
 
-import { errText, Models, type CredentialStore, type Provider } from "@echo-agent/core";
+import { ANTHROPIC_MESSAGES_API, errText, Models, type CredentialStore, type Provider } from "@echo-agent/core";
+
+/**
+ * 验 Anthropic 的 key 时带的 `anthropic-version`。`GET /v1/models` 在各版本上形状一样，验 key 只看 401 / 403，
+ * 所以取最早那个稳定版本，不跟方言发对话请求用的版本走。
+ */
+const ANTHROPIC_MODELS_VERSION = "2023-06-01";
 
 /** 验一把 key 能不能用。`reason` 是给人看的，**不许包含 key**。 */
 export type VerifyOutcome = Readonly<{ ok: true }> | Readonly<{ ok: false; reason: string }>;
@@ -26,9 +32,11 @@ export async function isConfigured(provider: Provider, credentials: CredentialSt
 }
 
 /**
- * 拿一把 key 去问端点「你认不认」。**只读**：`GET {baseUrl}/models`。
+ * 拿一把 key 去问端点「你认不认」。**只读**，按这家缺省模型走的方言问：
+ *   · OpenAI 兼容：`GET {baseUrl}/models`，key 放 `Authorization: Bearer`；
+ *   · Anthropic Messages：`GET {baseUrl}/v1/models`，key 放 `x-api-key`，另带 `anthropic-version`。
  *
- * key 只出现在 Authorization 头里——不进 URL（会被日志与代理记下来），
+ * key 只出现在鉴权头里——不进 URL（会被日志与代理记下来），
  * 也不进任何返回的 `reason`。
  */
 export async function verifyApiKey(
@@ -36,16 +44,22 @@ export async function verifyApiKey(
 ): Promise<VerifyOutcome> {
   const baseUrl = input.provider.baseUrl;
   if (baseUrl === undefined) {
-    // 五家内建的都有 baseUrl；自定义 provider 没有就**说清楚验不了**，不要假装验过。
+    // 内建的都有 baseUrl；自定义 provider 没有就**说清楚验不了**，不要假装验过。
     return { ok: false, reason: `provider '${input.provider.id}' 没有 baseUrl，没法验证这把 key` };
   }
-  const url = `${baseUrl.replace(/\/+$/, "")}/models`;
+  const root = baseUrl.replace(/\/+$/, "");
+  const models = input.provider.getModels();
+  const anthropic = (models.find((m) => m.id === input.provider.defaultModelId) ?? models[0])?.api === ANTHROPIC_MESSAGES_API;
+  const url = anthropic ? `${root}/v1/models` : `${root}/models`;
+  const auth: Record<string, string> = anthropic
+    ? { "x-api-key": input.apiKey, "anthropic-version": ANTHROPIC_MODELS_VERSION }
+    : { authorization: `Bearer ${input.apiKey}` };
   const doFetch = input.fetchFn ?? fetch;
   let res: Response;
   try {
     res = await doFetch(url, {
       method: "GET",
-      headers: { ...input.provider.headers, authorization: `Bearer ${input.apiKey}` },
+      headers: { ...input.provider.headers, ...auth },
       ...(input.signal !== undefined ? { signal: input.signal } : {}),
     });
   } catch (e) {

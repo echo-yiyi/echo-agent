@@ -279,7 +279,8 @@ test("parseArgs:CLI 内置五家都认得（开源验收第 2 条）", () => {
   //
   // **这条正是「两个 CLI 会分家」的实证**：合并前交互形态那个只认 kimi / deepseek 两家，
   // 加 provider 时漏改了它——同一个产品，两处参数解析，永远只有一处被想起来。
-  for (const name of ["kimi", "deepseek", "openai", "zai", "minimax"]) {
+  // anthropic 2026-11-26 加入（Anthropic Messages 方言）：标题里的「五家」是立这条时的数，现在是六家。
+  for (const name of ["kimi", "deepseek", "openai", "zai", "minimax", "anthropic"]) {
     expect(parseArgs(["--provider", name], "echo-agent")).toMatchObject({ provider: name });
   }
 });
