@@ -12,6 +12,7 @@ import {
   OPENAI_COMPLETIONS_API,
   STREAM_IDLE_TIMEOUT_MS,
 } from "../src/provider/openai.ts";
+import { OPENAI_RESPONSES_API } from "../src/provider/openai-responses.ts";
 import { createProviderStreams, type Dialect } from "../src/provider/dialect.ts";
 import { Models } from "../src/provider/models.ts";
 import type { Model, ThinkingLevel } from "../src/provider/types.ts";
@@ -395,7 +396,7 @@ test("目录的 thinkingLevelMap 按官方文档：GLM / K3 两两折且关不�
     [kimiProvider(opts), "kimi-k2.6", "off", undefined, OFF], // 只有开关
     [kimiProvider(opts), "kimi-k2.6", "max", undefined, ON],
     [minimaxProvider(opts), "MiniMax-M3", "max", undefined, OFF], // params 里关着（2026-08-30 拍板），没有档位表
-    [openaiProvider(opts), "gpt-5.6-sol", "max", "none", undefined], // params 里被迫 none，档位选了也不算数
+    // GPT-5.6 2026-12-07 起走 Responses 方言，档位表的请求体在 openai-responses.test.ts
   ];
   for (const [p, id, level, effort, thinking] of cases) {
     await collect(p.stream(pick(p, id), CTX, { apiKey: "k", thinkingLevel: level }));
@@ -537,13 +538,15 @@ test("Models 整链:setProvider → getModel → stream → 定稿;未配 key �
 test("五家内置 provider 的**目录**：id / 缺省模型 / 方言 / 窗口口径各就各位", () => {
   // 标题原本写「凭据变量各就各位」，但这里一次 `auth.apiKey.resolve()` 都没调——
   // 那是**声称验过而没验**（review 二轮 P2）。凭据归下面那条真调 resolve 的测试。
+  const completionsOnly = [OPENAI_COMPLETIONS_API];
   const cases = [
-    { p: kimiProvider(), id: "kimi", model: "kimi-k3", host: "api.moonshot.cn" },
-    { p: deepseekProvider(), id: "deepseek", model: "deepseek-flash", host: "api.deepseek.com" },
-    { p: openaiProvider(), id: "openai", model: "gpt-5.6-sol", host: "api.openai.com" },
-    { p: zaiCodingProvider(), id: "zai-coding-cn", model: "glm-5.3", host: "open.bigmodel.cn" },
+    { p: kimiProvider(), id: "kimi", model: "kimi-k3", host: "api.moonshot.cn", apis: completionsOnly },
+    { p: deepseekProvider(), id: "deepseek", model: "deepseek-flash", host: "api.deepseek.com", apis: completionsOnly },
+    // OpenAI 一个端点两个方言：GPT-5.6 走 Responses（2026-12-07），4.1 留在 chat/completions
+    { p: openaiProvider(), id: "openai", model: "gpt-5.6-sol", host: "api.openai.com", apis: [OPENAI_RESPONSES_API, OPENAI_COMPLETIONS_API] },
+    { p: zaiCodingProvider(), id: "zai-coding-cn", model: "glm-5.3", host: "open.bigmodel.cn", apis: completionsOnly },
     // MiniMax 2026-08-30 换成 M3 并回到 CLI 清单：M3 可以关 thinking（M2.x 关不掉，已从目录摘掉）
-    { p: minimaxProvider(), id: "minimax", model: "MiniMax-M3", host: "api.minimax.io" },
+    { p: minimaxProvider(), id: "minimax", model: "MiniMax-M3", host: "api.minimax.io", apis: completionsOnly },
   ];
   for (const c of cases) {
     expect([c.id, c.p.id]).toEqual([c.id, c.id]);
@@ -551,7 +554,7 @@ test("五家内置 provider 的**目录**：id / 缺省模型 / 方言 / 窗口�
     expect([c.id, c.p.defaultModelId]).toEqual([c.id, c.model]);
     const models = c.p.getModels();
     expect([c.id, models.length > 0]).toEqual([c.id, true]);
-    expect([c.id, models.every((m) => m.api === OPENAI_COMPLETIONS_API)]).toEqual([c.id, true]);
+    expect([c.id, models.every((m) => c.apis.includes(m.api))]).toEqual([c.id, true]);
     expect([c.id, models.some((m) => m.id === c.model)]).toEqual([c.id, true]);
     // 每个模型都得有窗口口径——没有的话压缩策略只能瞎猜
     expect([c.id, models.every((m) => (m.capabilities?.contextWindow ?? 0) > 0)]).toEqual([c.id, true]);
@@ -566,7 +569,8 @@ test("新三家真的把请求打到自己的端点上（假 fetch，零网络�
   ] as const) {
     const { fn, calls } = fakeFetch(() => new Response(sse([{ choices: [{ delta: { content: "ok" }, finish_reason: "stop" }] }])));
     const provider = factory({ fetchFn: fn });
-    const model = provider.getModels()[0]!;
+    // 走 chat/completions 的那些（OpenAI 的 GPT-5.6 走 Responses，打到 /responses，见 openai-responses.test.ts）
+    const model = provider.getModels().find((m) => m.api === OPENAI_COMPLETIONS_API)!;
     await collect(provider.stream(model, CTX, { apiKey: "k" }));
     expect([host, calls.length]).toEqual([host, 1]);
     expect(calls[0]!.url).toContain(host);
@@ -790,25 +794,15 @@ test("OpenAI 目录五条都声明 vision（消费者据此判断能不能发图
   }
 });
 
-test("GPT-5.6 在 chat/completions 上：请求体带 reasoning_effort:none、不带 max_tokens、不声称 reasoning", async () => {
-  // 官方迁移指南：GPT-5.4 起 Chat Completions 带工具调用时 `reasoning_effort` 只许 `none`；
-  // `max_tokens` 已 deprecated（改 `max_completion_tokens`）。判据落在**真实发出去的请求体**上。
+test("GPT-4.1 留在 chat/completions：原生非推理模型，不带 reasoning_effort，`max_tokens` 照发", async () => {
+  // GPT-5.6 2026-12-07 起走 Responses 方言（请求体见 openai-responses.test.ts）。判据落在**真实发出去的请求体**上。
   const { fn, calls } = fakeFetch(() => new Response(sse([{ choices: [{ delta: { content: "ok" }, finish_reason: "stop" }] }])));
   const p = openaiProvider({ fetchFn: fn });
-  for (const id of ["gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"]) {
-    const model = p.getModels().find((m) => m.id === id)!;
-    expect([id, model.capabilities?.reasoning ?? false]).toEqual([id, false]); // chat/completions 不回传任何 reasoning 文本
-    expect([id, model.capabilities?.maxOutputTokens]).toEqual([id, undefined]);
-  }
-  await collect(p.stream(p.getModels()[0]!, { ...CTX, tools: [{ name: "t", description: "d", input_schema: { type: "object", properties: {} } }] }, { apiKey: "k" }));
-  const body = calls[0]!.body as Record<string, unknown>;
-  expect(body["model"]).toBe("gpt-5.6-sol");
-  expect(body["reasoning_effort"]).toBe("none");
-  expect(Object.hasOwn(body, "max_tokens")).toBe(false);
-  // 4.1 是原生非推理模型：不带 reasoning_effort，`max_tokens` 照发
   const legacy = p.getModels().find((m) => m.id === "gpt-4.1")!;
-  await collect(p.stream(legacy, CTX, { apiKey: "k" }));
-  const body41 = calls[1]!.body as Record<string, unknown>;
+  expect(legacy.api).toBe(OPENAI_COMPLETIONS_API);
+  await collect(p.stream(legacy, { ...CTX, tools: [{ name: "t", description: "d", input_schema: { type: "object", properties: {} } }] }, { apiKey: "k" }));
+  expect(calls[0]!.url).toBe("https://api.openai.com/v1/chat/completions");
+  const body41 = calls[0]!.body as Record<string, unknown>;
   expect(Object.hasOwn(body41, "reasoning_effort")).toBe(false);
   expect(body41["max_tokens"]).toBe(32_768);
 });

@@ -61,6 +61,8 @@ export {
 export type { OpenAiDialectOptions, BuiltinProviderOptions } from "./provider/openai.ts";
 export { anthropicDialect, anthropicProvider, ANTHROPIC_MESSAGES_API } from "./provider/anthropic.ts";
 export type { AnthropicDialectOptions } from "./provider/anthropic.ts";
+export { openaiResponsesDialect, OPENAI_RESPONSES_API } from "./provider/openai-responses.ts";
+export type { OpenAiResponsesDialectOptions } from "./provider/openai-responses.ts";
 export type {
   Credential,
   CredentialStore,
