@@ -19,7 +19,7 @@ import { OBSERVATION_BLOB_REFS, type ObservationBlobRef, type ObservationValue }
 
 /** 正文是纯文本。 */
 export const BLOB_TEXT = "text/plain";
-/** 正文是一个 JSON 值（canonical：键排序，同一个值同一个 digest）。 */
+/** 正文是一个 JSON 值（`JSON.stringify` 原样，保留键序；同一个值键序不同是两份正文）。 */
 export const BLOB_JSON = "application/json";
 
 /** 写入端隔多久重写一次同一份正文（刷新 `writtenAt`）。 */
@@ -48,11 +48,11 @@ export function textBlob(text: string): EncodedBlob {
 }
 
 /**
- * JSON 正文：先按 `JSON.stringify` 的规则取值（丢 `undefined` 字段、非有限数成 null），再写成 canonical JSON。
- * 读回来 `JSON.parse` 就是那个值。
+ * JSON 正文：`JSON.stringify` 原样写（丢 `undefined` 字段、非有限数成 null），**不排键**。读回来 `JSON.parse`
+ * 就是那个值、键序也相同——方言按字段序列化，键序不同送出去的字节就不同，`content` 档要逐字节还原送进模型的东西。
  */
 export function jsonBlob(value: unknown): EncodedBlob {
-  return encode(canonicalJson(JSON.parse(JSON.stringify(value)) as ObservationValue), BLOB_JSON);
+  return encode(JSON.stringify(value), BLOB_JSON);
 }
 
 /** 引用列表：正文是 `ObservationBlobRef[]`，读的人按顺序展开。 */

@@ -406,6 +406,10 @@
       "bilingual": false
     },
     {
+      "path": "docs/decisions/implemented/2026-12-07-eval-replay-script.md",
+      "bilingual": false
+    },
+    {
       "path": "docs/decisions/rejected/2026-11-18-extract-correction-rule.md",
       "bilingual": false
     },
