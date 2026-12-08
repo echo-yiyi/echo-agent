@@ -54,6 +54,20 @@ export function notifyPayload(options: StreamOptions | undefined, payload: unkno
   }
 }
 
+/**
+ * 把这次请求的 HTTP 响应交给 `StreamOptions.onResponse`：内建方言在 fetch 拿到响应之后、判状态码之前调一次。
+ * 交的是**没有 body 的副本**（状态码、状态文字、响应头）——body 是方言要读的流，回调读掉它这次请求就坏了；
+ * 克隆一份又会在回调不读时把整段响应堆在内存里。回调抛错被吞掉，与 `notifyPayload` 同一条规矩。
+ */
+export function notifyResponse(options: StreamOptions | undefined, res: Response): void {
+  if (options?.onResponse === undefined) return;
+  try {
+    options.onResponse(new Response(null, { status: res.status, statusText: res.statusText, headers: res.headers }));
+  } catch {
+    // 回调自己的问题（或状态码造不出副本），不影响这次请求
+  }
+}
+
 export function createProviderStreams(dialect: Dialect): ProviderStreams {
   return {
     stream: (model, context, options) => lazyStream(async () => pump(dialect, model, context, options)),

@@ -32,7 +32,7 @@ import type {
   StopReason,
   Usage,
 } from "../messages.ts";
-import { notifyPayload, type Dialect } from "./dialect.ts";
+import { notifyPayload, notifyResponse, type Dialect } from "./dialect.ts";
 import {
   IdleWatch,
   STREAM_IDLE_TIMEOUT_MS,
@@ -129,6 +129,7 @@ export function openaiResponsesDialect(opts: OpenAiResponsesDialectOptions): Dia
         return;
       }
 
+      notifyResponse(options, res);
       if (!res.ok) {
         yield { type: "error", error: await classifyHttp(res) };
         return;

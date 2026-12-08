@@ -29,7 +29,7 @@ import type {
   ThinkingBlock,
   Usage,
 } from "../messages.ts";
-import { createProviderStreams, notifyPayload, type Dialect } from "./dialect.ts";
+import { createProviderStreams, notifyPayload, notifyResponse, type Dialect } from "./dialect.ts";
 import { createProvider } from "./models.ts";
 import { OPENAI_RESPONSES_API, openaiResponsesDialect } from "./openai-responses.ts";
 import type { Model, Provider, ProviderAuth, StreamOptions, ThinkingLevel } from "./types.ts";
@@ -131,6 +131,7 @@ export function openAiDialect(opts: OpenAiDialectOptions): Dialect {
         return;
       }
 
+      notifyResponse(options, res);
       if (!res.ok) {
         yield { type: "error", error: await classifyHttp(res) };
         return;
