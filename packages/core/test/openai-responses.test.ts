@@ -1,6 +1,6 @@
 // OpenAI Responses 方言 + openai provider 里走它的那几款的契约门。
 // 全程假 fetch（喂 SSE 字符串），零网络、零 key。**它证明的是请求体长什么样、流翻译得对不对，证明不了真端点接受它**
-// ——本机没有 OpenAI 的 key，这个方言没有对着真端点跑过。
+// ——真端点的证据是 2026-12-08 那一轮真 key 实测（决策记录 2026-12-07-openai-responses-dialect）；实测抓到的线上形状照抄成了这里的夹具。
 
 import { test, expect, jest } from "bun:test";
 import { openaiResponsesDialect, OPENAI_RESPONSES_API } from "../src/provider/openai-responses.ts";
@@ -282,13 +282,45 @@ test("流里的 error 事件按 code 分：限流、server_error 可重试，con
     ["rate_limit_exceeded", "rate_limit", true],
     ["server_error", "server", true],
     ["context_length_exceeded", "context_overflow", false],
-    ["insufficient_quota", "protocol", false],
+    ["insufficient_quota", "rate_limit", false],
     ["ERR_SOMETHING", "protocol", false],
   ];
   for (const [code, expected, retryable] of cases) {
     const f = fakeFetch(() => new Response(sse([created, added(0, message()), textDelta(0, "写"), { type: "error", code, message: "boom", param: null } as never])));
     expect((await collect(dialect(f.fn).request(SOL, CTX, {}))).at(-1)).toMatchObject({ type: "error", error: { code: expected, retryable } });
   }
+});
+
+test("流里的 error 事件，真端点的形状（字段包在 error 里，2026-12-08 实测抓到的原样）：原因与错误码进报错文本，按里面那层的 code 归类；文档写的顶层形状照样认", async () => {
+  // 余额用完：实测时流里先来这个 error 事件、再来 response.failed
+  const exhausted = {
+    type: "error",
+    sequence_number: 2,
+    error: {
+      message: "You have no credits remaining. Add credits to continue using the API at https://platform.openai.com/settings/organization/billing/.",
+      type: "insufficient_quota",
+      param: null,
+      code: "credit_balance_exhausted",
+    },
+  };
+  const f = fakeFetch(() => new Response(sse([created, exhausted, failed({ code: "credit_balance_exhausted", message: "You have no credits remaining." })])));
+  const err = errorOf(await collect(dialect(f.fn).request(SOL, CTX, {})));
+  // 余额用完：不重试的限流（与 Anthropic 月度消费上限同一处理，用户 2026-12-08 拍板）
+  expect(err).toMatchObject({ source: "provider", code: "rate_limit", retryable: false });
+  expect(err.message).toContain("credit_balance_exhausted");
+  expect(err.message).toContain("You have no credits remaining");
+
+  // 里面那层的 code 决定归类：限流可重试
+  const limited = fakeFetch(() => new Response(sse([created, { type: "error", sequence_number: 2, error: { type: "requests", code: "rate_limit_exceeded", message: "slow down", param: null } }])));
+  const limitedErr = errorOf(await collect(dialect(limited.fn).request(SOL, CTX, {})));
+  expect(limitedErr).toMatchObject({ code: "rate_limit", retryable: true });
+  expect(limitedErr.message).toContain("slow down");
+
+  // 文档写的顶层形状
+  const flat = fakeFetch(() => new Response(sse([created, { type: "error", code: "server_error", message: "boom", param: null }])));
+  const flatErr = errorOf(await collect(dialect(flat.fn).request(SOL, CTX, {})));
+  expect(flatErr).toMatchObject({ code: "server", retryable: true });
+  expect(flatErr.message).toContain("boom");
 });
 
 test("不认识的条目（服务端工具之类）整个跳过，不打断后面的正文；没有 added 的裸 text delta 也收；不可解析的 SSE 段告警跳过", async () => {
@@ -366,6 +398,41 @@ test("请求：POST {baseUrl}/responses，Bearer 鉴权；store:false + 带回�
     ],
   });
   for (const banned of ["previous_response_id", "prompt_cache_key", "temperature", "tool_choice", "messages"]) expect(body).not.toHaveProperty(banned);
+});
+
+test("别家的工具调用 id 收成这家认的样子（[A-Za-z0-9_-]，至多 64 个字符；实测 65 个就 400）：调用与结果两头同一个值，配对不散；自家的 call_… 原样", async () => {
+  const { fn, calls } = fakeFetch(okSse);
+  const long = `toolu_01.call:${"x".repeat(70)}`; // 84 个字符：实测时被拒的那个
+  const ctx: Context = {
+    systemPrompt: null,
+    tools: [],
+    messages: [
+      { role: "user", content: [{ type: "text", text: "查一下" }] },
+      {
+        role: "assistant",
+        content: [
+          { type: "tool_use", id: long, name: "lookup", input: {} },
+          { type: "tool_use", id: "functions.lookup:1", name: "lookup", input: {} },
+          { type: "tool_use", id: "call_abc", name: "lookup", input: {} },
+        ],
+      },
+      {
+        role: "user",
+        content: [
+          { type: "tool_result", tool_use_id: long, content: "a", is_error: false },
+          { type: "tool_result", tool_use_id: "functions.lookup:1", content: "b", is_error: false },
+          { type: "tool_result", tool_use_id: "call_abc", content: "c", is_error: false },
+        ],
+      },
+    ],
+  };
+  await collect(dialect(fn).request(SOL, ctx, {}));
+  const input = calls[0]!.body.input as { type?: string; call_id?: string }[];
+  const callIds = input.filter((i) => i.type === "function_call").map((i) => i.call_id);
+  const outputIds = input.filter((i) => i.type === "function_call_output").map((i) => i.call_id);
+  expect(callIds).toEqual([`toolu_01_call_${"x".repeat(50)}`, "functions_lookup_1", "call_abc"]);
+  expect(outputIds).toEqual(callIds);
+  for (const id of callIds) expect(id).toMatch(/^[A-Za-z0-9_-]{1,64}$/);
 });
 
 test("thinkingLevel → reasoning：三款 × 六档照目录的档位表（minimal 按 low），每档都带 summary；不选档位只发 summary；off 发 effort none（真关）", async () => {

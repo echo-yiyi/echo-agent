@@ -41,6 +41,19 @@ export interface Dialect {
   classifyError?(e: unknown): AgentError | null;
 }
 
+/**
+ * 把这次请求的请求体交给 `StreamOptions.onPayload`。内建方言在请求体序列化之后、发出之前调一次。
+ * **回调抛错被吞掉**：它是给调用方看的口子，不许让请求多一种失败。
+ */
+export function notifyPayload(options: StreamOptions | undefined, payload: unknown): void {
+  if (options?.onPayload === undefined) return;
+  try {
+    options.onPayload(payload);
+  } catch {
+    // 回调自己的问题，不影响这次请求
+  }
+}
+
 export function createProviderStreams(dialect: Dialect): ProviderStreams {
   return {
     stream: (model, context, options) => lazyStream(async () => pump(dialect, model, context, options)),

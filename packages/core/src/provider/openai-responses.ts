@@ -16,8 +16,8 @@
 //   · 没有 finish_reason：收尾看终结事件（`response.completed` / `response.incomplete` / `response.failed`，见 `Turn.feed`）。
 //
 // 线上形状的依据：OpenAI 官方文档（developers.openai.com：Responses 的 create 与 streaming events 参考、function calling、
-// reasoning 指南、各模型页），2026-12 的版本。**没有对着真端点跑过**（本机没有 OpenAI 的 key）：
-// 假 fetch 只能证明请求体长什么样、流翻译得对不对，证明不了端点接受它（见决策记录 2026-12-07-openai-responses-dialect 的「没验证的」）。
+// reasoning 指南、各模型页），2026-12 的版本；2026-12-08 用真 key 跑过一轮，验过的与没验到的见决策记录
+// 2026-12-07-openai-responses-dialect 的「真 key 实测」。实测与文档不符的两处已按实测改：流里 `error` 事件的字段位置、`call_id` 的 64 字符上限。
 
 import { agentError, errText, type AgentError } from "../errors.ts";
 import type { ProviderEvent } from "../events.ts";
@@ -32,7 +32,7 @@ import type {
   StopReason,
   Usage,
 } from "../messages.ts";
-import type { Dialect } from "./dialect.ts";
+import { notifyPayload, type Dialect } from "./dialect.ts";
 import {
   IdleWatch,
   STREAM_IDLE_TIMEOUT_MS,
@@ -43,6 +43,7 @@ import {
   isSameOrigin,
   parseArgs,
   sseLines,
+  toolCallId,
 } from "./openai.ts";
 import type { Model, StreamOptions, ThinkingLevel } from "./types.ts";
 
@@ -86,7 +87,7 @@ export type OpenAiResponsesDialectOptions = {
 /**
  * OpenAI Responses 方言：把 `Context` 发成 `POST /responses`（流式、`store: false`），把 SSE 翻成 `ProviderEvent`。
  * 过 `createProviderStreams` 变成 `ProviderStreams`；内建的 `openaiProvider()` 把 GPT-5.6 三款交给它。
- * **没有对着真端点跑过**（文件头同一句）。
+ * 2026-12-08 用真 key 跑过一轮（文件头同一句）。
  */
 export function openaiResponsesDialect(opts: OpenAiResponsesDialectOptions): Dialect {
   const doFetch = opts.fetchFn ?? fetch;
@@ -97,13 +98,16 @@ export function openaiResponsesDialect(opts: OpenAiResponsesDialectOptions): Dia
 
     async *request(model: Model, context: Context, options?: StreamOptions): AsyncIterable<ProviderEvent> {
       // 请求体在 fetch 之前成形：构造失败是本地的确定性错误，不是传输故障——不可重试
+      let request: Record<string, unknown>;
       let body: string;
       try {
-        body = JSON.stringify(buildRequest(model, context, options?.thinkingLevel));
+        request = buildRequest(model, context, options?.thinkingLevel);
+        body = JSON.stringify(request);
       } catch (e) {
         yield { type: "error", error: agentError("provider", "internal", `构造请求体失败：${errText(e)}`, false) };
         return;
       }
+      notifyPayload(options, request);
 
       const idle = new IdleWatch(STREAM_IDLE_TIMEOUT_MS, options?.signal);
       let res: Response;
@@ -150,7 +154,7 @@ export function openaiResponsesDialect(opts: OpenAiResponsesDialectOptions): Dia
           }
           // 流开始之后的故障是流里的事件，HTTP 状态已经是 200 了：`error` 是传输层的，`response.failed` 是这次生成失败
           if (event.type === "error") {
-            yield { type: "error", error: classifyStreamError({ code: event.code ?? null, message: event.message ?? null }) };
+            yield { type: "error", error: classifyErrorEvent(event) };
             return;
           }
           if (event.type === "response.failed") {
@@ -230,8 +234,8 @@ function assistantItems(blocks: readonly ProviderBlock[], model: Model): WireIte
       out.push({ role: "assistant", content: b.text });
       lastSpoken = out.length;
     } else if (b.type === "tool_use") {
-      // `id` 存的就是 `call_id`。条目自己的 `fc_…` id 不存也不发：不发 id 时服务端不拿它去配对推理条目
-      out.push({ type: "function_call", call_id: b.id, name: b.name, arguments: JSON.stringify(b.input ?? {}) });
+      // `id` 存的就是 `call_id`（别家的 id 过 `toolCallId` 收成这家认的样子）。条目自己的 `fc_…` id 不存也不发：不发 id 时服务端不拿它去配对推理条目
+      out.push({ type: "function_call", call_id: toolCallId(b.id), name: b.name, arguments: JSON.stringify(b.input ?? {}) });
       lastSpoken = out.length;
     } else if (b.type === "thinking") {
       // 回放要两个条件：同源（三元组全等，没有 origin 的老会话按跨源）、签名是本方言存下的推理条目。
@@ -264,7 +268,7 @@ function userItems(blocks: readonly ProviderBlock[], vision: boolean): WireItem[
   const parts: WireItem[] = [];
   for (const b of blocks) {
     if (b.type === "tool_result") {
-      out.push({ type: "function_call_output", call_id: b.tool_use_id, output: toolOutput(b, vision) });
+      out.push({ type: "function_call_output", call_id: toolCallId(b.tool_use_id), output: toolOutput(b, vision) });
     } else if (b.type === "text") {
       if (b.text !== "") parts.push({ type: "input_text", text: b.text });
     } else if (b.type === "image") {
@@ -324,10 +328,13 @@ type StreamEvent = {
   delta?: string;
   arguments?: string;
   response?: WireResponse | null;
-  /** `error` 事件的两个字段。 */
+  /** `error` 事件：实测（2026-12-08）字段包在 `error` 里；参考文档写在顶层（`code` / `message`）。两种都认，见 `classifyErrorEvent`。 */
+  error?: WireError | null;
   code?: string | null;
   message?: string | null;
 };
+
+type WireError = { type?: string | null; code?: string | null; message?: string | null };
 
 type OpenBlock =
   | { kind: "text"; index: number | undefined; buf: string }
@@ -601,6 +608,21 @@ class Turn {
 function incompleteError(reason: string | null | undefined): AgentError {
   if (reason === "content_filter") return agentError("provider", "content_filter", "上游以 response.incomplete 收尾（content_filter）：输出被内容安全过滤拦下", false);
   return agentError("provider", "protocol", `上游以 response.incomplete 收尾（${reason ?? "没给原因"}）：回复不完整`, false);
+}
+
+/**
+ * 流里的 `error` 事件。真端点把 `type` / `code` / `message` 包在 `error` 里（实测，2026-12-08：余额用完时是
+ * `{"type":"error","error":{"type":"insufficient_quota","code":"credit_balance_exhausted","message":"You have no credits remaining…"}}`），
+ * 参考文档写在事件顶层——先认里面那层，没有再退到顶层。只读顶层时原因整个丢掉，用户只看到一句没有内容的「上游在流中报错」。
+ * 归类与 OpenAI 兼容方言流里的错误同一套规则（`classifyStreamError`）。
+ */
+function classifyErrorEvent(event: StreamEvent): AgentError {
+  const inner = event.error ?? null;
+  const type = inner?.type ?? null;
+  const code = inner?.code ?? event.code ?? null;
+  const detail = inner?.message ?? event.message ?? null;
+  const label = code ?? type ?? "没有错误码";
+  return classifyStreamError({ type, code, message: `上游在流中报错（${label}）：${detail ?? "没有说明"}` });
 }
 
 /** `response.failed`：明说过不了审核的码 → content_filter；其余按流里 `error` 段的同一套规则（`server_error` 可重试、限流、撞窗……）。 */
