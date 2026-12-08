@@ -128,7 +128,7 @@
 
 Sequencer 的契约没变：一批几个 run 的记录与 RunIndex 在同一个批文件里，一次 rename 同时可见；批文件已存在且逐字相同是幂等重提，不同是 corruption；head 与 RunIndex 的 CAS 对的是写入端内存里的值（每个进程的 runtimeId 是新的，只写自己的批文件、自己 run 的 `runs/`、自己的 `heads/`，与别的进程不相交，所以不需要 lease）。派生文件的写入顺序是约定：**先 `runs/`、后 `heads/`**——过期靠它判断批文件能不能删。
 
-**正文怎么写**（[blobs.ts](../../packages/core/src/observability/blobs.ts#symbol=BlobWriter) 头注）：只在观测线程里写，**写完 blob 才把引用它的记录交给 Sequencer**——提交了的记录不指向不存在的文件；写不成就是这条记录的 hole + gap。`mediaType` 说怎么读：`text/plain` 是原文，`application/json` 是 canonical JSON，[`OBSERVATION_BLOB_REFS`](../../packages/core/src/observability/types.ts#symbol=OBSERVATION_BLOB_REFS) 是一份引用列表（按顺序展开）。`context.built` 的 `content` 是 `{ system, view, tools }` 三个引用：视图每 64 条消息一块、块再成列表——transcript 只增，前面的块不变也不重写，记录里始终只有一个引用。同一个 runtime 对同一份正文一小时内只写一次，过了一小时再被引用就重写（刷新 `writtenAt`，清扫看它）。正文与批文件一样经主线程的 `StorageDir` 落盘：`content` 档主线程多做的 I/O 与本次新增的正文同量级，不随上下文总长增长。
+**正文怎么写**（[blobs.ts](../../packages/core/src/observability/blobs.ts#symbol=BlobWriter) 头注）：只在观测线程里写，**写完 blob 才把引用它的记录交给 Sequencer**——提交了的记录不指向不存在的文件；写不成就是这条记录的 hole + gap。`mediaType` 说怎么读：`text/plain` 是原文，`application/json` 是 `JSON.stringify` 原样写出的 JSON（保留键序：方言按字段序列化，键序变了送出去的字节就变了），[`OBSERVATION_BLOB_REFS`](../../packages/core/src/observability/types.ts#symbol=OBSERVATION_BLOB_REFS) 是一份引用列表（按顺序展开）。`context.built` 的 `content` 是 `{ system, view, tools }` 三个引用：视图每 64 条消息一块、块再成列表——transcript 只增，前面的块不变也不重写，记录里始终只有一个引用。同一个 runtime 对同一份正文一小时内只写一次，过了一小时再被引用就重写（刷新 `writtenAt`，清扫看它）。正文与批文件一样经主线程的 `StorageDir` 落盘：`content` 档主线程多做的 I/O 与本次新增的正文同量级，不随上下文总长增长。
 
 **什么时候开始写**：runtime 第一次有 `run.accepted` 或第一次被读才打开写入端（读或建 `key.json`）；之前事实只进 ring（有界，满了记缺口）。收摊时从没开始写的 runtime 直接丢：一句话都没说过的会话，状态根会被整个删掉，不能有迟到的文件把目录建回来（删之前主线程先同步关掉这个 runtime 的存储闸）。派生文件没写成时下一次提交补上；进程在两者之间退出，那几个 run 就列不出来——不做崩溃恢复。
 

@@ -1,5 +1,5 @@
 // 正文存储（观测白盒化 §4，A2）：`content` 档把送进模型的东西存成 blob，记录里只放引用。
-//   · 重建：只凭账本 + blob 还原每次调模型的 `{ systemPrompt, messages, tools }`，与 provider 真正收到的逐项深相等；
+//   · 重建：只凭账本 + blob 还原每次调模型的 `{ systemPrompt, messages, tools }`，与 provider 真正收到的逐字节相同（键序也一样）；
 //   · 先写 blob、后提交引用它的批：提交了的记录不指向不存在的文件；
 //   · `metadata` 档一个 blob 都不写；
 //   · 同一份正文只存一份、只写一次（到了重写间隔才重写，刷新清扫看的 writtenAt）；
@@ -141,7 +141,7 @@ test("readBlob：文件不在返回 null（正文已不在，不是 corruption�
   const dir = new InMemoryDir();
   const reader = new DocumentObservationReader(dir, "(test)");
   const blob = jsonBlob({ b: 1, a: [1, 2] });
-  expect(blob.text).toBe('{"a":[1,2],"b":1}'); // canonical：键排序
+  expect(blob.text).toBe('{"b":1,"a":[1,2]}'); // 保留键序：读回来与写进去的逐字节相同
   expect(await reader.readBlob(blob.ref)).toBeNull();
   await dir.write(`observability/blobs/${blob.ref.digest}.json`, JSON.stringify({ schemaVersion: 1, writtenAt: 1, text: blob.text }));
   expect(await reader.readBlob(blob.ref)).toBe(blob.text);
@@ -213,7 +213,7 @@ async function recordsOf(echo: Echo, runId: string): Promise<readonly Observatio
   return lookup.observation.records;
 }
 
-/** 一次 run 的 context.built 逐条还原，与截下的请求逐项深相等。 */
+/** 一次 run 的 context.built 逐条还原，与截下的请求逐字节相同：`toEqual` 不计键序，所以另比一次序列化后的文本。 */
 async function expectReconstructs(read: (ref: ObservationBlobRef) => Promise<string | null>, built: readonly ObservationEnvelope[], requests: readonly Context[]): Promise<void> {
   expect(built).toHaveLength(requests.length);
   for (let i = 0; i < built.length; i++) {
@@ -224,6 +224,8 @@ async function expectReconstructs(read: (ref: ObservationBlobRef) => Promise<str
     expect(restored!.systemPrompt).toBe(sent.systemPrompt ?? null);
     expect(defaultConvertToLlm(restored!.view)).toEqual(sent.messages);
     expect(restored!.tools).toEqual(sent.tools);
+    expect(JSON.stringify(defaultConvertToLlm(restored!.view))).toBe(JSON.stringify(sent.messages));
+    expect(JSON.stringify(restored!.tools)).toBe(JSON.stringify(sent.tools));
   }
 }
 
