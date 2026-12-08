@@ -89,6 +89,8 @@ export type McpServer = {
   connectingGeneration?: number;
   /** 被另起的新连接顶替掉的旧代连接：它们自己会作废并关掉 client，收摊要等它们落定。 */
   superseded?: Promise<unknown>;
+  /** 每次在途连接（含被顶替的旧代）的取消开关：收摊一起拉下，它们当场作废、关掉自己的 transport，不耗到连接上限。 */
+  connectAborts?: Set<AbortController>;
   /**
    * 在途的 resync：清单变更通知可能连着来，而 JSON-RPC 响应允许乱序返回——两次 `tools/list` 并发时，
    * 先回的可能是后发那次，旧结果会覆盖新结果。串行跑，配下面的 dirty 位。

@@ -1,6 +1,6 @@
 # MCP 客户端独立成包：`@echo-agent/mcp` 实现 core 的 `AgentMcpPort`，命令行从设置文件接服务器
 
-> 状态:implemented · 提出 2026-12-07 · 拍板 2026-12-07（用户批准实现方案，经主会话转达；「待拍板」两条是实现时补的细化，未经用户确认）· 实现 2026-12-07 · 落地 `packages/mcp/`、`packages/base/src/settings.ts` / `cli.ts`、`scripts/release.ts`、`test/distribution-gate.test.ts`
+> 状态:implemented · 提出 2026-12-07 · 拍板 2026-12-07（用户批准实现方案，经主会话转达；实现时补的三条细化见「实现时补的细化」，2026-12-07 用户拍板）· 实现 2026-12-07 · 落地 `packages/mcp/`、`packages/base/src/settings.ts` / `cli.ts`、`scripts/release.ts`、`test/distribution-gate.test.ts`
 
 **给谁看**：要让 agent 用上 MCP 服务器工具的人（产品方、命令行使用者），和改 MCP 接线的人。假设已知 core 的 MCP 端口（[`AgentMcpPort`](../../../packages/core/src/mcp/port.ts#symbol=AgentMcpPort)）与 [工具独立成包](2026-11-15-tools-package.md) 定下的依赖方向。
 
@@ -38,17 +38,20 @@
 - 不给命令行加管理 MCP 的子命令或界面：改设置文件、重开会话。
 - 不改 core 的端口形状，core 这边只改了注释。
 
-## 待拍板
+## 实现时补的细化
 
-- **管道形态与 `--serve` 先连后跑**（决定第 7 条后半）：方案原文只说三处都 `connectAll()`。管道只跑一轮，后台连的话那一轮模型多半看不到 MCP 工具，所以实现成等连完再交 prompt。`--serve` 被叫醒就是为了处理 inbox 里那条消息，理由相同，代码审查后也改成先连完再吃 inbox。两者最坏都多等一个 `connectTimeoutMs`（各台并发连）。
+方案原文没写、实现时补的。前两条原列「待拍板」，2026-12-07 用户说「按推荐来」接受现状；第三条是代码审查后用户当天拍板改的。
+
+- **管道形态与 `--serve` 先连后跑**（决定第 7 条后半）：方案原文只说三处都 `connectAll()`。管道只跑一轮，后台连的话那一轮模型多半看不到 MCP 工具，所以实现成等连完再交 prompt。`--serve` 被叫醒就是为了处理 inbox 里那条消息，理由相同，代码审查后也改成先连完再吃 inbox。两者最坏都多等一个 `connectTimeoutMs`（各台并发连）；等的时候 Ctrl-C 当场不等。
 - **产品自带端口又配了服务器 → 启动失败**：产品 preset 已经给了 `agent.mcp`，设置文件里又有 `mcpServers` 时，[`echoOptions`](../../../packages/base/src/cli.ts#symbol=echoOptions) 抛错说清楚，不静默丢掉哪一边。目前没有产品自带端口。
+- **收摊不等在途连接耗到上限**（[`disposeMcp`](../../../packages/mcp/src/harness.ts#symbol=disposeMcp)）：原来收摊先等在途连接自己落定，管道形态卡在一台不回话的服务器上时 Ctrl-C 要等约 20 秒才退。现在每次连接带一个取消开关，握手与拉清单都跟它赛跑；收摊拉下全部开关（含被顶替的旧代），各连接当场作废、关掉自己的 client 与 transport，收摊等它们关完再返回——「不留孤儿子进程」照旧成立。实测（真实进程，`sleep 777` 当服务器）：SIGINT 到退出 20.7 秒 → 2.07 秒，子进程已结束。
 
 ## 已知代价
 
 - 多一个发布包：发布顺序、分发门、版本锁步各多一项。它在 npm 上还不存在，第一次发版前要先发 `0.0.0` 占位、再配 trusted publishing（见 release skill）。
 - base 静态依赖它，所以装任何产品都会装上 MCP SDK 与它的 7 个依赖，哪怕没配服务器。只是不配就不加载。
 - 设置文件里 `mcpServers` 写错时，整份设置按没有处理；之后命令行自己写一次设置（切模型、记住信任的工作区），会只写回读得懂的那份，手写的 `mcpServers` 跟着丢。这是既有的整份取舍，没为这个键开例外。
-- 收摊先等在途的连接落定（防孤儿子进程），一台卡住的服务器最多让退出多等一个 `connectTimeoutMs`。
+- 收摊时关 stdio 服务器走 SDK 的关法：先关它的 stdin、等约 2 秒，还没退再发 SIGTERM。读到 stdin 结束也不退的服务器会让退出多等这 2 秒；正常的 MCP 服务器读到 stdin 结束就退。
 
 ## 验收
 
@@ -57,4 +60,5 @@
 - [经 `createEcho` 的整条路](../../../packages/mcp/test/mcp.test.ts#test=createecho-agent-mcp-statemcp-跟着连接变延迟工具经-toolsearch-取到后真被调用echostop-关掉连接)：`state.mcp` 跟着连接变，延迟工具经 `tool_search` 取到后真被调用，`echo.stop()` 关掉连接。
 - 设置：[读回与写回不丢](../../../packages/base/test/settings.test.ts#test=mcp-服务器2026-12-07stdio-与-http-两种可带-type手写进文件读得回切模型写回时整条不丢条目里认不出的键也留着)、[形状不对给口信](../../../packages/base/test/settings.test.ts#test=mcp-服务器形状不对口信点名哪一台哪里不对-空缺省不抛)。
 - 命令行：[没配不造端口](../../../packages/base/test/mcp-wiring.test.ts#test=mcpport没配或配了个空表-不造端口)；[管道形态先连后跑](../../../packages/cli/test/cli.test.ts#test=bin管道形态-settingsjson-里配了-mcpservers-连完才交-prompt第一次模型请求里-toolsearch-已列出-mcp-工具连不上的在-stderr-说一行不改退出码2026-12-07)——把等待去掉，这条就红（实现时实测过）；[`--serve` 先连后吃 inbox](../../../packages/cli/test/cli.test.ts#test=bin--serve-配了-mcpservers-先连完才吃-inbox被叫醒处理的那条消息第一次模型请求里-toolsearch-已列出-mcp-工具)——改之前这条红（实测）。
+- 收摊不等在途连接：[服务器不回握手](../../../packages/mcp/test/mcp.test.ts#test=收摊不等在途连接耗到超时服务器不回握手也当场作废关掉-transport不报连接失败)与[旧代卡在起进程上](../../../packages/mcp/test/mcp.test.ts#test=收摊也收被顶替的旧代连接它卡在起进程上也当场作废关掉不等它不留孤儿子进程)都在 1 秒内返回且 transport 已关——改之前两条都等满连接上限（实测）。
 - 发布脚本的 `ORDER` 与 `packages/` 下的包一一对应（`scripts/release.ts` 的 `checkComplete`）。

@@ -731,22 +731,21 @@ test("被顶替的旧代连接后来失败了：不把新连接的状态改成 d
   await port.dispose();
 });
 
-test("收摊也等被顶替的旧代连接落定：返回时它的 client 已经关了（不留孤儿子进程）", async () => {
+test("收摊也收被顶替的旧代连接：它卡在起进程上也当场作废、关掉，不等它（不留孤儿子进程）", async () => {
   let made = 0;
   let oldClosed = false;
-  let releaseOld!: () => void;
   let oldStarted!: Promise<void>;
   const port = createMcpRuntime({
     fs: {
       create: () => {
         if (made++ > 0) return liveTransport({ tools: ["ping"] });
+        // 永不放行：start() 一直挂着，只能靠收摊作废
         const g = gatedTransport({ tools: ["ping"], onClose: async () => void (oldClosed = true) });
-        releaseOld = g.release;
         oldStarted = g.started;
         return g.transport;
       },
     },
-  });
+  }, { connectTimeoutMs: 3_000 });
   port.attach(bareHost().host);
 
   void port.connect("fs");
@@ -755,15 +754,37 @@ test("收摊也等被顶替的旧代连接落定：返回时它的 client 已经
   void port.disconnect("fs");
   expect((await port.connect("fs")).ok).toBe(true);
 
-  let disposed = false;
-  const disposing = port.dispose().then(() => {
-    disposed = true;
-  });
-  await sleep(30);
-  expect(disposed).toBe(false); // 旧代还卡在握手上，收摊得等它
-  releaseOld();
-  await disposing;
+  const started = Date.now();
+  await port.dispose();
+  expect(Date.now() - started).toBeLessThan(1_000); // 不等到连接上限
   expect(oldClosed).toBe(true);
+});
+
+// 2026-12-07 用户拍板：收摊不再干等在途连接到超时（管道形态卡在一台不回话的服务器上时 Ctrl-C 要等约 20 秒）。
+// 作废它、当场关掉它的 transport——关 transport 就结束了 stdio 子进程，「不留孤儿」照样成立。
+test("收摊不等在途连接耗到超时：服务器不回握手也当场作废、关掉 transport，不报连接失败", async () => {
+  let closed = false;
+  const silent: McpTransportLike = {
+    async start() {},
+    async send() {}, // 起来了，但谁也不回
+    async close() {
+      closed = true;
+      silent.onclose?.();
+    },
+  };
+  const port = createMcpRuntime({ fs: { create: () => silent } }, { connectTimeoutMs: 3_000 });
+  const h = bareHost();
+  port.attach(h.host);
+
+  const connecting = port.connect("fs");
+  await sleep(20); // 握手已发出、等不到回音
+  const started = Date.now();
+  await port.dispose();
+  expect(Date.now() - started).toBeLessThan(1_000);
+  expect(closed).toBe(true);
+  expect(await connecting).toEqual({ ok: false, name: "fs", error: "连接期间被取消" });
+  expect(h.reports.map((d) => d.code)).not.toContain("mcp_connect_failed");
+  expect(port.list()[0]?.status).toBe("disconnected");
 });
 
 test("收摊走的断开不给模型投「工具不可用」：agent 已在收摊，那条投递只会被拒成一条假诊断", async () => {

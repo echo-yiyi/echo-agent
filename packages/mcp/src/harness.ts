@@ -6,7 +6,8 @@
 // 三条防线（都是真实的坏序列逼出来的）：
 //   ① **在途去重**：同名并发 connect 会起两个进程，第二个撞名抛错、把第一个已 ready 的连接标成 disconnected——
 //      而它的进程还活着。去重靠 `server.connecting`。
-//   ② **收摊等在途**：connect 到一半 dispose，client 还没进表，子进程就活过了 agent。
+//   ② **收摊收在途**：connect 到一半 dispose，client 还没进表，子进程就活过了 agent。所以收摊先让在途连接当场作废、
+//      各自关掉 transport（stdio 子进程随之结束），等它们关完再返回——不干等它们握手到连接上限。
 //   ③ **generation 计数**：resync 拿结果期间 disconnect 完成 → 给死服务器重新注册一批工具。
 
 import type { Readable } from "node:stream";
@@ -62,7 +63,7 @@ export function connectMcp(ctx: McpContext, name: string): Promise<McpConnectRes
   // 会在下一个检查点作废（「连接期间被取消」），拿它当这次的结果就等于没重连。
   if (server.connecting !== undefined) {
     if (server.connectingGeneration === server.generation) return server.connecting;
-    // 旧代的那次另起一次顶掉；它自己作废、关掉自己的 client，收摊要等它（`disposeMcp`）
+    // 旧代的那次另起一次顶掉；它自己作废、关掉自己的 client，收摊会拉下它的取消开关并等它关完（`disposeMcp`）
     const old = server.connecting;
     const before = server.superseded;
     server.superseded = Promise.allSettled([old, before]);
@@ -99,8 +100,11 @@ async function doConnect(ctx: McpContext, server: McpServer): Promise<McpConnect
   announce(ctx, name, "connecting");
 
   let client: Client | undefined;
+  /** 收摊拉下它：握手、拉清单两处等待当场让位（见 `disposeMcp`）。 */
+  const abort = new AbortController();
+  (server.connectAborts ??= new Set()).add(abort);
   /** 期间 disconnect / dispose 过、或被另起的连接顶替：这次作废。`stderrTail` 与状态都已归新的那一代，一样不碰。 */
-  const cancelled = (): boolean => server.generation !== generation || !ctx.servers.has(name);
+  const cancelled = (): boolean => abort.signal.aborted || server.generation !== generation || !ctx.servers.has(name);
   try {
     const created = await createTransport(server.config);
     if (cancelled()) {
@@ -120,6 +124,7 @@ async function doConnect(ctx: McpContext, server: McpServer): Promise<McpConnect
       client.connect(created.transport as never, { timeout: opts.connectTimeoutMs }),
       opts.connectTimeoutMs,
       `连接超时（${opts.connectTimeoutMs}ms）`,
+      abort.signal,
     );
 
     // 防线②：await 之后重查——期间可能已被 disconnect / dispose
@@ -133,7 +138,7 @@ async function doConnect(ctx: McpContext, server: McpServer): Promise<McpConnect
     //    server.tools 随即被覆盖成空、连接却报 ok——重连后工具面永久空（「假成功」）。
     // ② 卸得太早也不行：握手成功但 `tools/list` 失败时，旧工具已经删了，模型再点名只会得到「未知工具」，
     //    而不是准确的「服务已断开」。所以 listAllTools 抛错时走 catch，旧工具原样保持禁用（原因仍准确）。
-    const defs = await listAllTools(ctx, server, client, opts, Math.max(1, deadline - Date.now()));
+    const defs = await listAllTools(ctx, server, client, opts, Math.max(1, deadline - Date.now()), abort.signal);
     // 拉清单也是一次 await：期间 disconnect 的话，往下走就会以 ready 复活、把工具注册回去，
     // 而 onclose / onerror / resync 的闭包拿的还是这一代的 generation
     if (cancelled()) {
@@ -181,6 +186,8 @@ async function doConnect(ctx: McpContext, server: McpServer): Promise<McpConnect
     ctx.report?.({ code: "mcp_connect_failed", message: `MCP 服务器 '${name}' 连接失败：${detail}` });
     announce(ctx, name, "disconnected");
     return { ok: false, name, error: detail };
+  } finally {
+    server.connectAborts?.delete(abort);
   }
 }
 
@@ -214,10 +221,13 @@ async function disconnect(ctx: McpContext, name: string, tellModel: boolean): Pr
 }
 
 /**
- * 收摊：先等在途连接落定（否则它们完成时会给已收摊的 agent 留下孤儿子进程）——含被顶替掉的旧代连接——
- * 再逐个断开。断开不给模型投消息（见 `disconnect`）。
+ * 收摊：在途连接（含被顶替掉的旧代）**当场作废**——拉下各自的取消开关，它们不再等握手 / 拉清单，
+ * 关掉自己的 client 与 transport（stdio 子进程随之结束）就落定；等它们落定（否则会给已收摊的 agent 留下孤儿子进程），
+ * 再逐个断开。断开不给模型投消息（见 `disconnect`）。不干等到连接上限：管道形态卡在一台不回话的服务器上时，
+ * Ctrl-C 之后的收摊原来要多等一个 `connectTimeoutMs`（2026-12-07 用户拍板改）。
  */
 export async function disposeMcp(ctx: McpContext): Promise<void> {
+  for (const s of ctx.servers.values()) for (const a of s.connectAborts ?? []) a.abort();
   const inFlight = [...ctx.servers.values()].flatMap((s) => [s.connecting, s.superseded]).filter((p) => p !== undefined);
   await Promise.allSettled(inFlight);
   await Promise.allSettled([...ctx.servers.keys()].map((n) => disconnect(ctx, n, false)));
@@ -230,8 +240,8 @@ export async function disposeMcp(ctx: McpContext): Promise<void> {
  * 并把结果写进它的响应缓存——`callTool()` 校验结构化输出读的就是那份。超出单台上限的丢掉并报一条诊断。
  * `timeoutMs` 管整次拉取（含翻页）：连接时是握手剩下的那段，resync 时是一整个连接上限。
  */
-async function listAllTools(ctx: McpContext, server: McpServer, client: Client, opts: Opts, timeoutMs: number): Promise<McpToolDef[]> {
-  const { tools } = await withTimeout(client.listTools(undefined, { timeout: timeoutMs }), timeoutMs, `拉工具清单超时（连接上限 ${opts.connectTimeoutMs}ms）`);
+async function listAllTools(ctx: McpContext, server: McpServer, client: Client, opts: Opts, timeoutMs: number, signal?: AbortSignal): Promise<McpToolDef[]> {
+  const { tools } = await withTimeout(client.listTools(undefined, { timeout: timeoutMs }), timeoutMs, `拉工具清单超时（连接上限 ${opts.connectTimeoutMs}ms）`, signal);
   const defs = tools as unknown as McpToolDef[];
   if (defs.length > opts.maxToolsPerServer) {
     ctx.report?.({
@@ -437,14 +447,28 @@ function announce(ctx: McpContext, name: string, status: McpStatus): void {
   });
 }
 
-function withTimeout<T>(p: Promise<T>, ms: number, message: string): Promise<T> {
+/** 等 `p`，最多 `ms`；`signal` 拉下时当场让位（被等的那件事由调用方自己收拾，比如关掉 transport）。 */
+function withTimeout<T>(p: Promise<T>, ms: number, message: string, signal?: AbortSignal): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  const settle = (): void => {
+    if (timer !== undefined) clearTimeout(timer);
+    if (onAbort !== undefined) signal?.removeEventListener("abort", onAbort);
+  };
   return Promise.race([
-    p.finally(() => {
-      if (timer !== undefined) clearTimeout(timer);
-    }),
+    p.finally(settle),
     new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(message)), ms);
+      timer = setTimeout(() => {
+        settle();
+        reject(new Error(message));
+      }, ms);
+      if (signal === undefined) return;
+      onAbort = () => {
+        settle();
+        reject(new Error("连接期间被取消"));
+      };
+      if (signal.aborted) onAbort();
+      else signal.addEventListener("abort", onAbort, { once: true });
     }),
   ]);
 }
