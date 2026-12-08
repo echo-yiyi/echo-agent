@@ -86,6 +86,10 @@ export type StreamOptions = {
   apiKey?: string;
   headers?: Record<string, string>;
   thinkingLevel?: ThinkingLevel;
+  /**
+   * 看这次请求实际发出的请求体（这家线上的形状，各方言不同）。内建的三个方言在请求体成形之后、发出之前同步调一次，
+   * 重试的每一次各调一次。只供看（调试、评测）：发出的是调用之前序列化好的那份，改这个对象不影响请求；回调抛错被吞掉。
+   */
   onPayload?: (payload: unknown) => void;
   onResponse?: (response: unknown) => void;
 };

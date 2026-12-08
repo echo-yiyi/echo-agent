@@ -28,7 +28,7 @@ import type {
   StopReason,
   Usage,
 } from "../messages.ts";
-import { createProviderStreams, type Dialect } from "./dialect.ts";
+import { createProviderStreams, notifyPayload, type Dialect } from "./dialect.ts";
 import { createProvider } from "./models.ts";
 import {
   ANTHROPIC_KEY_ENV,
@@ -42,6 +42,7 @@ import {
   isSameOrigin,
   parseArgs,
   sseLines,
+  toolCallId,
   type BuiltinProviderOptions,
 } from "./openai.ts";
 import type { Model, Provider, StreamOptions, ThinkingLevel } from "./types.ts";
@@ -110,16 +111,18 @@ export function anthropicDialect(opts: AnthropicDialectOptions): Dialect {
 
     async *request(model: Model, context: Context, options?: StreamOptions): AsyncIterable<ProviderEvent> {
       // 请求体在 fetch 之前成形：构造失败是本地的确定性错误，不是传输故障——不可重试
+      let request: Record<string, unknown>;
       let body: string;
       let bound: boolean;
       try {
-        const request = buildRequest(model, context, options?.thinkingLevel);
+        request = buildRequest(model, context, options?.thinkingLevel);
         bound = hasBlockBinding(request.thinking);
         body = JSON.stringify(request);
       } catch (e) {
         yield { type: "error", error: agentError("provider", "internal", `构造请求体失败：${errText(e)}`, false) };
         return;
       }
+      notifyPayload(options, request);
 
       const idle = new IdleWatch(STREAM_IDLE_TIMEOUT_MS, options?.signal);
       let res: Response;
@@ -250,15 +253,6 @@ function markCacheBreakpoints(body: Record<string, unknown>): void {
   mark(last?.content.findLast((b) => b.type !== "thinking" && b.type !== "redacted_thinking"));
 }
 
-/**
- * 工具调用 id 收成这家认的样子（字母、数字、`_`、`-`，至多 64 个字符）。自家发的 `toolu_…` 原样不动；
- * 换模型续跑时历史里是别家的 id（带 `.`、`:` 的都有），不收就整条请求被拒。`tool_use` 与 `tool_result` 两头用同一个函数，配对不会散。
- * 做法取自 pi 的 `normalizeToolCallId`。
- */
-function toolId(id: string): string {
-  return id.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64);
-}
-
 function imageBlock(img: ImageBlock): WireBlock {
   return { type: "image", source: { type: "base64", media_type: img.mimeType, data: img.data } };
 }
@@ -284,7 +278,7 @@ function assistantBlocks(blocks: readonly ProviderBlock[], model: Model, replayT
       out.push({ type: "text", text: b.text });
       spoke = true;
     } else if (b.type === "tool_use") {
-      out.push({ type: "tool_use", id: toolId(b.id), name: b.name, input: b.input ?? {} });
+      out.push({ type: "tool_use", id: toolCallId(b.id), name: b.name, input: b.input ?? {} });
       spoke = true;
     } else if (b.type === "thinking") {
       // 回放要三个条件：思考开着、同源、有签名。签名是这家续上思考的唯一凭据，没有它的块（流到一半就断的半截思考）
@@ -315,7 +309,7 @@ function userBlocks(blocks: readonly ProviderBlock[], vision: boolean): WireBloc
 
 /** 工具结果：这家有 `is_error` 位，失败不用在正文前加标记；工具带回的图就放在结果块自己的 content 里。 */
 function toolResultBlock(b: ProviderToolResultBlock, vision: boolean): WireBlock {
-  const block: WireBlock = { type: "tool_result", tool_use_id: toolId(b.tool_use_id) };
+  const block: WireBlock = { type: "tool_result", tool_use_id: toolCallId(b.tool_use_id) };
   const images = b.images ?? [];
   if (images.length === 0) {
     if (b.content !== "") block.content = b.content;

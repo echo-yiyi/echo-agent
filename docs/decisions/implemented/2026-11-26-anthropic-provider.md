@@ -29,7 +29,7 @@ core 只有 OpenAI 兼容方言，五家内建 provider 都走它。`Model.api` 
 9. **停止原因**（[`mapStop`](../../../packages/core/src/provider/anthropic.ts#symbol=mapStop)）：`refusal` → 不可重试的 `content_filter`（这一轮的工具不执行）；`model_context_window_exceeded` → `context_overflow`；`pause_turn` 只在用了服务端工具时出现、本方言不发它们，与未知值一样按 `end_turn`（推断：与 OpenAI 兼容方言对未知值的取舍一致）。
 10. **拒答之后不自动换模型**：官方建议缺省带 `fallbacks`。没有开，因为它与本仓三处不合——换模型的那一轮里有一个 `fallback` 块要原位带回，而 [`ContentBlock`](../../../packages/core/src/messages.ts#symbol=ContentBlock) 是闭合的四种，放不下它；回复实际由另一个模型产出、之后约一小时都由它接着答，而定稿的 `model` 与思考块的 `origin` 记的是请求的那个；Haiku 5.5 不收这个参数。
 11. **工具参数不开 `eager_input_streaming`**：开了之后服务端不再校验参数，官方要求客户端在执行前按 schema 校验，本仓的工具层没有统一的校验。代价见「没验证的」。
-12. **工具调用 id 收成这家认的字符集**（[`toolId`](../../../packages/core/src/provider/anthropic.ts#symbol=toolId)）：换模型续跑时历史里是别家的 id。字符集与长度取自 pi 的 `normalizeToolCallId`，没有在官方文档里核到。
+12. **工具调用 id 收成这家认的字符集**（[`toolCallId`](../../../packages/core/src/provider/openai.ts#symbol=toolCallId)；2026-12-08 从本方言挪到 `openai.ts`、与 Responses 方言共用，行为不变）：换模型续跑时历史里是别家的 id。字符集与长度取自 pi 的 `normalizeToolCallId`，没有在官方文档里核到。
 13. **目录**：`claude-opus-5-5`（缺省）、`claude-sonnet-5-5`、`claude-haiku-5-5`，各 1M 上下文、128K 输出上限。`max_tokens` 是这个接口的必填项，取输出上限；目录没给上限的模型用 [`DEFAULT_MAX_TOKENS`](../../../packages/core/src/provider/anthropic.ts#symbol=DEFAULT_MAX_TOKENS)。Haiku 5.5 收图是推断（官方模型表没有单列这一项）。不填 `cost`：别的内建 provider 都没填，Haiku 5.5 的分段价 `ModelCost` 也表达不了。
 14. **CLI**：`--provider anthropic`（[`ProviderName`](../../../packages/base/src/cli.ts#symbol=ProviderName) 多一个成员）。
 

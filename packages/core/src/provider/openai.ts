@@ -29,7 +29,7 @@ import type {
   ThinkingBlock,
   Usage,
 } from "../messages.ts";
-import { createProviderStreams, type Dialect } from "./dialect.ts";
+import { createProviderStreams, notifyPayload, type Dialect } from "./dialect.ts";
 import { createProvider } from "./models.ts";
 import { OPENAI_RESPONSES_API, openaiResponsesDialect } from "./openai-responses.ts";
 import type { Model, Provider, ProviderAuth, StreamOptions, ThinkingLevel } from "./types.ts";
@@ -99,13 +99,16 @@ export function openAiDialect(opts: OpenAiDialectOptions): Dialect {
 
     async *request(model: Model, context: Context, options?: StreamOptions): AsyncIterable<ProviderEvent> {
       // 请求体在 fetch 之前成形：构造失败是本地的确定性错误（同样的输入每次都一样），不是传输故障——不可重试
+      let request: Record<string, unknown>;
       let body: string;
       try {
-        body = JSON.stringify(buildRequest(model, context, opts.alwaysSendReasoningField === true, options?.thinkingLevel));
+        request = buildRequest(model, context, opts.alwaysSendReasoningField === true, options?.thinkingLevel);
+        body = JSON.stringify(request);
       } catch (e) {
         yield { type: "error", error: agentError("provider", "internal", `构造请求体失败：${errText(e)}`, false) };
         return;
       }
+      notifyPayload(options, request);
 
       const idle = new IdleWatch(STREAM_IDLE_TIMEOUT_MS, options?.signal);
       let res: Response;
@@ -213,6 +216,16 @@ function buildRequest(model: Model, context: Context, alwaysSendReasoningField: 
 export function isSameOrigin(origin: ThinkingBlock["origin"], model: Model): boolean {
   if (origin === undefined) return false;
   return origin.provider === model.provider && origin.api === model.api && origin.model === model.id;
+}
+
+/**
+ * 工具调用 id 收成字母、数字、`_`、`-`，至多 64 个字符。Anthropic 与 OpenAI Responses 两个方言发 id 时都过它：
+ * 换模型续跑时历史里是别家的 id（带 `.`、`:` 的都有，长度也不一），Responses 实测 65 个字符就整条请求 400（2026-12-08）。
+ * 两家自己发的 `toolu_…` / `call_…` 本来就合规，原样不动；调用与结果两头用同一个函数，配对不会散。
+ * 做法取自 pi 的 `normalizeToolCallId`。
+ */
+export function toolCallId(id: string): string {
+  return id.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64);
 }
 
 /** 一条消息里多个 text 块拼成一个字符串时的分隔：块与块之间本来就隔着思考或工具调用，不能首尾相粘。 */
@@ -894,7 +907,7 @@ const GPT_5_6_LEVELS = Object.freeze({
  * Chat Completions does not support tool calling with `reasoning_effort` values other than `none`」），本仓每个请求都带工具，
  * 只能把推理关掉当非推理模型用。三款的数按官方模型页（2026-12-07 核过）：1,050,000 上下文（其中输入至多 922,000）、
  * 128,000 输出上限（含推理 token，方言发成 `max_output_tokens`），收图。
- * **Responses 方言没有对着真端点跑过**（本机没有 OpenAI 的 key），只有假 fetch 的测试——见 `openai-responses.ts` 文件头。
+ * Responses 方言 2026-12-08 用真 key 跑过一轮（三款各档位的请求体都被接受）；验到与没验到的见 `openai-responses.ts` 文件头。
  *
  * `gpt-4.1` / `gpt-4.1-mini` 留在 Chat Completions：原生非推理模型、`max_tokens` 原生可用。
  * `gpt-4o` / `gpt-4o-mini` 摘掉：2024 的一代，已被 4.1-mini / 5.6 Luna 覆盖，且 `gpt-4o-2024-05-13`
