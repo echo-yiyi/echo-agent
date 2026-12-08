@@ -1,6 +1,6 @@
 {
   "name": "@echo-agent/mcp",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "license": "MIT",
   "type": "module",
   "description": "Echo's MCP client: connects MCP servers over stdio or Streamable HTTP and registers their tools on the agent. Implements the AgentMcpPort that @echo-agent/core defines. Requires Bun.",
