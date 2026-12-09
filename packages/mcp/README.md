@@ -4,8 +4,8 @@ Echo's MCP client: it connects Model Context Protocol servers and registers thei
 agent. It implements the `AgentMcpPort` that `@echo-agent/core` defines, so core itself carries no
 MCP dependency; this package brings the official SDK, `@modelcontextprotocol/client`.
 
-> **Requires [Bun](https://bun.sh/).** The package entry point is TypeScript source. Node is not
-> supported for this package.
+> **Runs on Bun or Node.** Like `@echo-agent/core`, the package ships compiled JavaScript with type
+> declarations for Node, and Bun resolves the TypeScript source.
 
 > **Status: `0.x`.** Until `1.0`, a minor version may contain breaking changes.
 

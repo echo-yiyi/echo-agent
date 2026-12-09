@@ -19,5 +19,6 @@ id_rsa*
 
 # 构建产物（`bun run build` 出的，`files` 里发布、仓库里不收）
 packages/core/dist/
+packages/mcp/dist/
 *.tgz
 .docs-typecheck/

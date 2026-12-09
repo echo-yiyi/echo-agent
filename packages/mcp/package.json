@@ -3,7 +3,7 @@
   "version": "0.14.0",
   "license": "MIT",
   "type": "module",
-  "description": "Echo's MCP client: connects MCP servers over stdio or Streamable HTTP and registers their tools on the agent. Implements the AgentMcpPort that @echo-agent/core defines. Requires Bun.",
+  "description": "Echo's MCP client: connects MCP servers over stdio or Streamable HTTP and registers their tools on the agent. Implements the AgentMcpPort that @echo-agent/core defines.",
   "dependencies": {
     "@echo-agent/core": "workspace:*",
     "@modelcontextprotocol/client": "2.4.0"
@@ -13,16 +13,22 @@
     "typescript": "^5.5.0"
   },
   "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepack": "bun run build",
     "typecheck": "tsc --noEmit",
     "test": "bun test test"
   },
   "exports": {
     ".": {
-      "bun": "./src/index.ts"
+      "bun": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
     },
     "./package.json": "./package.json"
   },
   "files": [
+    "dist",
     "src",
     "LICENSE",
     "README.md"
@@ -33,8 +39,7 @@
     "llm",
     "llm-agent",
     "mcp",
-    "model-context-protocol",
-    "bun"
+    "model-context-protocol"
   ],
   "repository": {
     "type": "git",
@@ -42,8 +47,5 @@
     "directory": "packages/mcp"
   },
   "homepage": "https://github.com/echo-yiyi/echo-agent#readme",
-  "bugs": "https://github.com/echo-yiyi/echo-agent/issues",
-  "engines": {
-    "bun": ">=1.3.0"
-  }
+  "bugs": "https://github.com/echo-yiyi/echo-agent/issues"
 }
