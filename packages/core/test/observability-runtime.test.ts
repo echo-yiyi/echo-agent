@@ -383,6 +383,11 @@ describe("send → getRun → render（completed）", () => {
     }
     // run 开头只有进来的消息，结尾多了模型回复与工具结果
     expect(end.agent.messageCount).toBeGreaterThan(start.agent.messageCount);
+    // 结尾那份的状态一项记 idle（2026-12-09）：快照在 ticket 结算前拍、idle 要等结算后才翻，照实取会是 run 里最后那个子态；
+    // 其余字段照旧取那一刻的——轮数还在，没有被翻回 idle 时的清零抹掉
+    expect(start.agent.status).toBe("generating");
+    expect(end.agent.status).toBe("idle");
+    expect(end.agent.iteration).toBeGreaterThan(0);
     await echo.stop();
   });
 

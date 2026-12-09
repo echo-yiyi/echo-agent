@@ -4794,11 +4794,20 @@ export class Agent {
     return this.activeRun !== undefined ? this.currentRunId : null;
   }
 
-  /** permit finalizer：业务 outcome 已冻结（executed / callback-error 都是）；finalSnapshot 由本 Agent 此刻的状态投影。交出去就返回。 */
+  /**
+   * permit finalizer：业务 outcome 已冻结（executed / callback-error 都是）；finalSnapshot 由本 Agent 此刻的状态投影。交出去就返回。
+   *
+   * **状态一项记 `idle`**（2026-12-09，用户拍板）：这一拍在 ticket 结算**之前**，而状态要等结算之后 `closeRun()` 才翻回 idle
+   * （idle 的意思是「可以接新活了」，所以必须晚于结算）——照实取会写成 run 里最后那个子态（generating / acting），读的人以为没结束。
+   * 只改这一项：其余字段（iteration、消息数、重试次数……）照旧取这一刻的，翻回 idle 时它们会被清零，挪快照时机就丢了；
+   * 给壳的状态事件时序不动。
+   */
   private observeRunClosed(input: { runId: string; result: AgentAdmissionResult }): void {
     const rt = this.observationRuntime();
     if (rt === undefined || input.result.kind === "rejected") return;
-    rt.closeRun({ runId: input.runId, outcome: input.result.result.outcome, finalState: this.observableState(rt, input.runId) }, this.observationIdentity());
+    const state = this.observableState(rt, input.runId);
+    const finalState = state === null ? null : { ...state, agent: { ...state.agent, status: "idle" as const } };
+    rt.closeRun({ runId: input.runId, outcome: input.result.result.outcome, finalState }, this.observationIdentity());
   }
 
   /**
