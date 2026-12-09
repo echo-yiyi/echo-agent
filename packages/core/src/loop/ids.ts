@@ -60,9 +60,13 @@ export function attemptSpanIdOf(turnId: string, attempt: number): string {
   return boundedSpanId(`${turnId}@${attempt}`);
 }
 
-/** 那次 attempt 里的模型生成（`model.generate`）。 */
-export function generationSpanIdOf(turnId: string, attempt: number): string {
-  return boundedSpanId(`${turnId}@${attempt}/gen`);
+/**
+ * 一次模型生成（`model.generate`）：挂在哪个 span 下，id 就是那个 span 的 id 接 `/gen`。平常是那次 attempt
+ * （`attemptSpanIdOf`）；Agent 替没来得及关层的 run 补发、那时还没开过 attempt 的，是开着的 turn，turn 也没开就是 run。
+ * 一个父 span 下至多一次生成，不撞。
+ */
+export function generationSpanIdOf(parentSpanId: string): string {
+  return boundedSpanId(`${parentSpanId}/gen`);
 }
 
 /** turn 里的一次工具调用（`tool.execute`）。带上 turnId：循环不保证 toolCallId 在一个 run 里不重复。 */
@@ -86,10 +90,21 @@ export function compactionSpanIdOf(parentSpanId: string, startedAt: number): str
 /**
  * 没声明自己 span 的记录（事件、快照、gap……）落在哪个 span：scope 里最具体的那一层——
  * 有 turnId 与 toolCallId 是那次工具调用，只有 turnId 是那个 turn，只有 runId 是 run。没有 runId 返回 undefined。
+ *
+ * **工具调用的 span 只有真开始执行才有**（`tool.execute` 在几道门都过了之后才开）：被拦在执行之前的调用——找不到工具、
+ * 参数不对、hook 拦下、授权拒绝、没启动——没有这个 span。`toolSpanStarted` 说那次调用的 span 开过没有，
+ * 没开过的落到所在的 turn（2026-12-09 用户拍板）。不给就当开过（只有观测线程知道，它给）。
  */
-export function enclosingSpanIdOf(scope: Readonly<{ runId?: string; turnId?: string; toolCallId?: string }>): string | undefined {
+export function enclosingSpanIdOf(
+  scope: Readonly<{ runId?: string; turnId?: string; toolCallId?: string }>,
+  toolSpanStarted?: (spanId: string) => boolean,
+): string | undefined {
   if (scope.runId === undefined) return undefined;
-  if (scope.turnId !== undefined && scope.toolCallId !== undefined) return toolSpanIdOf(scope.turnId, scope.toolCallId);
+  if (scope.turnId !== undefined && scope.toolCallId !== undefined) {
+    const tool = toolSpanIdOf(scope.turnId, scope.toolCallId);
+    if (toolSpanStarted === undefined || toolSpanStarted(tool)) return tool;
+    return scope.turnId;
+  }
   if (scope.turnId !== undefined) return scope.turnId;
   return scope.runId;
 }

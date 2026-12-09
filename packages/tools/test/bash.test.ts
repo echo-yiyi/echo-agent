@@ -117,16 +117,16 @@ test("运行环境（平台、bash 版本）装配时取一次，写进 tool:she
   expect(linux.startsWith(SHELL_TOOLS)).toBe(true);
 });
 
-test("后台作业挂回起它的那次 bash 调用（2026-11-17）：任务记下 startedBy，结束通知带同一对 runId 与 toolCallId", async () => {
+test("后台作业挂回起它的那次 bash 调用（2026-11-17）：任务记下 startedBy，结束通知带同一组 runId / turnId / toolCallId", async () => {
   const delivered: AgentMessage[] = [];
   const background: AgentBackground = { tasks: new Map(), deliver: (m) => delivered.push(m) };
   const bash = makeBashTool({ background });
   const r = await bash.execute({ command: "true", background: true }, ctx());
   expect(r.isError).toBe(false);
   const task = listBackground(background.tasks)[0]!;
-  expect(task.startedBy).toEqual({ runId: "r1", toolCallId: "t1" });
+  expect(task.startedBy).toEqual({ runId: "r1", turnId: "t1", toolCallId: "t1" });
   await task.settled;
-  expect(delivered.map((m) => (m.role === "environment" ? [m.ref, m.startedBy] : m.role))).toEqual([[task.id, { runId: "r1", toolCallId: "t1" }]]);
+  expect(delivered.map((m) => (m.role === "environment" ? [m.ref, m.startedBy] : m.role))).toEqual([[task.id, { runId: "r1", turnId: "t1", toolCallId: "t1" }]]);
 });
 
 test("bash 的 description 与 tool:shell 段说清：没有 TTY、stdin 已关要用非交互参数；读写搜文件用文件工具；长跑进程用 background 不用 &", () => {

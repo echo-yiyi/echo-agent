@@ -143,7 +143,15 @@ export type EnvironmentMessage = {
  * 一次工具调用在哪（2026-11-17）：它所在的 run 与它的 `toolCallId`，与观测里那个 run 的记录对得上。
  * 子循环（子 agent、提取）里的调用，`runId` 是子循环自己的 run。
  */
-export type ToolCallRef = Readonly<{ runId: string; toolCallId: string }>;
+export type ToolCallRef = Readonly<{
+  runId: string;
+  toolCallId: string;
+  /**
+   * 这次调用所在的 turn（2026-12-09，可选）：给了，观测就拼得出那次 `tool.execute` 的 span id，后台任务的
+   * 「由谁引起」能指到那次调用本身，而不只是那个 run。工具里起任务时从 `ctx.turnId` 填。
+   */
+  turnId?: string;
+}>;
 
 /** 内核认识的四种，闭合。 */
 export type Message = UserMessage | AssistantMessage | ToolResultMessage | EnvironmentMessage;

@@ -143,8 +143,8 @@ export type LoopFactBody =
   | { kind: "attempt_started"; turnId: string; attempt: number }
   | { kind: "attempt_ended"; turnId: string; attempt: number; result: AttemptResult }
   /**
-   * `attempt`：这次生成属于 turn 里第几次请求（2026-12-08），span id 由它拼（`generationSpanIdOf`）。
-   * 只有 Agent 替没来得及关层的 run 补发、而那时还没开过 attempt 时才没有。
+   * `attempt`：这次生成属于 turn 里第几次请求（2026-12-08），span 挂在那次 attempt 下（`generationSpanIdOf`）。
+   * 只有 Agent 替没来得及关层的 run 补发、而那时还没开过 attempt 时才没有，那时挂在开着的 turn（或 run）下。
    */
   | { kind: "generation_started"; attempt?: number }
   /**
@@ -210,10 +210,13 @@ function scopeOf(fact: LoopFact, extra: Readonly<{ toolCallId?: string }> = {}):
   return { runId: fact.runId, ...(fact.turnId !== undefined ? { turnId: fact.turnId } : {}), ...extra };
 }
 
-/** `model.generate` span 的位置：挂在那次 attempt 下。不知道 turn 或 attempt 时不声明，由 Sequencer 按 scope 补。 */
-function generationCorrelation(turnId: string | undefined, attempt: number | undefined): { correlation?: { spanId: string; parentSpanId: string } } {
-  if (turnId === undefined || attempt === undefined) return {};
-  return { correlation: { spanId: generationSpanIdOf(turnId, attempt), parentSpanId: attemptSpanIdOf(turnId, attempt) } };
+/**
+ * `model.generate` span 的位置：挂在那次 attempt 下。Agent 替没来得及关层的 run 补发、那时还没开过 attempt 的，
+ * 挂在开着的 turn 下，turn 也没开就挂在 run 下（`generationSpanIdOf`）。
+ */
+function generationCorrelation(fact: LoopFact & { attempt?: number }): { correlation: { spanId: string; parentSpanId: string } } {
+  const parent = fact.turnId === undefined ? fact.runId : fact.attempt === undefined ? fact.turnId : attemptSpanIdOf(fact.turnId, fact.attempt);
+  return { correlation: { spanId: generationSpanIdOf(parent), parentSpanId: parent } };
 }
 
 /** `tool.execute` span 的位置：挂在那个 turn 下。 */
@@ -222,11 +225,13 @@ function toolCorrelation(turnId: string | undefined, toolCallId: string): { corr
   return { correlation: { spanId: toolSpanIdOf(turnId, toolCallId), parentSpanId: turnId } };
 }
 
-/** `permission.wait` span 的位置：挂在那次工具调用下。 */
+/**
+ * `permission.wait` span 的位置：挂在所在的 turn 下（2026-12-09 用户拍板）。等人审批发生在 `tool.execute` 开 span **之前**——
+ * 授权是执行前的一道门，被人拒绝的调用根本没有工具调用的 span，挂到它下面就成了孤儿。id 仍按那次调用拼，同一个 trace 里不撞。
+ */
 function permissionCorrelation(turnId: string | undefined, toolCallId: string): { correlation?: { spanId: string; parentSpanId: string } } {
   if (turnId === undefined) return {};
-  const tool = toolSpanIdOf(turnId, toolCallId);
-  return { correlation: { spanId: permissionSpanIdOf(tool), parentSpanId: tool } };
+  return { correlation: { spanId: permissionSpanIdOf(toolSpanIdOf(turnId, toolCallId)), parentSpanId: turnId } };
 }
 
 type Attrs = Record<string, string | number | boolean>;
@@ -544,7 +549,7 @@ export function projectLoopFact(fact: LoopFact, policy: ObservationCapturePolicy
       return projectDecision(fact.decision, { occurredAt: fact.at, scope: scopeOf(fact, call === undefined ? {} : { toolCallId: call }) }, policy, memo);
     }
     case "generation_started":
-      return { ...base, kind: "span_start", name: SPAN_MODEL_GENERATE, scope: scopeOf(fact), ...generationCorrelation(fact.turnId, fact.attempt), attributes: { role: "assistant" }, body: {} };
+      return { ...base, kind: "span_start", name: SPAN_MODEL_GENERATE, scope: scopeOf(fact), ...generationCorrelation(fact), attributes: { role: "assistant" }, body: {} };
     case "message_committed": {
       const m = fact.message;
       if (m.role === "assistant") {
@@ -590,7 +595,7 @@ export function projectLoopFact(fact: LoopFact, policy: ObservationCapturePolicy
           kind: "span_end",
           name: SPAN_MODEL_GENERATE,
           scope: scopeOf(fact),
-          ...generationCorrelation(fact.turnId, fact.attempt),
+          ...generationCorrelation(fact),
           attributes: { role: "assistant", stopReason: m.stopReason, hasError: m.error !== undefined },
           body,
           ...(jsonBlobs === undefined ? {} : { jsonBlobs }),

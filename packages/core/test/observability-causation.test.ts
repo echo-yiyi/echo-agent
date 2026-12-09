@@ -215,12 +215,16 @@ test("④ 子 agent 的 run 头说清怎么派的（mode / systemFrom / seedMess
   for (const h of await headers(echo)) everywhere.push(...(await recordsOf(echo, h.runId)));
   const changes = everywhere.filter((e) => e.name === "agent.resource.changed" && (e.body as { name?: string } | null)?.name === "bg-1");
   expect(changes.map((c) => c.attributes.action).sort()).toEqual(["added", "removed"]);
-  // 由谁引起只在 correlation.links（2026-12-08）：ToolCallRef 不带 turnId，link 只指到起它的那个 run
-  for (const c of changes) expect([c.correlation.links, c.attributes.toolCallId, c.attributes.triggeredBy]).toEqual([[{ traceId: r.runId }], undefined, undefined]);
-
-  // 子 agent 的 run.accepted 指回父 run 里派出它的那次 tool.execute（span 精确到那次调用）
+  // 子 agent 的 run.accepted 与后台任务的增删都指回父 run 里派出它的那次 tool.execute（span 精确到那次调用）
   const parent = await recordsOf(echo, r.runId);
   const toolSpan = (callId: string) => parent.find((e) => e.name === "tool.execute" && e.kind === "span_start" && e.attributes.toolCallId === callId)!.correlation.spanId;
+  // 由谁引起只在 correlation.links（2026-12-08）：ToolCallRef 带了 turnId（2026-12-09），link 精确到那次调用的 span
+  // （toEqual 把缺字段与 undefined 当一样，先确认 span id 真有）
+  for (const callId of ["s1", "s2"]) expect(typeof toolSpan(callId)).toBe("string");
+  for (const c of changes) {
+    expect([c.correlation.links, c.attributes.toolCallId, c.attributes.triggeredBy]).toEqual([[{ traceId: r.runId, spanId: toolSpan("s2") }], undefined, undefined]);
+  }
+
   for (const h of subs) {
     const accepted = (await recordsOf(echo, h.runId)).find((e) => e.name === "run.accepted")!;
     const callId = h.source.kind === "subagent" ? h.source.parentToolCallId : "";

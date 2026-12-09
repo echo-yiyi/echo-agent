@@ -13,7 +13,8 @@ import type { AgentLifecyclePhase, RestoredReason } from "./agent.ts";
 import type { ResourceChange } from "./events.ts";
 import type { ToolCallRef } from "./messages.ts";
 import type { CapabilityFactDescriptor, CapabilityFactSink, ObservationFactProjection } from "./observability/fact-sink.ts";
-import type { ObservationCapturePolicy, ObservationValue } from "./observability/types.ts";
+import type { ObservationCapturePolicy, ObservationLink, ObservationValue } from "./observability/types.ts";
+import { toolSpanIdOf } from "./loop/ids.ts";
 import { isBackgroundDecision, projectDecision, type Decision, type DecisionMemo, type DecisionPoint } from "./observability/decision.ts";
 import { MAX_PROJECTED_TEXT_BYTES, takePrefix } from "./observability/projection.ts";
 
@@ -179,14 +180,13 @@ export function projectAgentFact(fact: AgentFact, policy: ObservationCapturePoli
       };
     }
     case "resource_changed": {
-      // 后台任务：「由谁引起」只写 correlation.links（2026-12-08，不再写进 attributes）。`ToolCallRef` 不带 turnId，
-      // 拼不出那次工具调用的 span id，所以 link 只指到起它的那个 run（提案 §3：知道 turnId 时才带 spanId）
+      // 后台任务：「由谁引起」只写 correlation.links（2026-12-08，不再写进 attributes）
       return {
         ...base,
         kind: "event",
         name: "agent.resource.changed",
         scope: {},
-        ...(fact.startedBy === undefined ? {} : { correlation: { links: [{ traceId: fact.startedBy.runId }] } }),
+        ...(fact.startedBy === undefined ? {} : { correlation: { links: [toolCallLink(fact.startedBy)] } }),
         attributes: { kind: fact.change.kind, action: fact.change.action, source: fact.change.source },
         body: { kind: fact.change.kind, action: fact.change.action, name: fact.change.name, source: fact.change.source },
       };
@@ -200,3 +200,11 @@ export const agentFactDescriptor: CapabilityFactDescriptor<AgentFact> = {
   // 收件轮询那一拍的判断（`inbox.poll`）是后台的：不挂在此刻在跑的用户 run 上（2026-12-08）
   background: (fact) => fact.kind === "decision" && isBackgroundDecision(fact.decision),
 };
+
+/**
+ * 指向一次工具调用的 link（2026-12-08）：trace 是那次调用所在的 run；`ToolCallRef` 带了 turnId，就拼得出那次
+ * `tool.execute` 的 span id 一起带上，没带只指到 run。
+ */
+export function toolCallLink(ref: ToolCallRef): ObservationLink {
+  return ref.turnId === undefined ? { traceId: ref.runId } : { traceId: ref.runId, spanId: toolSpanIdOf(ref.turnId, ref.toolCallId) };
+}

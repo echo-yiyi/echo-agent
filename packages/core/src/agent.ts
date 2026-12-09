@@ -42,7 +42,7 @@ import { attachTaskObserver, taskFactDescriptor } from "./task/observe.ts";
 import { scheduleFactDescriptor } from "./schedule/observe.ts";
 import { loopFactDescriptor, loopProbeFor } from "./loop/observe.ts";
 import { compactionFactDescriptor } from "./compaction/observe.ts";
-import { AGENT_REQUEST, agentFactDescriptor, INPUT_USER_PROMPT_SUBMIT, probeAgent, RUN_ADMISSION, type AgentProbe, type PhaseCause, type RequestRefusalReason } from "./agent-observe.ts";
+import { AGENT_REQUEST, agentFactDescriptor, INPUT_USER_PROMPT_SUBMIT, probeAgent, RUN_ADMISSION, toolCallLink, type AgentProbe, type PhaseCause, type RequestRefusalReason } from "./agent-observe.ts";
 
 /** 接不接新工作的那份判据拒了：原因码与给调用方的那句话（`Agent.refuseWorkReason`）。 */
 type WorkRefusal = Readonly<{ reason: "busy" | "inbox_pending" | "inbox_failed" | "lease_lost" | "stopping" | "stopped" | "not_running" | "no_responder"; text: string }>;
@@ -61,7 +61,7 @@ import { defaultConvertToLlm, userMessage, type AgentMessage, type ContentBlock,
 import { DEFAULT_RETRY_POLICY, type RetryPolicy } from "./provider/dialect.ts";
 import type { Model, StreamFn, ThinkingLevel } from "./provider/types.ts";
 import { abortedOutcome, runAgentLoop, runAgentLoopContinue } from "./loop/run-loop.ts";
-import { toolSpanIdOf, turnNumberOf } from "./loop/ids.ts";
+import { turnNumberOf } from "./loop/ids.ts";
 import { RunIntakeGate, type FollowUpResult, type IntakeLeftovers, type SteerResult } from "./loop/intake.ts";
 import { StandaloneRunAdmission } from "./admission/standalone.ts";
 import { normalizeModelSnapshot } from "./admission/model-snapshot.ts";
@@ -1084,7 +1084,7 @@ export class Agent {
           makeSubagentTool({
             availableTools: () => this.delegableTools().map((t) => t.name),
             runForeground: (spec, ctx) => this.spawnSubagentForeground(spec, ctx),
-            runBackground: (spec, label, startedBy, turnId) => this.spawnSubagentBackground(spec, label, startedBy, turnId),
+            runBackground: (spec, label, startedBy) => this.spawnSubagentBackground(spec, label, startedBy),
           }),
         ],
       },
@@ -3950,7 +3950,7 @@ export class Agent {
         seed: prepared.seed,
         source: { kind: "subagent", parentRunId: scope.runId, parentToolCallId: ctx.toolCallId, background: false, ...subagentShape(spec, prepared) },
         // 指回父 run 里派出它的那次 tool.execute（2026-12-08）
-        links: [{ traceId: ctx.runId, spanId: toolSpanIdOf(ctx.turnId, ctx.toolCallId) }],
+        links: [toolCallLink(ctx)],
         turnInjections: prepared.turnInjections,
         compaction: "inherit",
         maxIterations: spec.maxIterations ?? SUBAGENT_DEFAULT_MAX_ITERATIONS,
@@ -3968,7 +3968,7 @@ export class Agent {
    * 每条回执当场投一条环境消息进 inbox（2026-09-14 拍板：允许多次提交，父空闲时每条都会唤醒一轮，不另加节流），
    * 结束再投一条收尾（终态与条数；没交过回执才带末条正文）。
    */
-  private spawnSubagentBackground(spec: SubagentSpec, label: string, startedBy: ToolCallRef, turnId: string): { ok: true; id: string } | { ok: false; message: string } {
+  private spawnSubagentBackground(spec: SubagentSpec, label: string, startedBy: ToolCallRef): { ok: true; id: string } | { ok: false; message: string } {
     const scope = this.activeScope;
     if (scope === undefined) return { ok: false, message: "a subagent can only be spawned from inside a run" };
     const prepared = this.prepareSubagent(spec);
@@ -3996,7 +3996,7 @@ export class Agent {
             // taskId 此刻已赋上：source 在上面那次 await（subagentPrompt）之后才求值，startBackground 那时早已返回
             source: { kind: "subagent", parentRunId: scope.runId, parentToolCallId: startedBy.toolCallId, background: true, ...subagentShape(spec, prepared), ...(taskId === "" ? {} : { backgroundId: taskId }) },
             // 指回父 run 里派出它的那次 tool.execute（2026-12-08）
-            links: [{ traceId: startedBy.runId, spanId: toolSpanIdOf(turnId, startedBy.toolCallId) }],
+            links: [toolCallLink(startedBy)],
             turnInjections: prepared.turnInjections,
             compaction: "inherit",
             maxIterations: spec.maxIterations ?? SUBAGENT_DEFAULT_MAX_ITERATIONS,

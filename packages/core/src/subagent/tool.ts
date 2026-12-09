@@ -54,10 +54,10 @@ export type SubagentDeps = {
    */
   runForeground(spec: SubagentSpec, ctx: { runId: string; turnId: string; toolCallId: string; signal?: AbortSignal; onProgress?: (text: string) => void }): Promise<SubagentOutcome>;
   /**
-   * 后台：起一个 kind "subagent" 的后台任务，每条回执与收尾都投 inbox。`startedBy` 是派出它的那次工具调用，`turnId` 是那次调用所在的 turn
+   * 后台：起一个 kind "subagent" 的后台任务，每条回执与收尾都投 inbox。`startedBy` 是派出它的那次工具调用，带上所在的 turn
    * （同上，拼父 run 里 `tool.execute` 的 spanId）。没有后台队列就不给。
    */
-  runBackground?(spec: SubagentSpec, label: string, startedBy: ToolCallRef, turnId: string): { ok: true; id: string } | { ok: false; message: string };
+  runBackground?(spec: SubagentSpec, label: string, startedBy: ToolCallRef): { ok: true; id: string } | { ok: false; message: string };
 };
 
 type Params = { prompt: string; mode?: string; system?: string; tools?: string[]; max_iterations?: number; background?: boolean };
@@ -128,7 +128,7 @@ export function makeSubagentTool(deps: SubagentDeps): ModelTool<Params, Subagent
       }
       if (background === true) {
         if (deps.runBackground === undefined) return toolError("This agent has no background queue; background: true is not supported");
-        const r = deps.runBackground(spec, task.slice(0, 60), { runId: ctx.runId, toolCallId: ctx.toolCallId }, ctx.turnId);
+        const r = deps.runBackground(spec, task.slice(0, 60), { runId: ctx.runId, turnId: ctx.turnId, toolCallId: ctx.toolCallId });
         return r.ok
           ? toolOk(`Started subagent ${r.id} in the background; its receipts and final notice will be delivered to you as they happen`, {
               reported: false,
