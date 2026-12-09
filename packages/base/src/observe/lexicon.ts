@@ -162,17 +162,25 @@ export const RECORD_TERMS: Readonly<Record<string, Term>> = {
  * 页面只从这里取，不在 page.html 里另写一份。
  */
 
-/** 面板的三级与 session 页的三个分页。session 就叫 session，不另起「Agent 实例」（CONTEXT.md 的定义）。 */
-export const PAGES: Readonly<Record<"sessions" | "runs" | "activity" | "health", Term>> = {
-  sessions: { zh: "Session", en: "sessions", tone: "neutral", hint: "会话根下每段有观测记录的 session 一行；一段 session 是某个 agent 的一次运行实例" },
+/**
+ * 面板的层级与 session 页的三个分页（2026-12-09 改成「项目 → 产品 · agent → session」）。session 就叫 session，
+ * 不另起「Agent 实例」（CONTEXT.md 的定义）。
+ */
+export const PAGES: Readonly<Record<"projects" | "project" | "runs" | "activity" | "health", Term>> = {
+  projects: { zh: "项目", en: "projects", tone: "neutral", hint: "按 session 开在哪个目录分组：每个项目列出它用到的产品与 agent，各有几段 session、此刻在跑几段" },
+  project: { zh: "项目", en: "project", tone: "neutral", hint: "这个目录里的 session，按「产品 · agent」分组；派出的 session 挂在派它的那段下面" },
   runs: { zh: "run", en: "runs", tone: "neutral", hint: "这段 session 的每一次 run，新的在上；子循环挂在派出它的 run 下面" },
   activity: { zh: "活动", en: "activity", tone: "neutral", hint: "这段 session 在 run 之外的记录：收件、闹钟、记忆后台、扩展装卸、agent 相位" },
   health: { zh: "健康", en: "health", tone: "neutral", hint: "这段 session 的账本读得到什么：目录、计数、每个进程写到了哪里" },
 };
 
-/** session 的持久状态（`SessionInfo.status`）。 */
+/**
+ * session 此刻的状态：`live` 看会话目录里的锁（有进程持有、心跳没过期），另两种是持久状态（`SessionInfo.status`）。
+ * 账本里没收尾的 run 说明不了「正在跑」——进程可能已经没了，所以不拿它判。
+ */
 export const SESSION_STATUS: Readonly<Record<string, Term>> = {
-  active: { zh: "可续", en: "active", tone: "neutral", hint: "没被 session_close 关掉；容器退出后仍是这个状态，--resume 能续上" },
+  live: { zh: "正在跑", en: "live", tone: "info", hint: "有进程持有这段 session 的锁、心跳没过期：它此刻在跑（忙或空闲都算）" },
+  active: { zh: "空闲 · 可续", en: "active", tone: "neutral", hint: "没有进程在跑它，也没被 session_close 关掉；--resume 能续上" },
   closed: { zh: "已关闭", en: "closed", tone: "neutral", hint: "被 session_close 关掉：缺省不列、不收信" },
 };
 

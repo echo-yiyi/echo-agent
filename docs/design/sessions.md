@@ -161,6 +161,8 @@ interface AgentToolsRegistry {
 
 **main。** 判据是**谁调的 create**：经容器自己的路径建的为 main（cli 启动新建、`/clear` 新建、宿主程序调 `echo.sessions.create`），经 extension 面（`session_create` 工具）建的都不是。一台机器上可以有多个 main（两个终端各起一个 echo-coding），互不隶属。规则只有一条：**只有 main 挂 `session_create`**，所以扇出只有一层，不会自己繁殖。非 main 有 `session_send` / `session_list` / `session_close`，能回话、能找人。宿主 API 不受 main 限制，它是容器不是 session。
 
+**谁派的（`createdBy`，2026-12-09）。** 经 `session_create` 派出的段在 meta 里记下派它的那段的 id（[`SessionInfo.createdBy`](../../packages/core/src/session/types.ts#symbol=SessionInfo)），由 [`EchoSessions.create`](../../packages/core/src/session/sessions.ts#symbol=EchoSessions.create) 在 `main: false` 时写入调用方自己的 sessionId；main 段没有它。字段可选：之前建的派出段没有，不迁移。读 meta 时给了就必须是安全的会话 id，否则判红。观测面板据此把派出的段挂在派它的那段下面。
+
 **状态两份，都在盘上，跨进程不用 IPC：**
 
 | 哪份 | 在哪 | 值 | 谁写、什么时候 |
