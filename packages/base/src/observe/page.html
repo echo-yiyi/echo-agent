@@ -738,11 +738,15 @@ function viewProject() {
 }
 
 function sessionGroup(key, items, childrenOf, note) {
-  const live = items.filter((s) => s.live).length;
+  // 段数与「正在跑」连同挂在下面的派出 session 一起数：与首页那一行（这个产品 · agent 的全部 session）同一口径
+  const all = [];
+  const collect = (s) => { all.push(s); for (const c of childrenOf.get(s.sessionId) ?? []) collect(c); };
+  for (const s of items) collect(s);
+  const live = all.filter((s) => s.live).length;
   const panel = el("div", { class: "panel group slist", role: "table", "aria-label": key });
   panel.append(el("div", { class: "group-head" },
     el("span", { class: "group-title", text: key }),
-    el("span", { class: "group-meta", text: `${items.length} 段${live > 0 ? ` · 正在跑 ${live}` : ""} · 最近 ${fmtWhen(recencyOf(items[0]))}` }),
+    el("span", { class: "group-meta", text: `${all.length} 段${live > 0 ? ` · 正在跑 ${live}` : ""} · 最近 ${fmtWhen(recencyOf(items[0]))}` }),
     note ? el("span", { class: "group-meta", text: note }) : null));
   panel.append(el("div", { class: "lhead", role: "row" },
     el("span", { text: "session" }), el("span", { text: "状态" }), el("span", { class: "num", text: "run 数" }),
