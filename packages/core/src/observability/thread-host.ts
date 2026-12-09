@@ -23,7 +23,7 @@ import { CONTEXT_BUILT, CONTEXT_HANDOFF } from "../loop/observe.ts";
 import type { ContextHandoff } from "./context-mirror.ts";
 import { ContextMirrorStore, type ContextBuiltMeta } from "./context-mirror-host.ts";
 import { sealAgentAssemblyObservation, snapshotRunModelBinding } from "./assembly.ts";
-import { BlobWriter, textBlob, type BlobBatch } from "./blobs.ts";
+import { BlobWriter, jsonBlob, textBlob, type BlobBatch } from "./blobs.ts";
 import { DocumentObservationStore } from "./document-store.ts";
 import { RUN_ASSEMBLY_RECORD, type BoundaryObservationDraft, type BoundedObservationDraft, type RunAcceptedBodyV1, type RunAssemblyBodyV1, type RunObservationHeaderSeed, type RunStartedBodyV1 } from "./draft.ts";
 import type { ObservationFactProjection } from "./fact-sink.ts";
@@ -33,7 +33,7 @@ import { canonicalJson } from "./normalize.ts";
 import { ObservationSequencer, type ObservationIngest } from "./sequencer.ts";
 import type { CanonicalObservationStore } from "./store.ts";
 import { materializeObservableState } from "./terminal.ts";
-import type { AgentAssemblyObservationSnapshot, EchoObservableState, ObservationCapturePolicy, ObservationOwner, ObservationRecordKind, RunClosedBodyInput, RunClosedOutcomeObservation } from "./types.ts";
+import type { AgentAssemblyObservationSnapshot, EchoObservableState, ObservationCapturePolicy, ObservationLink, ObservationOwner, ObservationRecordKind, ObservedRunSource, RunClosedBodyInput, RunClosedOutcomeObservation } from "./types.ts";
 import { OBSERVATION_BOUNDARY_LIMITS } from "./types.ts";
 import {
   reviveError,
@@ -114,12 +114,14 @@ export function applyProjectionDigests(body: unknown, digests: NonNullable<Obser
  * 返回的投影不再带 `blobs`。
  */
 export function applyProjectionBlobs(projection: ObservationFactProjection, batch: BlobBatch): ObservationFactProjection {
-  const { blobs, ...rest } = projection;
-  if (blobs === undefined) return projection;
+  const { blobs, jsonBlobs, ...rest } = projection;
+  if (blobs === undefined && jsonBlobs === undefined) return projection;
   const body = projection.body;
   if (typeof body !== "object" || body === null || Array.isArray(body)) throw new Error("带正文的投影 body 必须是普通对象");
   const out: Record<string, unknown> = { ...(body as Record<string, unknown>) };
-  for (const [field, text] of Object.entries(blobs)) out[field] = batch.add(textBlob(text));
+  for (const [field, text] of Object.entries(blobs ?? {})) out[field] = batch.add(textBlob(text));
+  // 结构化的正文在这里（观测线程）才序列化：主线程交的是现成的值
+  for (const [field, value] of Object.entries(jsonBlobs ?? {})) out[field] = batch.add(jsonBlob(value));
   return { ...rest, body: out };
 }
 
@@ -172,6 +174,17 @@ export type FactIngestContext = Readonly<{
 }>;
 
 /**
+ * run 级的「由谁引起」照 run 头 `source` 推成 link（2026-12-08，docs/decisions/implemented/2026-12-08-correlation-one-home.md §3）：
+ * 命令派生的用户 run 指回登记它的那个 run（`triggeredBy`）；子循环（子 agent / 提取 / 整理）指回派出它的 run（`parentRunId`）。
+ * 子 agent 指到那次工具调用的 spanId 由派出它的地方算好、随 `run-accepted` 带来，不在这里推。
+ */
+export function linksFromSource(source: ObservedRunSource): readonly ObservationLink[] {
+  if (source.kind === "user") return source.triggeredBy === undefined ? [] : [{ traceId: source.triggeredBy }];
+  if (source.kind === "subagent" || source.kind === "dream" || source.kind === "extract") return [{ traceId: source.parentRunId }];
+  return [];
+}
+
+/**
  * canonical 路径的失败出口：占失败身份 + 挂 safe gap（writer 已 terminal 时什么都不留）。不往外报——
  * 账本上「这里少了一条」就是全部证据。
  */
@@ -206,7 +219,8 @@ export function ingestFact(ingest: ObservationIngest, ctx: FactIngestContext, in
       kind: p.kind,
       name: p.name,
       scope,
-      correlation: {},
+      // span 的 owner 声明的 spanId / parentSpanId 与记录级 links；traceId 与其余由 Sequencer 按 scope 补
+      correlation: p.correlation ?? {},
       generation: { runtime: ctx.runtimeGeneration },
       owner: ctx.sink.owner,
       instrumentation: ctx.sink.instrumentation,
@@ -471,9 +485,9 @@ class ThreadRuntime {
     }
     // 投影声明的正文：只有 `content` 档写；别的档不写也不留字段（descriptor 本该只在 content 档给）
     let projection = work.projection;
-    if (projection.blobs !== undefined) {
+    if (projection.blobs !== undefined || projection.jsonBlobs !== undefined) {
       if (this.blobs === undefined) {
-        const { blobs: _dropped, ...rest } = projection;
+        const { blobs: _dropped, jsonBlobs: _droppedJson, ...rest } = projection;
         projection = rest;
       } else {
         const batch = this.blobs.batch();
@@ -516,7 +530,10 @@ class ThreadRuntime {
     };
     const scope = this.runScope(work.runId, work.identity);
     const accepted: RunAcceptedBodyV1 = { header, ...(work.waitedMs !== undefined ? { waitedMs: work.waitedMs } : {}) };
-    this.fireBoundary(this.boundary("run.accepted", "event", scope, work.at, accepted));
+    // 「由谁引起」（2026-12-08）：派出它的地方给了更细的 link 就用它，否则照 run 头 source 推（run 级的由谁引起以 run 头为准）
+    const links = work.links ?? linksFromSource(work.source);
+    const draft = this.boundary("run.accepted", "event", scope, work.at, accepted);
+    this.fireBoundary(links.length === 0 ? draft : { ...draft, correlation: { links } });
     let assembly: RunAssemblyBodyV1;
     try {
       const m = work.model;

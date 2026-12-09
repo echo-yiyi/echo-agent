@@ -9,7 +9,7 @@
 //
 // 它不是 public AgentEvent、不是 Extension ABI、不是第二套状态机。
 
-import type { ObservationCapturePolicy, ObservationRecordKind } from "./types.ts";
+import type { ObservationCapturePolicy, ObservationLink, ObservationRecordKind } from "./types.ts";
 import type { DecisionMemo } from "./decision.ts";
 
 /** descriptor 投影出的 scope：envelope scope 的子集（`runtimeId` 由观测线程盖，不由 producer 给）。 */
@@ -36,6 +36,12 @@ export type ObservationFactProjection = Readonly<{
   body: unknown;
   subject?: Readonly<{ kind: string; id: string }>;
   /**
+   * 这条记录在 span 树上的位置与「由谁引起」（2026-12-08）。**span 的 owner 声明**自己 span 记录的 `spanId` / `parentSpanId`
+   * （拼法在 `loop/ids.ts`，从现成的分层 id 推出）；记录级的「由谁引起」写 `links`。`traceId` 与没声明 span 的记录所在的
+   * span 由 Sequencer 按 scope 补（`enclosingSpanIdOf`），这里不给。
+   */
+  correlation?: Readonly<{ spanId?: string; parentSpanId?: string; links?: readonly ObservationLink[] }>;
+  /**
    * 要在观测线程里算的摘要：`body[字段] = SHA-256(text)` 的十六进制；`keyed: true` 用这个状态根的路径摘要 key 做 HMAC-SHA256。
    * 摘要是观测自己的活，不在节点上算；原文只在进程内过一次线程，不进记录。有它时 `body` 必须是普通对象。
    */
@@ -46,6 +52,11 @@ export type ObservationFactProjection = Readonly<{
    * 有它时 `body` 必须是普通对象。
    */
   blobs?: Readonly<Record<string, string>>;
+  /**
+   * 要存成 JSON 正文 blob 的**结构化值**（2026-12-08）：观测线程里 `JSON.stringify` 写成 blob，`body[字段]` 换成引用——
+   * 主线程不序列化，交出去的是现成的值（例如一条被摘要截断的回答的整份内容块）。规则与 `blobs` 相同：只在 `content` 档给。
+   */
+  jsonBlobs?: Readonly<Record<string, unknown>>;
 }>;
 
 export interface CapabilityFactSink<T> {
@@ -60,6 +71,12 @@ export type CapabilityFactDescriptor<T> = Readonly<{
    * `memo`：这个 sink 自己的决定点去重状态（`repeat: "on_change"`），有决定点的 descriptor 原样交给 `projectDecision`。
    */
   project(fact: T, policy: ObservationCapturePolicy, memo?: DecisionMemo): ObservationFactProjection | null;
+  /**
+   * 这条事实是不是**后台自己判出来的**（定时器、轮询那一拍），与此刻在跑的那个 run 无关、只是恰好同时发生（2026-12-08）。
+   * 是的话它走 `backgroundScope`（只有「哪个 agent、哪段会话」），记成 run 之外的活动；不给 = 都不是。
+   * 主线程上只读事实已有的判别字段，不算别的。
+   */
+  background?(fact: T): boolean;
 }>;
 
 const NOOP: CapabilityFactSink<unknown> = Object.freeze({ offer(): void {} });
@@ -82,6 +99,8 @@ export type ThreadFactSinkContext = Readonly<{
   now: () => number;
   /** 调用时刻补的 scope（agentId / sessionId / runId …）；descriptor 自带的 scope 字段优先。不给 = 合法的空 scope。 */
   scope?: () => ObservationFactScope;
+  /** descriptor 判为后台的事实用的 scope：只有身份，不带此刻的 run / turn。不给就和 `scope` 一样。 */
+  backgroundScope?: () => ObservationFactScope;
   handoff: FactHandoff;
 }>;
 
@@ -102,12 +121,23 @@ function runIdOf(raw: unknown): string | undefined {
  */
 export function factSinkToThread<T>(descriptor: CapabilityFactDescriptor<T>, ctx: ThreadFactSinkContext): CapabilityFactSink<T> {
   const project = descriptor.project;
-  const { capturePolicy, now, scope: supply, handoff } = ctx;
+  const background = descriptor.background;
+  const { capturePolicy, now, scope: runSupply, backgroundScope, handoff } = ctx;
   // 决定点的去重状态（`repeat: "on_change"`）：每个 sink 一份，跟着 sink 活
   const memo: DecisionMemo = new Map();
   return {
     offer(fact: T): void {
       const at = now();
+      // 后台判出来的事实不挂此刻在跑的 run：换成只有身份的 scope（descriptor 判，只读事实已有的字段）
+      let isBackground = false;
+      if (background !== undefined && backgroundScope !== undefined) {
+        try {
+          isBackground = background(fact);
+        } catch {
+          isBackground = false;
+        }
+      }
+      const supply = isBackground ? backgroundScope : runSupply;
       let raw: unknown;
       if (supply !== undefined) {
         try {

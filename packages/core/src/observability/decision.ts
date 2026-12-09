@@ -41,9 +41,18 @@ export type DecisionPoint<R extends string = string> = Readonly<{
    * 按拍反复判的点（收件轮询每秒一拍）填 `"on_change"`（2026-12-02）：观测侧按「点 + attrs」记住上一次的「结局:原因」，
    * 一样就不再成记录，变了才记——放行也算一次变化（跳过 → 放行 → 又跳过，第二次跳过照记）。节点照常每拍交，记不记不归它管。
    * 这类点的 attrs **只放标识**（哪条记录、哪个入口），不放会变的数，否则每拍都算「变了」。
+   * 按拍判的点也都是**后台的判断**（2026-12-08，{@link isBackgroundDecision}）：不挂在此刻恰好在跑的那个 run 上。
    */
   repeat?: "on_change";
 }>;
+
+/**
+ * 这条决定是不是后台判出来的（2026-12-08）：按拍反复判的点（`repeat: "on_change"`，收件轮询、收件刷新、定时器那一拍）
+ * 与此刻在跑的 run 无关，只是恰好同时发生——它们记成 run 之外的活动。各 descriptor 的 `background` 用它判决定点那一支。
+ */
+export function isBackgroundDecision(d: Decision): boolean {
+  return d.point.repeat === "on_change";
+}
 
 /**
  * `repeat: "on_change"` 的去重状态：每个探针 sink 一份（`factSinkToThread` 建），键是点名加 attrs，值是上一次的「结局:原因」。
@@ -54,7 +63,10 @@ export type DecisionMemo = Map<string, string>;
 /** 谁做的决定。 */
 export type DecidedBy = "hook" | "policy" | "human" | "timeout";
 
-/** 投影写进 attributes 的固定键，点自己的 attrs 不许重名。 */
+/**
+ * 点自己的 attrs 不许用的键：投影写进 attributes 的固定键，加上已经有自己家的链接（`toolCallId` 在 scope、`triggeredBy` 在
+ * `correlation.links`，2026-12-08）——不许从 attrs 再写一份。
+ */
 type ReservedKey = "point" | "outcome" | "reason" | "by" | "toolCallId" | "triggeredBy" | "startedRunId";
 
 type DecisionCommon<R extends string> = Readonly<{
@@ -62,7 +74,10 @@ type DecisionCommon<R extends string> = Readonly<{
   by?: DecidedBy;
   /** 这个点自己的标识与数（attempt、delayMs、layer、used / target……）。只放标量，metadata 档就记。 */
   attrs?: Readonly<Record<string, string | number | boolean>> & Readonly<Partial<Record<ReservedKey, never>>>;
-  /** 链向谁：白盒化「因为谁」落在决定点上的那一段。 */
+  /**
+   * 链向谁：白盒化「因为谁」落在决定点上的那一段。投影时 `toolCallId` 进 scope（这条决定属于哪次工具调用）、
+   * `triggeredBy` 进 `correlation.links`（由哪个 run 引起）、`startedRunId` 进 attributes（开出了哪个 run）。
+   */
   links?: Readonly<{ toolCallId?: string; triggeredBy?: string; startedRunId?: string }>;
   /** 自由文本：hook / 人给的理由、被丢调用的参数原文。只在 content 档投影，按正文预算截断。 */
   note?: string;
@@ -103,17 +118,29 @@ export function projectDecision(
   const attributes: Record<string, string | number | boolean> = { ...own, point: d.point.id, outcome: d.outcome };
   if (d.reason !== undefined) attributes.reason = d.reason;
   if (d.by !== undefined) attributes.by = d.by;
+  // 「由谁引起」只放一个家（2026-12-08，docs/decisions/implemented/2026-12-08-correlation-one-home.md §3）：
+  //   · toolCallId 是 span 树上的位置——进 scope，Sequencer 据此把这条决定放到那次工具调用的 span 下（那次调用真开始执行了才有这个 span，
+  //     执行前被拦下的落到所在的 turn，2026-12-09）；
+  //   · triggeredBy 是记录级的由谁引起——进 correlation.links；
+  //   · startedRunId 往后指（这次判断开出了哪个 run），留在 attributes：被开出的那个 run 自己的 run 头已经指回来。
   const links = d.links;
-  if (links?.toolCallId !== undefined) attributes.toolCallId = links.toolCallId;
-  if (links?.triggeredBy !== undefined) attributes.triggeredBy = links.triggeredBy;
   if (links?.startedRunId !== undefined) attributes.startedRunId = links.startedRunId;
+  const scope = links?.toolCallId === undefined ? at.scope : { ...at.scope, toolCallId: links.toolCallId };
   const body: Record<string, unknown> = { ...attributes };
   if (policy === "content" && d.note !== undefined) {
     const t = takePrefix(d.note, MAX_PROJECTED_TEXT_BYTES);
     body.note = t.text;
     if (t.truncated) body.noteTruncated = true;
   }
-  return { occurredAt: at.occurredAt, kind: "event", name: DECISION_RECORD, scope: at.scope, attributes, body };
+  return {
+    occurredAt: at.occurredAt,
+    kind: "event",
+    name: DECISION_RECORD,
+    scope,
+    ...(links?.triggeredBy === undefined ? {} : { correlation: { links: [{ traceId: links.triggeredBy }] } }),
+    attributes,
+    body,
+  };
 }
 
 /** 去重的键：点名加 attrs（按键名排好）。`repeat: "on_change"` 的点 attrs 只放标识，所以同一个东西每拍同一个键。 */

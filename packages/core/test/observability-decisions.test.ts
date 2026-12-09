@@ -92,7 +92,7 @@ test("模型点了一个不存在的工具：记 tool.lookup 的拒绝（unknown
   const r = await echo.send("go");
   const records = await recordsOf(echo, r.runId);
   const rejected = toolDecisions(records);
-  expect(rejected.map((e) => e.attributes)).toEqual([{ toolName: "nope", point: "tool.lookup", outcome: "reject", reason: "unknown", toolCallId: "c1" }]);
+  expect(rejected.map((e) => [e.attributes, e.scope.toolCallId])).toEqual([[{ toolName: "nope", point: "tool.lookup", outcome: "reject", reason: "unknown" }, "c1"]]);
   expect(rejected[0]!.scope.toolCallId).toBe("c1");
   expect(records.some((e) => e.name === "tool.execute")).toBe(false);
 });
@@ -122,7 +122,7 @@ test("放行不过线程：投影对点声明了 drop 的放行返回 null，交
   expect(handed).toEqual([]);
   offer(decide({ point: TOOL_LOOKUP, outcome: "reject", reason: "unknown", attrs: { toolName: "nope" }, links: { toolCallId: "c1" }, note: "Unknown tool 'nope'" }));
   expect(handed.map((p) => [p.name, p.attributes, p.scope])).toEqual([
-    ["decision", { toolName: "nope", point: "tool.lookup", outcome: "reject", reason: "unknown", toolCallId: "c1" }, { runId: "r1", turnId: "r1/1/1", toolCallId: "c1" }],
+    ["decision", { toolName: "nope", point: "tool.lookup", outcome: "reject", reason: "unknown" }, { runId: "r1", turnId: "r1/1/1", toolCallId: "c1" }],
   ]);
   expect((handed[0]!.body as { note?: string }).note).toBe("Unknown tool 'nope'");
 });
@@ -134,7 +134,7 @@ test("策略直接拒绝：记 tool.permission 的拒绝（denied，by policy）
     const { echo } = await echoWith({ turns: [toolTurn("c1", "ping", {}), textTurn("ok")], tools: [ping(ran)], permission: deny, capture });
     const r = await echo.send("go");
     const rejected = toolDecisions(await recordsOf(echo, r.runId));
-    expect(rejected.map((e) => e.attributes)).toEqual([{ toolName: "ping", point: "tool.permission", outcome: "reject", reason: "denied", by: "policy", toolCallId: "c1" }]);
+    expect(rejected.map((e) => [e.attributes, e.scope.toolCallId])).toEqual([[{ toolName: "ping", point: "tool.permission", outcome: "reject", reason: "denied", by: "policy" }, "c1"]]);
     const body = rejected[0]!.body as Record<string, unknown>;
     if (capture === "metadata") expect(JSON.stringify(body)).not.toContain("secret-reason");
     else expect(body.note).toBe("策略不许：secret-reason");
@@ -179,7 +179,7 @@ test("要人审批且人拒绝：permission.wait（denied / human）+ tool.permi
   const records = await recordsOf(echo, r.runId);
   expect(records.find((e) => e.kind === "span_end" && e.name === "permission.wait")?.attributes).toMatchObject({ decision: "denied", decidedBy: "human" });
   expect(toolDecisions(records).map((e) => e.attributes)).toEqual([
-    { toolName: "ping", point: "tool.permission", outcome: "reject", reason: "denied", by: "human", toolCallId: "c1" },
+    { toolName: "ping", point: "tool.permission", outcome: "reject", reason: "denied", by: "human" },
   ]);
   expect(records.some((e) => e.name === "tool.execute")).toBe(false);
 });
@@ -274,7 +274,7 @@ test("输入 → 这一轮 → 这一轮的工具调用：turn.execute 记引出
     { inputId: steered, channel: "steer", runId: r.runId, turnId: firstTurn },
   ]);
   const skipped = toolDecisions(records);
-  expect(skipped.map((e) => [e.attributes, e.scope.turnId])).toEqual([[{ toolName: "b", point: "tool.start", outcome: "skip", reason: "superseded", toolCallId: "c2" }, turnStarts[0]!.scope.turnId]]);
+  expect(skipped.map((e) => [e.attributes, e.scope.turnId])).toEqual([[{ toolName: "b", point: "tool.start", outcome: "skip", reason: "superseded" }, turnStarts[0]!.scope.turnId]]);
   // 插话入账那条也带着同一个 inputId
   const appended = records.filter((e) => e.name === "agent.message.appended" && (e.body as { source?: string }).source === "steer");
   expect(appended.map((e) => (e.body as { inputId?: string }).inputId)).toEqual([steered]);
@@ -295,7 +295,7 @@ test("方言丢掉的工具调用记 tool.parse 的拒绝：哪种丢法、哪�
     const r = await echo.send("go");
     const rec = toolDecisions(await recordsOf(echo, r.runId));
     expect(rec.map((e) => [e.attributes, e.scope.toolCallId])).toEqual([
-      [{ code: "tool_call_dropped", argsChars: 29, toolName: "write", point: "tool.parse", outcome: "reject", reason: "bad_json", toolCallId: "c9" }, "c9"],
+      [{ code: "tool_call_dropped", argsChars: 29, toolName: "write", point: "tool.parse", outcome: "reject", reason: "bad_json" }, "c9"],
     ]);
     expect((rec[0]!.body as { note?: string }).note).toBe(capture === "content" ? '{"path":"a.ts","content":"sec' : undefined);
   }
@@ -346,7 +346,7 @@ test("中断落在一批工具中间：没启动的那个记 tool.start 的跳�
   const { echo } = await echoWith({ turns: [both, textTurn("好")], tools: [step("a", () => holder.echo!.agent.interrupt()), step("b")] });
   holder.echo = echo;
   const r = await echo.send("go");
-  expect(toolDecisions(await recordsOf(echo, r.runId)).map((e) => [e.attributes.point, e.attributes.outcome, e.attributes.reason, e.attributes.toolCallId])).toEqual([
+  expect(toolDecisions(await recordsOf(echo, r.runId)).map((e) => [e.attributes.point, e.attributes.outcome, e.attributes.reason, e.scope.toolCallId])).toEqual([
     ["tool.start", "skip", "interrupted", "c2"],
   ]);
 });
@@ -762,6 +762,10 @@ test("收件（2026-12-02）：生命周期闸拒掉的投递记 inbox.ingress �
     const decisions = all.filter((e) => e.name === "decision");
     const polls = decisions.filter((e) => e.attributes.point === "inbox.poll");
     expect(polls.map((e) => `${e.attributes.outcome}:${e.attributes.reason}`)).toEqual(["skip:busy"]);
+    // 轮询那一拍是后台的判断（2026-12-08）：记成 run 之外的活动，不挂在恰好在跑的用户 run 上
+    const runRecords = lookup.kind === "found" ? lookup.observation.records : [];
+    expect(runRecords.some((e) => e.name === "decision" && e.attributes.point === "inbox.poll")).toBe(false);
+    expect(polls[0]!.scope.runId).toBeUndefined();
     const ingress = decisions.filter((e) => e.attributes.point === "inbox.ingress");
     expect(ingress.map((e) => [e.attributes.outcome, e.attributes.reason, e.attributes.via])).toEqual([["reject", "stopping", "deliver"]]);
   } finally {
@@ -891,7 +895,7 @@ test("授权拒绝细分（2026-12-02）：策略交回的裁决不合法记 inv
     const r = await echo.send("go");
     const records = await recordsOf(echo, r.runId);
     const rejected = toolDecisions(records);
-    expect(rejected.map((e) => e.attributes), reason).toEqual([{ toolName: "ping", point: "tool.permission", outcome: "reject", reason, by: "policy", toolCallId: "c1" }]);
+    expect(rejected.map((e) => [e.attributes, e.scope.toolCallId]), reason).toEqual([[{ toolName: "ping", point: "tool.permission", outcome: "reject", reason, by: "policy" }, "c1"]]);
     expect((rejected[0]!.body as { note?: string }).note).toBe(text);
     expect(ran.n).toBe(0);
     // 给模型的工具结果就是那句话（与改之前一字不差）
@@ -959,4 +963,31 @@ test("授权拒绝的分类（2026-12-02，PermissionVerdict.cause）：没有�
     const rejected = toolDecisions(await recordsOf(echo, r.runId));
     expect(rejected.map((e) => e.attributes.reason), cause).toEqual([expected]);
   }
+});
+
+test("后台判出来的事实不挂此刻的 run（2026-12-08）：收件刷新扫进来的、定时器自己判的走只有身份的 scope；本进程投递、在工具里建定时任务照旧跟着 run", () => {
+  const handed: { name: string; scope: unknown; attrs: Readonly<Record<string, unknown>> }[] = [];
+  const ctx = (descriptorName: string): Parameters<typeof factSinkToThread>[1] => ({
+    capturePolicy: "metadata",
+    now: () => 1,
+    scope: () => ({ sessionId: "s1", runId: "run:active", turnId: "run:active/1#1" }),
+    backgroundScope: () => ({ sessionId: "s1" }),
+    handoff: { fact: (_at, scope, p) => void handed.push({ name: `${descriptorName}:${p.name}`, scope, attrs: p.attributes }), failed: () => { throw new Error("不该失败"); } },
+  });
+  const inbox = factSinkToThread(inboxFactDescriptor, ctx("inbox"));
+  inbox.offer({ kind: "accepted", records: [{ role: "environment", recordId: "r1" }], via: "refresh", occurredAt: 1 });
+  inbox.offer({ kind: "accepted", records: [{ role: "environment", recordId: "r2" }], via: "deliver", occurredAt: 1 });
+  inbox.offer({ kind: "decision", decision: decide({ point: INBOX_REFRESH, outcome: "skip", reason: "legacy_record", attrs: { recordId: "r3" } }), occurredAt: 1 });
+  const schedule = factSinkToThread(scheduleFactDescriptor, ctx("schedule"));
+  schedule.offer({ kind: "delivered", id: "s-a", via: "tick", occurredAt: 1 });
+  schedule.offer({ kind: "created", id: "s-b", occurredAt: 1 });
+
+  const runOf = (h: (typeof handed)[number]) => (h.scope as { runId?: string }).runId ?? null;
+  expect(handed.map((h) => [h.name, runOf(h)])).toEqual([
+    ["inbox:inbox.accepted", null], // 刷新扫进来的：后台
+    ["inbox:inbox.accepted", "run:active"], // 本进程投递的：跟着当时的 run
+    ["inbox:decision", null], // 按拍判的点：后台
+    ["schedule:schedule.delivered", null], // 定时器按点投递：后台
+    ["schedule:schedule.created", "run:active"], // 在工具里建的：跟着 run
+  ]);
 });

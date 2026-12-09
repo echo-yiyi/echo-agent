@@ -24,7 +24,7 @@ import { freezeInstrumentation, freezeOwner } from "./identity.ts";
 import { LiveEchoObservations } from "./query.ts";
 import type { SequencerLimits } from "./sequencer.ts";
 import { ObservationThread } from "./thread.ts";
-import type { ObservationCapturePolicy, ObservationOwner, ObservedRunSource, RuntimePhase } from "./types.ts";
+import type { ObservationCapturePolicy, ObservationLink, ObservationOwner, ObservedRunSource, RuntimePhase } from "./types.ts";
 import type { ObservableStateInput, ObservationWork, RunIdentity, RunOutcomeData } from "./worker-protocol.ts";
 
 /** builtin Entry 的 owner（OR13 known）。按需构造而不是模块顶层常量：避免与 extension/builtin.ts 的环状 import 在求值期撞 TDZ。 */
@@ -64,6 +64,11 @@ export type RunAcceptInput = Readonly<{
   modelBinding: RunModelBinding;
   /** 从入队到拿到 permit 等了多久（admission 颁发的 run 才有；隔离子循环不排队，不带）。 */
   waitedMs?: number;
+  /**
+   * `run.accepted` 指回触发者的 link（2026-12-08）。只有知道得比 run 头更细的地方才给：派出子 agent 的那次工具调用
+   * 带上父 run 里那次 `tool.execute` 的 spanId。不给时观测线程照 run 头 `source` 推（triggeredBy / parentRunId）。
+   */
+  links?: readonly ObservationLink[];
 }>;
 
 export type RunCloseInput = Readonly<{
@@ -95,6 +100,7 @@ export class ObservationRuntime {
   private readonly clock: Clock;
   private readonly thread: ObservationThread;
   private scopeSupplier: ObservationScopeSupplier = () => ({});
+  private backgroundScopeSupplier: ObservationScopeSupplier = () => ({});
   private phase: RuntimePhase = "ready";
   /** 已在观测线程里登记的探针身份 → 编号。 */
   private readonly sinks = new Map<string, number>();
@@ -133,8 +139,10 @@ export class ObservationRuntime {
    * Agent 把「此刻的 run / turn 归属」供给挂进来（`observationScope()`）：所有 sink 在事实到达时刻读一次它。
    * 没挂之前供给返回 `{}`（runtime-scoped）——供给必须返回对象，返回 undefined 会被判成归属不可知而开 gap。
    */
-  bindScope(supplier: ObservationScopeSupplier): void {
+  bindScope(supplier: ObservationScopeSupplier, background?: ObservationScopeSupplier): void {
     this.scopeSupplier = supplier;
+    // 后台判出来的事实（descriptor 的 `background`）用的：只有「哪个 agent、哪段会话」，不带此刻的 run / turn
+    if (background !== undefined) this.backgroundScopeSupplier = background;
   }
 
   /** 等观测线程把此刻之前交出去的全部写完（`echo.observations.flush()`）。永不 reject。 */
@@ -164,6 +172,7 @@ export class ObservationRuntime {
       capturePolicy: this.capturePolicy,
       now: () => this.clock.now(),
       scope: scope ?? (() => this.scopeSupplier()),
+      backgroundScope: () => this.backgroundScopeSupplier(),
       handoff: {
         fact: (at, raw, projection) => {
           try {
@@ -192,6 +201,7 @@ export class ObservationRuntime {
       runId: input.runId,
       source: input.source,
       ...(input.waitedMs !== undefined ? { waitedMs: input.waitedMs } : {}),
+      ...(input.links !== undefined ? { links: input.links } : {}),
       identity: { agentId: input.agentId, agentInstanceId: input.agentInstanceId, sessionId: input.sessionId },
       model: {
         provider: model.provider,

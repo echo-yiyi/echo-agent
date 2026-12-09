@@ -12,7 +12,7 @@
 
 import type { CapabilityFactDescriptor, ObservationFactProjection } from "../observability/fact-sink.ts";
 import type { ObservationCapturePolicy } from "../observability/types.ts";
-import { projectDecision, type Decision, type DecisionMemo, type DecisionPoint } from "../observability/decision.ts";
+import { isBackgroundDecision, projectDecision, type Decision, type DecisionMemo, type DecisionPoint } from "../observability/decision.ts";
 import type { Schedule } from "./types.ts";
 
 /**
@@ -61,8 +61,18 @@ export type ScheduleFact = ScheduleLedgerFact | Readonly<{ kind: "decision"; dec
 
 export const SCHEDULE_INSTRUMENTATION = { name: "echo.schedule", version: "2" } as const;
 
+/**
+ * 定时器自己判出来的事实（2026-12-08）：那一拍走不走（`schedule.tick`）、到期的投不投（`schedule.fire`）、按点投递与投递后记账失败。
+ * 它们与此刻在跑的 run 无关，记成 run 之外的活动；在工具里建、取消、被拒的那几条照旧跟着当时的 run。
+ */
+function isBackgroundScheduleFact(fact: ScheduleFact): boolean {
+  if (fact.kind === "decision") return isBackgroundDecision(fact.decision) || fact.decision.point.id === SCHEDULE_FIRE.id;
+  return fact.kind === "delivered" || fact.kind === "bookkeeping-failed";
+}
+
 export const scheduleFactDescriptor: CapabilityFactDescriptor<ScheduleFact> = {
   instrumentation: SCHEDULE_INSTRUMENTATION,
+  background: isBackgroundScheduleFact,
   project(fact: ScheduleFact, policy: ObservationCapturePolicy, memo?: DecisionMemo): ObservationFactProjection | null {
     if (policy === "off") return null;
     // 决定点：run 之外的活动，空 scope；按拍反复判的点靠这个 sink 的 memo 只记变化

@@ -111,12 +111,13 @@ describe("循环事实逐 kind 固定投影（metadata 档）", () => {
   }
 
   test("压缩与 Agent 自身的事实走各自的 descriptor，产出的仍是同一套记录名", () => {
-    const start = projectCompactionFact({ kind: "compaction_started", reason: "auto", runId: "run:t", at: 1_009 }, "metadata")!;
+    const start = projectCompactionFact({ kind: "compaction_started", reason: "auto", startedAt: 1_009, runId: "run:t", at: 1_009 }, "metadata")!;
     expect([start.kind, start.name]).toEqual(["span_start", "context.compact"]);
     const end = projectCompactionFact(
       {
         kind: "compaction_ended",
         reason: "auto",
+        startedAt: 1_009,
         compaction: { spans: [{ from: 0, to: 2, summary: "s" }], clearedBefore: 0 } as never,
         stages: ["summary"],
         results: [{ stage: "clear", result: "no_change" }, { stage: "summary", result: "applied" }],
@@ -134,7 +135,7 @@ describe("循环事实逐 kind 固定投影（metadata 档）", () => {
     expect([res.kind, res.name, res.attributes, res.body]).toEqual(["event", "agent.resource.changed", { kind: "tool", action: "added", source: "test" }, { kind: "tool", action: "added", name: "x", source: "test" }]);
     const q = projectAgentFact({ kind: "queue_updated", queue: "inbox", size: 2, at: 1_014 }, "metadata")!;
     expect([q.kind, q.name, q.body]).toEqual(["event", "agent.queue.updated", { queue: "inbox", size: 2 }]);
-    expect(projectCompactionFact({ kind: "compaction_started", reason: "auto", runId: "run:t", at: 1 }, "off")).toBeNull();
+    expect(projectCompactionFact({ kind: "compaction_started", reason: "auto", startedAt: 1, runId: "run:t", at: 1 }, "off")).toBeNull();
     expect(projectAgentFact({ kind: "queue_updated", queue: "inbox", size: 2, at: 1 }, "off")).toBeNull();
   });
 
@@ -161,7 +162,7 @@ describe("循环事实逐 kind 固定投影（metadata 档）", () => {
       "event",
       "decision",
       "c9",
-      { code: "tool_call_dropped", argsChars: 32, toolName: "write", point: "tool.parse", outcome: "reject", reason: "bad_json", toolCallId: "c9" },
+      { code: "tool_call_dropped", argsChars: 32, toolName: "write", point: "tool.parse", outcome: "reject", reason: "bad_json" },
     ]);
     expect(JSON.stringify(meta.body)).not.toContain("secret"); // 参数是正文：metadata 档不带
     expect((projectLoopFact(fact(3, dropped), "content")!.body as { note?: string }).note).toBe(args);
@@ -184,14 +185,21 @@ describe("循环事实逐 kind 固定投影（metadata 档）", () => {
     expect(projectCompactionFact({ kind: "compaction_failed", reason: "auto", message: "no compaction stage changed the context", runId: "run:t", at: 1 }, "metadata")!.attributes).toEqual({ reason: "auto" });
   });
 
-  test("off 档一律不生成；metadata 档流式增量 / 工具进展不成记录", () => {
+  test("off 档一律不生成；流式片段不逐条成记录，生成 / 工具结束那条带汇总（2026-12-08，两档都带）", () => {
     expect(projectLoopFact(fact(1, { kind: "loop_started" }), "off")).toBeNull();
-    const delta = fact(2, { kind: "generation_delta", delta: { type: "text_delta", text: "a" } as never });
-    expect(projectLoopFact(delta, "metadata")).toBeNull();
-    expect(projectLoopFact(delta, "content")?.name).toBe("model.generate.delta");
-    const progress = fact(3, { kind: "tool_progress", toolCallId: "c", partial: "p" });
-    expect(projectLoopFact(progress, "metadata")).toBeNull();
-    expect(projectLoopFact(progress, "content")?.name).toBe("tool.execute.progress");
+    const done = fact(2, {
+      kind: "message_committed",
+      message: { role: "assistant", content: [{ type: "text", text: "hi" }], stopReason: "stop", usage: null, at: 2 } as never,
+      stream: { chunks: 7, firstChunkAt: 1_234 },
+    });
+    for (const policy of ["metadata", "content"] as const) {
+      const body = projectLoopFact(done, policy)!.body as Record<string, unknown>;
+      expect([body.streamChunks, body.firstChunkAt], policy).toEqual([7, 1_234]);
+    }
+    const ended = fact(3, { kind: "tool_ended", toolCallId: "c", toolName: "subagent", result: { content: "ok", isError: false, metadata: null }, progressUpdates: 472 });
+    expect((projectLoopFact(ended, "metadata")!.body as Record<string, unknown>).progressUpdates).toBe(472);
+    const quiet = fact(4, { kind: "tool_ended", toolCallId: "c", toolName: "bash", result: { content: "ok", isError: false, metadata: null }, progressUpdates: 0 });
+    expect((projectLoopFact(quiet, "metadata")!.body as Record<string, unknown>).progressUpdates).toBeUndefined();
   });
 
   test("metadata 只出尺寸与计数，不出正文；content 才带 params / text / result", () => {
@@ -420,15 +428,10 @@ describe("content 档的工具载荷在投影时就按预算收（2026-09-14）�
     expect(seq.committedRecords().map((r) => r.name)).toEqual(["run.accepted", "tool.execute"]);
   });
 
-  test("工具参数、进展、tool_use 的 input：结构化的放不进就不带（标 omitted），字符串进展截断", () => {
+  test("工具参数、tool_use 的 input：结构化的放不进就不带（标 omitted）", () => {
     const start = projectLoopFact(fact(1, { kind: "tool_started", toolCallId: "c1", toolName: "echo", params: { text: big } }), "content")!.body as Record<string, unknown>;
     expect([start.params, start.paramsOmitted, start.argsTruncated]).toEqual([undefined, true, true]);
-
-    const textProgress = projectLoopFact(fact(2, { kind: "tool_progress", toolCallId: "c1", partial: big }), "content")!.body as Record<string, unknown>;
-    expect((textProgress.partial as string).length).toBeLessThanOrEqual(MAX_PROJECTED_TEXT_BYTES);
-    expect(textProgress.partialTruncated).toBe(true);
-    const objectProgress = projectLoopFact(fact(3, { kind: "tool_progress", toolCallId: "c1", partial: bigObject }), "content")!.body as Record<string, unknown>;
-    expect([objectProgress.partial, objectProgress.partialOmitted]).toEqual([undefined, true]);
+    void bigObject;
 
     const message = {
       role: "assistant",
@@ -819,19 +822,25 @@ describe("thinking 块进摘要（事实不因预算而丢）", () => {
     expect(body.thinkingChars).toBeUndefined();
   });
 
-  test("thinking_end 的回放判据不再丢：signature 与 redacted 进 body（只此一处能看到）", () => {
-    const end = fact(2, { kind: "generation_delta", delta: { type: "thinking_end", signature: "reasoning_text", redacted: true } as never });
-    const body = bodyOf(end, "content");
-    expect(body.deltaType).toBe("thinking_end");
-    expect(body.signature).toBe("reasoning_text");
-    expect(body.redacted).toBe(true);
+  test("思考的回放判据不丢（2026-12-08）：signature 去重进摘要（两档都记），被抹掉的块计数", () => {
+    const m = assistant([
+      { type: "thinking", thinking: "", signature: "reasoning_text", redacted: true },
+      { type: "thinking", thinking: "想一下", signature: "reasoning_text" },
+      { type: "text", text: "答" },
+    ]);
+    for (const policy of ["metadata", "content"] as const) {
+      const body = bodyOf(m, policy);
+      expect([body.thinkingSignatures, body.thinkingRedacted], policy).toEqual([["reasoning_text"], 1]);
+    }
   });
 
-  test("thinking_delta 的正文照旧逐条落库：摘要被截断也还有第二处可查", () => {
-    const d = fact(3, { kind: "generation_delta", delta: { type: "thinking_delta", text: "一段思考" } as never });
-    const body = bodyOf(d, "content");
-    expect(body.deltaType).toBe("thinking_delta");
-    expect(body.text).toBe("一段思考");
-    expect(body.signature).toBeUndefined();
+  test("摘要被截断时整份内容块另存成 JSON 正文 blob（2026-12-08）：完整正文不再靠逐条的流式片段保住", () => {
+    const long = assistant([{ type: "thinking", thinking: "T".repeat(MAX_PROJECTED_TEXT_BYTES) }, { type: "text", text: "A".repeat(MAX_PROJECTED_TEXT_BYTES) }]);
+    const p = projectLoopFact(long, "content")!;
+    expect((p.body as Record<string, unknown>).textTruncated).toBe(true);
+    expect(p.jsonBlobs?.fullContent).toEqual((long as unknown as { message: { content: unknown } }).message.content);
+    // 没截断不多存；metadata 档从不存
+    expect(projectLoopFact(assistant([{ type: "text", text: "短" }]), "content")!.jsonBlobs).toBeUndefined();
+    expect(projectLoopFact(long, "metadata")!.jsonBlobs).toBeUndefined();
   });
 });

@@ -47,6 +47,7 @@ import {
   TOOL_START,
   TURN_CONTEXT_BEFORE_BUILD,
   type LoopProbeFn,
+  type StreamPhase,
 } from "./observe.ts";
 import type { AgentLoopConfig, AttemptResult, Emit, LoopDeps, TurnCause, TurnResult } from "./types.ts";
 
@@ -249,12 +250,12 @@ async function runAttempt(deps: RunDeps, turnId: string, attempt: number, workse
       const error = agentError("internal", "internal", errText(e), false);
       if (!progress.ended) {
         if (!progress.opened) {
-          probe({ kind: "generation_started" }, turnId);
+          probe({ kind: "generation_started", attempt }, turnId);
           await emit({ type: "message_start", role: "assistant" });
         }
         const failure: AgentMessage = { role: "assistant", content: [], stopReason: "error", usage: null, error, at: Date.now() };
         context.messages.push(failure);
-        probe({ kind: "message_committed", message: failure }, turnId);
+        probe({ kind: "message_committed", message: failure, attempt }, turnId);
         await emit({ type: "message_end", message: failure });
       }
       result = { kind: "failed", error };
@@ -359,6 +360,10 @@ async function callModel(deps: RunDeps, turnId: string, attempt: number, workset
   // 用已经流出来的半截合成一条 aborted 定稿（与 provider 自己报 aborted 时同一个 `finalizeError`），照常入账收尾
   const { probe } = deps;
   let lastPartial: AssistantMessage | null = null;
+  // 流式片段只计数（2026-12-08）：片段不逐条交给探针，生成结束那条带块数、第一个片段到达的时刻与三类片段各自的首末时刻
+  let streamChunks = 0;
+  let firstChunkAt: number | undefined;
+  const phases: { -readonly [K in StreamPhase]?: [number, number] } = {};
   const opened = await raceAbort(
     Promise.resolve(
       streamFn(config.model, { systemPrompt: context.systemPrompt, messages: llmMessages, tools: toolSchemas(tools) }, { signal, apiKey, thinkingLevel: config.thinkingLevel }),
@@ -385,11 +390,19 @@ async function callModel(deps: RunDeps, turnId: string, attempt: number, workset
       lastPartial = item.partial;
       if (item.type === "start") {
         progress.opened = true;
-        probe({ kind: "generation_started" }, turnId);
+        probe({ kind: "generation_started", attempt }, turnId);
         await emit({ type: "message_start", role: "assistant" });
         continue;
       }
-      probe({ kind: "generation_delta", delta: item }, turnId);
+      streamChunks += 1;
+      const chunkAt = Date.now();
+      firstChunkAt ??= chunkAt;
+      const phase: StreamPhase | null = item.type.startsWith("thinking") ? "thinking" : item.type.startsWith("text") ? "text" : item.type.startsWith("toolcall") ? "toolcall" : null;
+      if (phase !== null) {
+        const p = phases[phase];
+        if (p === undefined) phases[phase] = [chunkAt, chunkAt];
+        else p[1] = chunkAt;
+      }
       // 方言丢掉的工具调用不进定稿、也就不进 transcript：记一条 tool.parse 的拒绝，否则账本里一点痕迹都没有。
       // 原因按结构化字段分（不读 message 文字）：无主片段有自己的 code；没有名字的不解析参数、直接丢（openai 方言），先于 JSON 判
       if (item.type === "warning" && item.toolCall !== undefined) {
@@ -419,14 +432,14 @@ async function callModel(deps: RunDeps, turnId: string, attempt: number, workset
   // 退化路径：违约或无流式后端没发过 start，补一个，保「每个定稿消息必有成对 start/end」。
   if (!progress.opened) {
     progress.opened = true;
-    probe({ kind: "generation_started" }, turnId);
+    probe({ kind: "generation_started", attempt }, turnId);
     await emit({ type: "message_start", role: "assistant" });
   }
 
   const finalMsg = { ...final, at: Date.now() };
   context.messages.push(finalMsg);
   progress.ended = true;
-  probe({ kind: "message_committed", message: finalMsg }, turnId);
+  probe({ kind: "message_committed", message: finalMsg, attempt, stream: { chunks: streamChunks, ...(firstChunkAt === undefined ? {} : { firstChunkAt }), phases } }, turnId);
   await emit({ type: "message_end", message: finalMsg });
   if (final.usage !== null) {
     probe({ kind: "usage", usage: final.usage }, turnId);
@@ -722,12 +735,14 @@ async function runOneTool(
   // 由外层 catch 把 turn 关成 failed——与 tool_execution_start 的行为对齐
   let updateFailure: unknown = null;
   const updates: Promise<void>[] = [];
+  /** 执行中回报的中间进展次数（2026-12-08）：进展不逐条交给探针，工具结束那条带这个数。 */
+  let progressUpdates = 0;
   /** 工具违约（抛了、或交回来的不是一份结果）：记成一条出错的工具结果，这一轮照常往下走。 */
   const crashedWith = async (message: string) => {
     await notify(hooks, config, { type: "toolUseFailed", toolCallId: use.id, toolName: use.name, cause: "crashed", message });
     const crashed: AgentToolResult = { content: message, isError: true, metadata: null };
     // `crashed`：工具违约，与工具自己交回一份 error 结果分开（2026-12-02）
-    probe({ kind: "tool_ended", toolCallId: use.id, toolName: use.name, result: crashed, crashed: true }, turnId);
+    probe({ kind: "tool_ended", toolCallId: use.id, toolName: use.name, result: crashed, crashed: true, progressUpdates }, turnId);
     await emit({ type: "tool_execution_end", toolCallId: use.id, toolName: use.name, result: crashed });
     return toolResultMessage(use.id, use.name, message, true);
   };
@@ -741,7 +756,7 @@ async function runOneTool(
       iteration,
       signal,
       onUpdate: (partial) => {
-        probe({ kind: "tool_progress", toolCallId: use.id, partial }, turnId);
+        progressUpdates += 1;
         updates.push(
           emit({ type: "tool_execution_update", toolCallId: use.id, partial }).catch((e: unknown) => {
             updateFailure ??= e;
@@ -777,7 +792,7 @@ async function runOneTool(
     probe({ kind: "decision", decision: decide({ point: TOOL_POST_TOOL_USE, outcome: "reject", reason: "blocked", by: "hook", attrs: postAttrs, links: subject.links, note: reason }) }, turnId);
     await notify(hooks, config, { type: "toolUseDenied", toolCallId: use.id, toolName: use.name, by: "hook", reason });
     const denied: AgentToolResult = { content: reason, isError: true, metadata: null };
-    probe({ kind: "tool_ended", toolCallId: use.id, toolName: use.name, result: denied }, turnId);
+    probe({ kind: "tool_ended", toolCallId: use.id, toolName: use.name, result: denied, progressUpdates }, turnId);
     await emit({ type: "tool_execution_end", toolCallId: use.id, toolName: use.name, result: denied });
     return toolResultMessage(use.id, use.name, reason, true);
   }
@@ -798,7 +813,7 @@ async function runOneTool(
   // 超不超上限只判这一次：探针的 `spilled` 与下面的外存用同一个结果（2026-12-02，不为观测多数一遍字）
   const save = config.saveToolOutput;
   const spills = save !== undefined && exceedsInline(finalResult.content, tool.maxInlineTokens ?? TOOL_OUTPUT_INLINE_TOKENS);
-  probe({ kind: "tool_ended", toolCallId: use.id, toolName: use.name, result: finalResult, ...(spills ? { spilled: true } : {}) }, turnId);
+  probe({ kind: "tool_ended", toolCallId: use.id, toolName: use.name, result: finalResult, ...(spills ? { spilled: true } : {}), progressUpdates }, turnId);
   await emit({ type: "tool_execution_end", toolCallId: use.id, toolName: use.name, result: finalResult });
   // **入账前外存**（2026-11-02）：事件与 hook 拿的是全文，记进对话的超上限就只剩说明加头尾预览、全文进会话目录。
   // 读回工具不在本轮菜单上（比如角色收紧掉了）就不在说明里点它的名——不教模型用它没有的工具

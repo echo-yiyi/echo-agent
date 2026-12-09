@@ -48,9 +48,15 @@ export type SubagentOutcome =
 export type SubagentDeps = {
   /** 父池里能给子 agent 的工具名（不含 `subagent` 自己、`tool_search`、标了 `delegable: false` 的）。 */
   availableTools(): readonly string[];
-  /** 前台：在父 run 的这次工具调用（`toolCallId`）里嵌套跑到完。`onProgress` 收子 agent 的文字增量与回执（进 tool_execution_update）。 */
-  runForeground(spec: SubagentSpec, ctx: { toolCallId: string; signal?: AbortSignal; onProgress?: (text: string) => void }): Promise<SubagentOutcome>;
-  /** 后台：起一个 kind "subagent" 的后台任务，每条回执与收尾都投 inbox。`toolCallId` 是派出它的那次工具调用。没有后台队列就不给。 */
+  /**
+   * 前台：在父 run 的这次工具调用（`toolCallId`）里嵌套跑到完。`onProgress` 收子 agent 的文字增量与回执（进 tool_execution_update）。
+   * `runId` / `turnId` 是这次工具调用所在的 run 与 turn：子 agent 的 `run.accepted` 据此指回父 run 里那次 `tool.execute`（2026-12-08）。
+   */
+  runForeground(spec: SubagentSpec, ctx: { runId: string; turnId: string; toolCallId: string; signal?: AbortSignal; onProgress?: (text: string) => void }): Promise<SubagentOutcome>;
+  /**
+   * 后台：起一个 kind "subagent" 的后台任务，每条回执与收尾都投 inbox。`startedBy` 是派出它的那次工具调用，带上所在的 turn
+   * （同上，拼父 run 里 `tool.execute` 的 spanId）。没有后台队列就不给。
+   */
   runBackground?(spec: SubagentSpec, label: string, startedBy: ToolCallRef): { ok: true; id: string } | { ok: false; message: string };
 };
 
@@ -122,7 +128,7 @@ export function makeSubagentTool(deps: SubagentDeps): ModelTool<Params, Subagent
       }
       if (background === true) {
         if (deps.runBackground === undefined) return toolError("This agent has no background queue; background: true is not supported");
-        const r = deps.runBackground(spec, task.slice(0, 60), { runId: ctx.runId, toolCallId: ctx.toolCallId });
+        const r = deps.runBackground(spec, task.slice(0, 60), { runId: ctx.runId, turnId: ctx.turnId, toolCallId: ctx.toolCallId });
         return r.ok
           ? toolOk(`Started subagent ${r.id} in the background; its receipts and final notice will be delivered to you as they happen`, {
               reported: false,
@@ -131,7 +137,7 @@ export function makeSubagentTool(deps: SubagentDeps): ModelTool<Params, Subagent
             })
           : toolError(r.message);
       }
-      const outcome = await deps.runForeground(spec, { toolCallId: ctx.toolCallId, ...(ctx.signal === undefined ? {} : { signal: ctx.signal }), ...(ctx.onUpdate === undefined ? {} : { onProgress: ctx.onUpdate.bind(ctx) }) });
+      const outcome = await deps.runForeground(spec, { runId: ctx.runId, turnId: ctx.turnId, toolCallId: ctx.toolCallId, ...(ctx.signal === undefined ? {} : { signal: ctx.signal }), ...(ctx.onUpdate === undefined ? {} : { onProgress: ctx.onUpdate.bind(ctx) }) });
       return renderOutcome(outcome);
     },
   };

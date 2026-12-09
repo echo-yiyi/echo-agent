@@ -104,7 +104,30 @@ h1.title { font-family: var(--font-display); font-size: 22px; font-weight: 650; 
 .l3 { color: var(--ink-3); font-size: var(--size-caption); font-family: var(--font-mono); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .clip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 
-.sessions .lhead, .sessions .lrow { grid-template-columns: minmax(320px, 3fr) minmax(200px, 1.6fr) 72px 72px 88px; }
+/* 首页：项目（2026-12-09）——每个项目一块，下面列它用到的「产品 · agent」 */
+.proj { border-bottom: 1px solid var(--line); }
+.proj:last-child { border-bottom: 0; }
+.proj-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 16px; padding: 18px 24px 10px; align-items: baseline; }
+.proj-stats { display: flex; gap: 14px; color: var(--ink-3); font-size: var(--size-ui); white-space: nowrap; }
+.proj-stats b { color: var(--ink); font-weight: 600; }
+.arow { display: grid; grid-template-columns: minmax(220px, 2fr) 84px 96px minmax(200px, 1.4fr) 64px; gap: 16px; padding: 7px 24px 7px 40px; align-items: baseline; font-size: var(--size-ui); }
+.arow:last-child { padding-bottom: 18px; }
+.arow:hover { background: var(--raised); }
+.aname { color: var(--ink); font-weight: 600; }
+/* 项目页：按「产品 · agent」分组的 session */
+.group { margin-bottom: 18px; }
+.group-head { display: flex; align-items: baseline; gap: 14px; padding: 12px 24px; background: var(--raised); border-bottom: 1px solid var(--line); }
+.group-title { font-family: var(--font-display); font-size: var(--size-h3); font-weight: 650; color: var(--ink); }
+.group-meta { color: var(--ink-3); font-size: var(--size-ui); }
+.slist .lhead, .slist .lrow { grid-template-columns: minmax(320px, 3fr) 108px 56px minmax(190px, 1.3fr) 56px; }
+.slist .lrow--child > .clip { padding-left: 16px; border-left: 2px solid var(--line-strong); }
+.slist .lrow--child { background: var(--raised); padding-top: 12px; padding-bottom: 12px; }
+.linkbtn.fold { display: block; width: 100%; text-align: left; padding: 10px 24px; border-top: 1px solid var(--line-soft); font-size: var(--size-ui); }
+.linkbtn.fold:hover { background: var(--raised); }
+.flag { color: var(--bad); font-size: var(--size-caption); }
+/* 「正在跑」：不是交互态，不用交互蓝；与工具同一对色 */
+.pill--info { background: var(--tool-soft); color: var(--tool); }
+.subtitle { margin: -8px 0 16px; color: var(--ink-3); font-family: var(--font-mono); font-size: var(--size-caption); }
 .sname { font-family: var(--font-display); font-size: var(--size-h3); font-weight: 650; color: var(--ink); }
 .reason { color: var(--bad); font-size: var(--size-ui); word-break: break-word; }
 
@@ -192,6 +215,7 @@ table.plain th { color: var(--ink-3); font-weight: 600; }
 .mark { flex: none; font-size: var(--size-caption); color: var(--ink-3); white-space: nowrap; }
 .mark--caution { color: var(--warn); font-weight: 600; }
 .mark--critical { color: var(--bad); font-weight: 600; }
+a.mark--link { color: var(--accent-ink); font-weight: 600; }
 .c-dur { text-align: right; font-family: var(--font-mono); font-size: var(--size-ui); color: var(--ink-2); }
 .c-bar { position: relative; height: 100%; padding: 0 !important; background-image: repeating-linear-gradient(90deg, var(--line-soft) 0 1px, transparent 1px var(--tick)); }
 .wf-head .axis { background-image: repeating-linear-gradient(90deg, var(--line) 0 1px, transparent 1px var(--tick)); }
@@ -306,7 +330,7 @@ function copyButton(label, text) {
   return b;
 }
 
-/* ── 地址：?（session 列表）/ ?session=<id>&tab=…（一段 session）/ ?run=<id>&evt=<seq>&dtab=…（run 详情）── */
+/* ── 地址：?（项目）/ ?project=<目录>（一个项目）/ ?session=<id>&tab=…（一段 session）/ ?run=<id>&evt=<seq>&dtab=…（run 详情）── */
 function hrefOf(params) {
   const q = new URLSearchParams();
   for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== "") q.set(k, String(v));
@@ -331,7 +355,8 @@ function parseRoute() {
     return { view: "run", runId: p.get("run"), evt: Number.isInteger(evt) && evt > 0 ? evt : null, dtab: p.get("dtab") ?? "overview" };
   }
   if (p.get("session")) return { view: "session", sessionId: p.get("session"), tab: ["runs", "activity", "health"].includes(p.get("tab")) ? p.get("tab") : "runs" };
-  return { view: "sessions" };
+  if (p.has("project")) return { view: "project", workspace: p.get("project") };
+  return { view: "projects" };
 }
 
 const STATE = {
@@ -342,9 +367,9 @@ const STATE = {
   lastOk: 0,
   lastFetch: 0,
   resetScroll: true,
-  // session 列表
+  // 项目 / 项目页（都用 /api/sessions 那一份）：已关闭的缺省不列；项目页里展开了的组（`<产品 · agent>`）
   sessions: null, sessionsProblem: null,
-  filters: { product: "all", agent: "all", workspace: "all", health: "all", closed: false },
+  filters: { closed: false }, unfolded: new Set(),
   // session 页
   runsPage: null, activity: null, health: null, healthDigest: null, tabErr: null, showChildren: true, actCat: "all",
   // run 详情
@@ -523,6 +548,7 @@ function onRoute() {
   if (r.view !== "session" || prev.view !== "session" || prev.sessionId !== r.sessionId) {
     STATE.runsPage = null; STATE.activity = null; STATE.health = null; STATE.healthDigest = null; STATE.actCat = "all";
   }
+  if (r.view !== "project" || prev.view !== "project" || prev.workspace !== r.workspace) STATE.unfolded = new Set();
   if (r.view !== prev.view) { STATE.search = ""; $("search").value = ""; }
   render();
   void refresh();
@@ -539,7 +565,7 @@ function render() {
   const wfOld = document.querySelector(".wf-scroll");
   const keepWf = wfOld ? wfOld.scrollTop : 0;
   renderTop();
-  const view = r.view === "sessions" ? viewSessions() : r.view === "session" ? viewSession() : viewRun();
+  const view = r.view === "projects" ? viewProjects() : r.view === "project" ? viewProject() : r.view === "session" ? viewSession() : viewRun();
   $("root").replaceChildren(view);
   document.body.classList.toggle("fixed", r.view === "run");
   $("search").hidden = r.view === "run"; // 瀑布图里的搜索还没设计（交接 §10）
@@ -565,14 +591,24 @@ function renderTop() {
   crumbs.replaceChildren();
   tools.replaceChildren();
   const sep = () => el("span", { class: "sep", text: "/" });
-  if (r.view === "sessions") return;
-  crumbs.append(link({}, { title: LEX.pages.sessions.hint }, LEX.pages.sessions.zh));
+  if (r.view === "projects") return;
+  crumbs.append(link({}, { title: LEX.pages.projects.hint }, LEX.pages.projects.zh));
+  if (r.view === "project") {
+    crumbs.append(sep(), el("span", { text: projectName(r.workspace), title: r.workspace }));
+    return;
+  }
+  // 项目 › 产品 · agent › session：session 页与 run 详情都带上它在哪个项目、哪个 agent 下
+  const crumbSession = (sid) => {
+    const b = rowOf(sid)?.brief ?? null;
+    if (b) crumbs.append(sep(), link({ project: b.workspace }, { title: b.workspace }, projectName(b.workspace)), sep(), el("span", { class: "muted", text: agentLabel(b) }));
+    crumbs.append(sep(), r.view === "session" ? el("span", { text: sessionName(sid), title: sid }) : link({ session: sid }, { title: sid }, sessionName(sid)));
+  };
   if (r.view === "session") {
-    crumbs.append(sep(), el("span", { text: sessionName(r.sessionId), title: r.sessionId }));
+    crumbSession(r.sessionId);
     return;
   }
   const sid = STATE.vm?.header.sessionId;
-  if (sid) crumbs.append(sep(), link({ session: sid }, { title: sid }, sessionName(sid)));
+  if (sid) crumbSession(sid);
   crumbs.append(sep(), el("span", { class: "mono", text: shortId(r.runId), title: r.runId }));
   // 上一条 / 下一条：同一段 session 里按受理时刻的先后（上一条 = 更早的那条）
   const list = (STATE.sessionRuns ?? []).map((x) => x.header).sort((a, b) => a.acceptedAt - b.acceptedAt);
@@ -586,85 +622,164 @@ function renderTop() {
   );
 }
 
-/* ══════════════════ session 列表 ══════════════════ */
-function viewSessions() {
-  const box = el("div", { class: "page" });
+/* ══════════════════ 项目（首页）与项目页（2026-12-09） ══════════════════
+ * 首页按 session 开在哪个目录分组（项目），每个项目下列它用到的「产品 · agent」；项目页把这个目录的 session
+ * 按「产品 · agent」分组，派出的 session（`brief.createdBy`）挂在派它的那段下面。都只用 /api/sessions 那一份。 */
+const wsOf = (s) => s.brief?.workspace ?? null;
+/** 项目的称呼：目录的最后一段；会话清单读不出来的 session 没有目录。 */
+function projectName(ws) {
+  if (ws === null || ws === undefined) return "目录未上报";
+  const parts = String(ws).split("/").filter(Boolean);
+  return parts.length ? parts[parts.length - 1] : ws;
+}
+const agentLabel = (b) => (b ? `${b.product} · ${b.agent}` : "会话清单里没有这一段");
+const recencyOf = (s) => (s.readable && s.last ? s.last.acceptedAt : (s.brief?.updatedAt ?? 0));
+const byRecency = (a, b) => recencyOf(b) - recencyOf(a) || (a.sessionId < b.sessionId ? -1 : 1);
+/** session 此刻的状态：有进程持有锁 = 正在跑；否则看持久状态（可续 / 已关闭）。 */
+const stateKeyOf = (s) => (s.live ? "live" : s.brief?.status === "closed" ? "closed" : "active");
+const statePill = (s) => { const k = stateKeyOf(s); return pill(LEX.sessionStatus[k], k); };
+/** 列表里看哪些：已关闭的缺省不列；搜索按名字、id、目录、产品、agent。 */
+const listed = (s) => (STATE.filters.closed || s.brief?.status !== "closed") && matches(s.brief?.name, s.sessionId, s.brief?.workspace, s.brief?.product, s.brief?.agent);
+const lastRunEl = (s) => (s.readable && s.last
+  ? el("div", { class: "l1" }, statusPill(s.last.status, null), el("span", { class: "mono muted", text: fmtWhen(s.last.acceptedAt) }))
+  : el("span", { class: "muted", text: s.readable ? "还没有 run" : "—" }));
+const anomEl = (n) => el("span", { class: `num mono${n > 0 ? " anom" : " muted"}`, text: n > 0 ? String(n) : "—" });
+const anomOf = (s) => (s.readable ? s.anomalies : 0);
+function closedToggle() {
+  const box = el("input", { type: "checkbox", onchange: (ev) => { STATE.filters.closed = ev.target.checked; render(); } });
+  box.checked = STATE.filters.closed;
+  return el("label", { class: "check" }, box, "显示已关闭的");
+}
+function sessionsPreamble(box, page) {
   if (STATE.err) box.append(el("div", { class: "err", text: STATE.err }));
   if (STATE.sessionsProblem) box.append(el("div", { class: "notice", text: `会话清单读不出来，名字、产品与工作目录暂缺（run 照看）：${STATE.sessionsProblem}` }));
-  box.append(el("h1", { class: "title", text: LEX.pages.sessions.zh, title: LEX.pages.sessions.hint }));
-  if (STATE.sessions === null) { box.append(el("p", { class: "muted", text: STATE.err ? "" : "正在读…" })); return box; }
-  const all = STATE.sessions;
-  const f = STATE.filters;
-  const distinct = (of) => [...new Set(all.map(of).filter((v) => typeof v === "string" && v !== ""))].sort();
-  const select = (key, label, values) => {
-    const s = el("select", { class: "sel", "aria-label": `按${label}筛选`, onchange: (ev) => { f[key] = ev.target.value; render(); } });
-    s.append(el("option", { value: "all", text: `全部${label}` }));
-    for (const v of values) s.append(el("option", { value: v, text: v }));
-    s.value = values.includes(f[key]) || f[key] === "all" ? f[key] : "all";
-    return s;
-  };
-  const healthSel = el("select", { class: "sel", "aria-label": "按健康筛选", onchange: (ev) => { f.health = ev.target.value; render(); } },
-    el("option", { value: "all", text: "全部健康" }),
-    el("option", { value: "readable", text: LEX.readability.readable.zh }),
-    el("option", { value: "unreadable", text: LEX.readability.unreadable.zh }));
-  healthSel.value = f.health;
-  const closedBox = el("input", { type: "checkbox", onchange: (ev) => { f.closed = ev.target.checked; render(); } });
-  closedBox.checked = f.closed;
-  const rows = all.filter((s) => {
-    const b = s.brief;
-    if (!f.closed && b?.status === "closed") return false;
-    if (f.product !== "all" && b?.product !== f.product) return false;
-    if (f.agent !== "all" && b?.agent !== f.agent) return false;
-    if (f.workspace !== "all" && b?.workspace !== f.workspace) return false;
-    if (f.health !== "all" && (f.health === "readable") !== s.readable) return false;
-    return matches(b?.name, s.sessionId, b?.workspace, b?.product, b?.agent);
-  });
-  box.append(el("div", { class: "filters" },
-    select("product", "产品", distinct((s) => s.brief?.product)),
-    select("agent", " agent", distinct((s) => s.brief?.agent)),
-    select("workspace", "工作目录", distinct((s) => s.brief?.workspace)),
-    healthSel,
-    el("label", { class: "check" }, closedBox, "显示已关闭的"),
-    el("span", { class: "count", text: rows.length === all.length ? `${all.length} 段` : `${rows.length} / ${all.length} 段` })));
+  box.append(el("h1", { class: "title", text: page.zh, title: page.hint }));
+}
+/** 按 key 分组，组按组内最近活动排序（新的在前）。 */
+function groupBy(rows, keyOf) {
+  const m = new Map();
+  for (const s of rows) { const k = keyOf(s); if (!m.has(k)) m.set(k, []); m.get(k).push(s); }
+  return [...m.entries()].map(([key, items]) => ({ key, items: items.sort(byRecency), recency: Math.max(...items.map(recencyOf)) })).sort((a, b) => b.recency - a.recency);
+}
 
-  const list = el("div", { class: "panel sessions", role: "table", "aria-label": "session 列表" });
-  list.append(el("div", { class: "lhead", role: "row" },
-    el("span", { text: "session" }), el("span", { text: "最近一条 run" }), el("span", { class: "num", text: "run 数" }),
-    el("span", { class: "num", text: "异常", title: Object.values(LEX.anomaly).map((t) => t.zh).join(" · ") }), el("span", { text: LEX.pages.health.zh })));
-  if (rows.length === 0) {
-    list.append(el("div", { class: "empty" }, all.length === 0
+function viewProjects() {
+  const box = el("div", { class: "page" });
+  sessionsPreamble(box, LEX.pages.projects);
+  if (STATE.sessions === null) { box.append(el("p", { class: "muted", text: STATE.err ? "" : "正在读…" })); return box; }
+  const rows = STATE.sessions.filter(listed);
+  const projects = groupBy(rows, wsOf);
+  box.append(el("div", { class: "filters" }, closedToggle(),
+    el("span", { class: "count", text: `${projects.length} 个项目 · ${rows.length} 段 session` })));
+  const list = el("div", { class: "panel", role: "list", "aria-label": "项目" });
+  if (projects.length === 0) {
+    list.append(el("div", { class: "empty" }, STATE.sessions.length === 0
       ? "会话根下还没有观测记录。跑一轮 agent 就会出现在这里。"
       : "这个筛选下没有 session。"));
   }
-  for (const s of rows) list.append(sessionRow(s));
+  for (const p of projects) list.append(projectBlock(p));
   box.append(list);
   return box;
 }
 
-function sessionRow(s) {
+function projectBlock(p) {
+  const live = p.items.filter((s) => s.live).length;
+  const anomalies = p.items.reduce((n, s) => n + anomOf(s), 0);
+  const unreadable = p.items.filter((s) => !s.readable).length;
+  const head = el("div", { class: "proj-head" },
+    el("div", { class: "clip" },
+      el("div", { class: "l1" }, link({ project: p.key ?? "" }, { class: "sname clip", title: p.key ?? "" }, projectName(p.key))),
+      el("div", { class: "l3", title: p.key ?? "", text: p.key ?? "这些 session 的会话清单读不出来，不知道开在哪个目录" })),
+    el("div", { class: "proj-stats" },
+      el("span", {}, "正在跑 ", el("b", { text: String(live) })),
+      el("span", {}, "session ", el("b", { text: String(p.items.length) })),
+      el("span", { class: anomalies > 0 ? "anom" : "" }, "异常 ", el("b", { text: String(anomalies) })),
+      unreadable > 0 ? el("span", { class: "flag", text: `${unreadable} 段读不了` }) : null));
+  const agents = el("div", {});
+  for (const g of groupBy(p.items, (s) => agentLabel(s.brief))) {
+    const newest = g.items[0];
+    const gLive = g.items.filter((s) => s.live).length;
+    agents.append(el("div", { class: "arow" },
+      el("span", { class: "aname clip", title: g.key, text: g.key }),
+      el("span", { class: "muted", text: `${g.items.length} 段` }),
+      gLive > 0 ? el("span", {}, pill(LEX.sessionStatus.live, "live"), gLive > 1 ? el("span", { class: "muted", text: ` ×${gLive}` }) : null) : el("span", { class: "muted", text: "—" }),
+      lastRunEl(newest),
+      anomEl(g.items.reduce((n, s) => n + anomOf(s), 0))));
+  }
+  return el("div", { class: "proj", role: "listitem" }, head, agents);
+}
+
+/** 项目页：这个目录的 session，按「产品 · agent」分组；派出的挂在派它的那段下面。每组缺省只展开最近 5 段。 */
+const GROUP_VISIBLE = 5;
+function viewProject() {
+  const ws = STATE.route.workspace;
+  const box = el("div", { class: "page" });
+  if (STATE.err) box.append(el("div", { class: "err", text: STATE.err }));
+  box.append(el("h1", { class: "title", text: projectName(ws), title: LEX.pages.project.hint }));
+  box.append(el("p", { class: "subtitle", text: ws }));
+  if (STATE.sessions === null) { box.append(el("p", { class: "muted", text: STATE.err ? "" : "正在读…" })); return box; }
+  const rows = STATE.sessions.filter((s) => (wsOf(s) ?? "") === ws && listed(s));
+  const here = new Set(rows.map((s) => s.sessionId));
+  // 派出的 session：派它的那段也在这一页上，就挂在它下面；没有 createdBy 的老派出段单独成组
+  const childrenOf = new Map();
+  for (const s of rows) {
+    const by = s.brief?.createdBy;
+    if (by !== undefined && by !== s.sessionId && here.has(by)) { if (!childrenOf.has(by)) childrenOf.set(by, []); childrenOf.get(by).push(s); }
+  }
+  const nested = new Set([...childrenOf.values()].flat().map((s) => s.sessionId));
+  const legacy = rows.filter((s) => !nested.has(s.sessionId) && s.brief?.main === false && s.brief?.createdBy === undefined);
+  const legacyIds = new Set(legacy.map((s) => s.sessionId));
+  const tops = rows.filter((s) => !nested.has(s.sessionId) && !legacyIds.has(s.sessionId));
+  box.append(el("div", { class: "filters" }, closedToggle(),
+    el("span", { class: "count", text: `${rows.length} 段 session · 正在跑 ${rows.filter((s) => s.live).length}` })));
+  if (rows.length === 0) box.append(el("div", { class: "panel" }, el("div", { class: "empty", text: "这个项目在当前筛选下没有 session。" })));
+  for (const g of groupBy(tops, (s) => agentLabel(s.brief))) box.append(sessionGroup(g.key, g.items, childrenOf, null));
+  if (legacy.length > 0) box.append(sessionGroup("派出的 session", legacy.sort(byRecency), childrenOf, "经 session_create 派出、但建它的时候还不记派它的那段（2026-12-09 之前）"));
+  return box;
+}
+
+function sessionGroup(key, items, childrenOf, note) {
+  // 段数与「正在跑」连同挂在下面的派出 session 一起数：与首页那一行（这个产品 · agent 的全部 session）同一口径
+  const all = [];
+  const collect = (s) => { all.push(s); for (const c of childrenOf.get(s.sessionId) ?? []) collect(c); };
+  for (const s of items) collect(s);
+  const live = all.filter((s) => s.live).length;
+  const panel = el("div", { class: "panel group slist", role: "table", "aria-label": key });
+  panel.append(el("div", { class: "group-head" },
+    el("span", { class: "group-title", text: key }),
+    el("span", { class: "group-meta", text: `${all.length} 段${live > 0 ? ` · 正在跑 ${live}` : ""} · 最近 ${fmtWhen(recencyOf(items[0]))}` }),
+    note ? el("span", { class: "group-meta", text: note }) : null));
+  panel.append(el("div", { class: "lhead", role: "row" },
+    el("span", { text: "session" }), el("span", { text: "状态" }), el("span", { class: "num", text: "run 数" }),
+    el("span", { text: "最近一条 run" }), el("span", { class: "num", text: "异常", title: Object.values(LEX.anomaly).map((t) => t.zh).join(" · ") })));
+  const open = STATE.unfolded.has(key);
+  const shown = open ? items : items.slice(0, GROUP_VISIBLE);
+  const addLine = (s, depth) => {
+    panel.append(sessionLine(s, depth));
+    for (const c of (childrenOf.get(s.sessionId) ?? []).sort(byRecency)) addLine(c, depth + 1);
+  };
+  for (const s of shown) addLine(s, 0);
+  if (items.length > GROUP_VISIBLE) {
+    panel.append(el("button", {
+      class: "linkbtn fold", "aria-expanded": open,
+      onclick: () => { if (open) STATE.unfolded.delete(key); else STATE.unfolded.add(key); render(); },
+    }, open ? "收起 ▴" : `更早的 ${items.length - GROUP_VISIBLE} 段 ▸`));
+  }
+  return panel;
+}
+
+function sessionLine(s, depth) {
   const b = s.brief;
   const name = b && b.name && b.name !== s.sessionId ? b.name : "没有名字";
-  const who = b ? [b.agent, b.product].filter(Boolean).join(" · ") : "会话清单里没有这一段";
-  const where = [b?.workspace, s.sessionId].filter(Boolean).join(" · ");
+  const sub = [depth > 0 ? `派出 · ${agentLabel(b)}` : null, s.sessionId].filter(Boolean).join(" · ");
   const first = el("div", { class: "clip" },
     el("div", { class: "l1" }, link({ session: s.sessionId }, { class: "sname clip", title: b?.name ?? s.sessionId }, name)),
-    el("div", { class: "l2" }, who, b && b.main === false ? el("span", { class: "muted", text: " · 由 session_create 派出" }) : null),
-    el("div", { class: "l3", title: where, text: where }));
-  if (!s.readable) {
-    return el("div", { class: "lrow", role: "row" }, first,
-      el("div", { class: "reason", text: s.reason }),
-      el("span", { class: "num muted", text: "—" }), el("span", { class: "num muted", text: "—" }),
-      el("span", {}, pill(LEX.readability.unreadable, "unreadable")));
-  }
-  const last = s.last;
-  const st = b ? LEX.sessionStatus[b.status] : undefined;
-  return el("div", { class: "lrow", role: "row" }, first,
-    el("div", {},
-      last ? el("div", { class: "l1" }, statusPill(last.status, null), el("span", { class: "mono muted", text: fmtWhen(last.acceptedAt) })) : el("span", { class: "muted", text: "还没有 run" }),
-      st ? el("div", { class: "l2 muted", title: st.hint, text: st.zh }) : null),
-    el("span", { class: "num mono", text: String(s.runs) }),
-    el("span", { class: `num mono${s.anomalies > 0 ? " anom" : " muted"}`, text: s.anomalies > 0 ? String(s.anomalies) : "—" }),
-    el("span", {}, pill(LEX.readability.readable, "readable")));
+    el("div", { class: "l3", title: sub, text: sub }),
+    s.readable ? null : el("div", { class: "flag", title: s.reason, text: `观测读不了：${s.reason}` }));
+  return el("div", { class: `lrow${depth > 0 ? " lrow--child" : ""}`, role: "row" }, first,
+    el("span", {}, statePill(s)),
+    el("span", { class: "num mono", text: s.readable ? String(s.runs) : "—" }),
+    lastRunEl(s),
+    anomEl(anomOf(s)));
 }
 
 /* ══════════════════ 一段 session：run / 活动 / 健康 ══════════════════ */
@@ -682,7 +797,8 @@ function viewSession() {
       el("dt", { text: "agent" }), el("dd", { text: b?.agent ?? "未上报" }),
       el("dt", { text: "产品" }), el("dd", { text: b?.product ?? "未上报" }),
       el("dt", { text: "工作目录" }), el("dd", { class: "mono", text: b?.workspace ?? "未上报" }),
-      el("dt", { text: "状态" }), el("dd", {}, b ? `${LEX.sessionStatus[b.status]?.zh ?? b.status} · ${b.main ? "容器自己开的" : "由 session_create 派出"}` : "未上报"),
+      el("dt", { text: "状态" }), el("dd", {}, row ? statePill(row) : null, b ? el("span", { class: "muted", text: ` ${b.main ? "容器自己开的" : "由 session_create 派出"}` }) : "未上报"),
+      ...(b?.createdBy ? [el("dt", { text: "派出它的 session" }), el("dd", {}, link({ session: b.createdBy }, { title: b.createdBy }, sessionName(b.createdBy)))] : []),
       el("dt", { text: "session id" }), el("dd", {}, el("span", { class: "mono", text: r.sessionId }), copyButton("复制", r.sessionId)),
       el("dt", { text: "最近活动" }), el("dd", { class: "mono", text: lastAt ? fmtWhen(lastAt) : "—" })));
   const today = startOfToday();
@@ -821,8 +937,8 @@ function activityTab() {
     if (prev !== null && prev.key === key) { prev.n += 1; prev.badge.textContent = `×${prev.n}`; continue; }
     const term = recordTerm(t);
     const tone = term?.tone ?? "neutral";
-    // 链回的 run：决定记录开了一个 run 的链到它（整理），否则链回触发它的那个；别的记录用 runId 属性
-    const linked = attrs.startedRunId ?? attrs.triggeredBy ?? attrs.runId;
+    // 链回的 run：决定记录开了一个 run 的链到它（整理），否则链回引起它的那个（`correlation.links`，2026-12-08）；别的记录用 runId 属性
+    const linked = attrs.startedRunId ?? t.correlation?.links?.[0]?.traceId ?? attrs.runId;
     const runId = typeof linked === "string" ? linked : null;
     const badge = el("span", { class: "times", text: "" });
     list.append(el("div", { class: "lrow", role: "row" },
@@ -964,30 +1080,27 @@ function buildRows(vm) {
       }
       case "model.generate": {
         const m = ensureModel(t);
-        if (t.kind === "span_start") m.gens.push({ start: t, end: null, deltas: [] });
-        else { const g = [...m.gens].reverse().find((x) => x.end === null); if (g) g.end = t; else m.gens.push({ start: t, end: t, deltas: [] }); }
-        continue;
-      }
-      case "model.generate.delta": {
-        const g = model ? [...model.gens].reverse().find((x) => x.end === null) : undefined;
-        if (g) g.deltas.push(t); else hidden.push(t);
+        if (t.kind === "span_start") m.gens.push({ start: t, end: null });
+        else { const g = [...m.gens].reverse().find((x) => x.end === null); if (g) g.end = t; else m.gens.push({ start: t, end: t }); }
         continue;
       }
       case "decision": {
         // 决定记录按点归位：重试画在这一轮的模型行上；工具的几道门并进那次调用的行（被拦的、没启动的都没有执行段）；
         // 方言丢掉的调用自成一行；压缩判断汇总进 run 结束那一行。别的点（将来加的）落到下面的通用行
         const p = a.point;
+        // 决定属于哪次工具调用：2026-12-08 起只在 scope 里（attributes 不再带 toolCallId）
+        const callId = t.scope?.toolCallId ?? null;
         if (p === "model.retry") { ensureModel(t).retries.push(t); continue; }
         if (p === "context.compact") { hidden.push(t); continue; }
         if (p === "tool.parse") {
-          const r = { kind: "tool", items: [t], turn, reply, toolCallId: a.toolCallId ?? null, name: a.toolName ?? "?", waits: [], exec: null, isError: false, rejected: null, dropped: t, hookNotes: [], progress: 0 };
+          const r = { kind: "tool", items: [t], turn, reply, toolCallId: callId, name: a.toolName ?? "?", waits: [], exec: null, isError: false, rejected: null, dropped: t, hookNotes: [], progress: 0 };
           rows.push(r);
           if (turn) turn.rows.push(r);
           continue;
         }
         if (typeof p === "string" && p.startsWith("tool.")) {
           // 拒绝与跳过：这次调用被拦 / 没启动（没有执行段）；改写与降级：hook 改了参数或结果、或出错被当作没说话，调用照常执行
-          const r = toolRow(a.toolCallId, a.toolName, t);
+          const r = toolRow(callId, a.toolName, t);
           if (a.outcome === "reject" || a.outcome === "skip") r.rejected = t;
           else r.hookNotes.push(t);
           continue;
@@ -1005,12 +1118,14 @@ function buildRows(vm) {
       case "tool.execute": {
         const r = toolRow(a.toolCallId, a.toolName, t);
         if (t.kind === "span_start") r.exec = { start: t, end: null };
-        else { if (r.exec === null) r.exec = { start: t, end: t }; else r.exec.end = t; r.isError = a.isError === true; r.crashed = a.crashed === true; r.spilled = a.spilled === true; }
+        else {
+          if (r.exec === null) r.exec = { start: t, end: t }; else r.exec.end = t;
+          r.isError = a.isError === true; r.crashed = a.crashed === true; r.spilled = a.spilled === true;
+          // 中间进展只在结束那条计了次数（2026-12-08 起不逐条成记录）
+          r.progress = typeof t.body?.progressUpdates === "number" ? t.body.progressUpdates : 0;
+        }
         continue;
       }
-      case "tool.execute.progress":
-        if (a.toolCallId && byToolCall.has(a.toolCallId)) { const r = byToolCall.get(a.toolCallId); r.items.push(t); r.progress += 1; } else hidden.push(t);
-        continue;
       case "permission.wait": {
         const r = toolRow(a.toolCallId, a.toolName, t);
         if (t.kind === "span_start") r.waits.push({ start: t, end: null });
@@ -1117,7 +1232,12 @@ function describe(r, ctx) {
     const firstTurn = ctx.turns[0];
     const toolsN = firstTurn ? attrsOf(firstTurn.start).toolCount : state?.body?.state?.agent?.tools?.length;
     r.rawName = "run.accepted";
-    r.title = `开始：prompt 组装 ${prompt ? attrsOf(prompt).sections ?? "?" : "?"} 段，工具菜单 ${toolsN ?? "?"} 个`;
+    // 没有 prompt.assembled 的 run（子 agent 的 system 不是这次装配拼的）照 run 头如实说 system 从哪来，不写问号
+    const src = vm.header.source;
+    const systemText = prompt
+      ? `prompt 组装 ${attrsOf(prompt).sections ?? "?"} 段`
+      : src.systemFrom === "given" ? "system 由派出它的模型给出" : src.systemFrom === "parent" ? "system 沿用父 run 的那份" : "没有 prompt 组装记录";
+    r.title = `开始：${systemText}，工具菜单 ${toolsN ?? "?"} 个`;
     r.rel = 0;
     r.dur = started ? relOf(started) : 0;
     r.durText = r.dur > 0 ? fmtMs(r.dur) : "";
@@ -1406,8 +1526,16 @@ function toggleRow(row) {
 }
 const goRow = (row) => { if (row) openRow(row, true); };
 
+/** 某次工具调用派出的子 run（子 agent）：按 run 头的 parentRunId + parentToolCallId 对上。run 级的「由谁引起」以 run 头为准。 */
+function childRunsOf(runId, toolCallId) {
+  if (!runId || !toolCallId) return [];
+  return (STATE.sessionRuns ?? []).filter((x) => x.header.source.parentRunId === runId && x.header.source.parentToolCallId === toolCallId);
+}
+
 function rowEl(row, total) {
   const pct = (ms) => `${Math.min(100, Math.max(0, (100 * ms) / total))}%`;
+  // 派出了子 run 的那次工具调用：行上直接给一个到子 run 的链接（详情里另有完整清单）
+  const kids = row.kind === "tool" ? childRunsOf(STATE.vm?.header?.runId, row.toolCallId) : [];
   const term = LEX.rowKinds[row.kind];
   const tagCls = row.tag === "bad" ? "tag tag--bad" : row.kind === "model" ? "tag tag--model" : row.kind === "tool" ? "tag tag--tool" : row.kind === "gap" ? "tag tag--gap" : "tag";
   const bar = el("span", { class: "c-bar", "aria-hidden": "true" });
@@ -1427,7 +1555,8 @@ function rowEl(row, total) {
       el("span", { class: tagCls, title: termTitle(term) }, term.zh),
       el("span", { class: "ttl", title: row.title, text: row.title }),
       row.snippet ? el("span", { class: "snip", title: row.snippet, text: row.snippet }) : null,
-      ...row.marks.map((mk) => el("span", { class: `mark${mk.tone ? ` mark--${mk.tone}` : ""}`, title: mk.title ?? "", text: mk.text }))),
+      ...row.marks.map((mk) => el("span", { class: `mark${mk.tone ? ` mark--${mk.tone}` : ""}`, title: mk.title ?? "", text: mk.text })),
+      ...kids.map((k) => link({ run: k.header.runId }, { class: "mark mark--link", title: `打开子 run ${k.header.runId}` }, "子 run ↗"))),
     el("span", { class: "c-dur", text: row.durText ?? "" }),
     bar);
 }
@@ -1551,7 +1680,7 @@ function overviewBlocks(row) {
         ["原因", why ? [why.zh, " ", el("span", { class: "mono muted", text: a.reason })] : "—", why?.hint],
         ["方言的 code", el("span", { class: "mono", text: a.code ?? "—" })],
         ["参数", `${a.argsChars ?? 0} 字`],
-        ["toolCallId", el("span", { class: "mono", text: a.toolCallId ?? "—" })],
+        ["toolCallId", el("span", { class: "mono", text: row.dropped.scope?.toolCallId ?? "—" })],
       ]));
       out.push(noteBlk("", pointTerm(a.point).hint));
       return out;
@@ -1566,7 +1695,7 @@ function overviewBlocks(row) {
       row.parallel ? ["同时在跑", [`∥ ${row.parallel.k}/${row.parallel.n} · 由起止时间推出 `, el("span", { class: "inferred", title: LEX.inferred.parallel.hint, text: "推算" })]] : null,
       row.exec ? ["参数", `${(sb.argsBytes ?? 0).toLocaleString()} B${sb.argsTruncated ? " · 超预算" : ""}${sb.paramsOmitted ? " · 放不进正文预算，没带" : ""}`] : null,
       row.exec?.end ? ["结果", `${(eb.resultChars ?? 0).toLocaleString()} 字${eb.resultTruncated ? " · 已按预算截断" : ""}${eb.images ? ` · ${eb.images} 张图` : ""}${eb.metadataOmitted ? " · metadata 放不进预算没带" : ""}`] : null,
-      row.progress ? ["进展", `${row.progress} 条`] : null,
+      row.progress ? ["中间进展", `回报了 ${row.progress} 次`] : null,
     ]));
     if (row.rejected) {
       const a = attrsOf(row.rejected);
@@ -1593,7 +1722,7 @@ function overviewBlocks(row) {
       out.push(blk(inferredTitle(LEX.inferred.maybeRetry),
         el("p", { class: "note note--caution" }, "依据：同一个工具名，且上一次同名调用出错了（", rowLink(row.maybeRetryOf, "上一次"), "）。账本里没有「这是重试」这个字段。参数对比在「输入与输出」。")));
     }
-    const kids = (STATE.sessionRuns ?? []).filter((x) => x.header.source.parentRunId === vm.header.runId && x.header.source.parentToolCallId === row.toolCallId);
+    const kids = childRunsOf(vm.header.runId, row.toolCallId);
     if (kids.length) {
       out.push(blk(`派出的子 run · ${kids.length}`, el("ul", { class: "plainlist" }, ...kids.map((k) => el("li", {},
         link({ run: k.header.runId }, { class: "mono" }, shortId(k.header.runId)), " ", statusPill(k.header.status, k.digest?.errorCode ?? null),
@@ -1654,27 +1783,31 @@ function overviewBlocks(row) {
   return out;
 }
 
-/** 模型调用的时间拆分：由流式增量的时刻与类型推出（推算，只有 content 档有逐条增量）。 */
+/**
+ * 模型调用的时间拆分：由生成结束那条带的流式汇总算出（2026-12-08 起两档都有）——第一个片段到达的时刻、
+ * 思考 / 回答 / 工具参数三类片段各自首末到达的时刻（epoch ms，减去 run 受理时刻换成时间线上的相对时刻）。
+ * 旧账本（汇总之前）没有这几个字段，拆不出来。
+ */
 function timeSplitBlk(g) {
   const title = inferredTitle(LEX.inferred.timeSplit);
   if (!g) return noteBlk(title, "没有生成记录。");
-  if (STATE.vm.header.capturePolicy !== "content") return noteBlk(title, "metadata 档不逐条记流式增量，拆不出来。");
-  if (g.deltas.length === 0) return noteBlk(title, "这次生成没有记下流式增量（provider 一次性返回），拆不出来。");
+  const b = g.end?.body ?? {};
+  if (typeof b.streamChunks !== "number") return noteBlk(title, "这条生成记录没有流式汇总（较早的账本），拆不出来。");
+  if (b.streamChunks === 0 || typeof b.firstChunkAt !== "number") return noteBlk(title, "这次生成没有收到流式片段（provider 一次性返回），拆不出来。");
   const base = relOf(g.start);
-  const span = (prefix) => {
-    const ds = g.deltas.filter((t) => String(attrsOf(t).deltaType ?? "").startsWith(prefix));
-    return ds.length ? { from: relOf(ds[0]) - base, to: relOf(ds[ds.length - 1]) - base } : null;
-  };
+  const rel = (ms) => ms - STATE.vm.header.acceptedAt - base;
+  const phases = b.streamPhases ?? {};
+  const span = (k) => (Array.isArray(phases[k]) ? { from: rel(phases[k][0]), to: rel(phases[k][1]) } : null);
   const th = span("thinking");
   const tx = span("text");
   const tc = span("toolcall");
   const fmtSpan = (s) => (s ? `${fmtMs(s.to - s.from)}（+${fmtMs(s.from)} 到 +${fmtMs(s.to)}）` : "没有");
   return kvBlk(title, [
-    ["首个增量", `+${fmtMs(relOf(g.deltas[0]) - base)}`, "从发出请求到第一段增量"],
+    ["首个片段", `+${fmtMs(rel(b.firstChunkAt))}`, "从发出请求到第一个流式片段"],
     ["思考", fmtSpan(th)],
     ["输出", fmtSpan(tx)],
     tc ? ["工具参数", fmtSpan(tc)] : null,
-    ["增量", `${g.deltas.length} 条`],
+    ["片段", `${b.streamChunks} 个`],
   ]);
 }
 
@@ -1940,7 +2073,7 @@ function fiberText(f) {
 }
 function thinkingText(b) {
   if (typeof b.thinking !== "string" || b.thinking === "") return undefined;
-  return b.thinkingTruncated ? `${b.thinking}\n…（摘要已按预算截断；完整思考在 model.generate.delta 的逐条记录里）` : b.thinking;
+  return b.thinkingTruncated ? `${b.thinking}\n…（摘要已按预算截断；完整内容另存成了正文 blob：这条记录 body 的 fullContent）` : b.thinking;
 }
 /* 通用行的正文字段拆成段落，并从 body 里拿掉，免得同一段正文出现两遍 */
 function contentSections(t, end) {

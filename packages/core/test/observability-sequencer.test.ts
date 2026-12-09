@@ -733,7 +733,7 @@ describe("review 修复：sink 隔离、尾部 gap、batch 上限", () => {
     const h = harness();
     const over = "x".repeat(OBSERVATION_IDENTITY_LIMITS.maxIdentifierBytes + 1);
     h.seq.offer(bounded({ ok: 1 }, { subject: { kind: "memory", id: over } }));
-    h.seq.offer(bounded({ ok: 2 }, { correlation: { links: Array.from({ length: OBSERVATION_IDENTITY_LIMITS.maxLinks + 1 }, () => ({ runtimeId: RT, recordId: "r" })) } }));
+    h.seq.offer(bounded({ ok: 2 }, { correlation: { links: Array.from({ length: OBSERVATION_IDENTITY_LIMITS.maxLinks + 1 }, () => ({ traceId: "run:r" })) } }));
     await h.flush();
     const gaps = h.seq.committedRecords().filter((r) => r.name === "observation.gap");
     expect(gaps).toHaveLength(2);

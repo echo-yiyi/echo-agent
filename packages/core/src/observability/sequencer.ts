@@ -25,13 +25,15 @@ import {
 } from "./normalize.ts";
 import { redactError, redactedLabel, toSafeError } from "./redact.ts";
 import { sha256Hex } from "./hash.ts";
-import { assertIdentifier, materializeRecordFrame, materializeScope } from "./identity.ts";
+import { assertIdentifier, materializeRecordFrame, materializeScope, type MaterializedIdentity } from "./identity.ts";
+import { enclosingSpanIdOf } from "../loop/ids.ts";
 import { ObservationCorruptionError, runIndexDigest } from "./store.ts";
 import { decodeObservationEnvelope } from "./materialize.ts";
 import { preflightTerminalProjection } from "./terminal.ts";
 import type { CanonicalObservationStore, CanonicalRecordCandidate, CommitBatchInput, RunIndexMutation } from "./store.ts";
 import type {
   ObservationCapturePolicy,
+  ObservationRecordKind,
   ObservationEnvelope,
   ObservationGap,
   ObservationGapReason,
@@ -302,6 +304,11 @@ export class ObservationSequencer implements ObservationIngest, SequencerFinaliz
   private committedPrefix = 0;
   private readonly slots = new Map<number, Slot>();
   private pendingBounded = 0;
+  /**
+   * 每个 trace（run）里已经开过的 span（2026-12-09）：落在工具调用上的记录只有那次调用真开始执行后才挂到它的 span 下
+   * （`enclosingSpanIdOf`）。只在观测线程；那个 run 的 `run.closed` 落下就清掉。
+   */
+  private readonly startedSpans = new Map<string, Set<string>>();
   /**
    * **只有开着的 run**（2026-09-09，review 2026-09-07 #46）：封口落库那一刻删。此前两张表只进不出，常驻 agent 每跑一个 run
    * 各涨一条。封口后的 run 挪进 `closedRuns`（有界，最老的先出）：它同时是 `committedRunIndex()` 的查询缓存与
@@ -710,6 +717,35 @@ export class ObservationSequencer implements ObservationIngest, SequencerFinaliz
   }
 
   /**
+   * correlation 的通用补全（2026-12-08，docs/decisions/implemented/2026-12-08-correlation-one-home.md §2）：
+   * 有 runId 的记录 `traceId` = runId；没声明 span 的（事件、快照、gap、run 边界）落在 scope 里最具体的那一层
+   * （`enclosingSpanIdOf`：开过的工具调用 → turn → run）。span 的 owner 声明过的 `spanId` / `parentSpanId` 原样保留；links 原样保留。
+   * 不按记录名分支（`run.closed` 只用来清掉这个 run 的已开 span 表）。run 之外的活动没有 trace，只留 links。
+   */
+  private correlate(
+    scope: Readonly<Record<string, string>>,
+    kind: ObservationRecordKind,
+    name: string,
+    declared: MaterializedIdentity["correlation"],
+  ): MaterializedIdentity["correlation"] {
+    const runId = scope.runId;
+    if (runId === undefined) return declared ?? {};
+    const started = this.startedSpans.get(runId);
+    const spanId = declared?.spanId ?? enclosingSpanIdOf(scope, (id) => started?.has(id) === true);
+    if (kind === "span_start" && declared?.spanId !== undefined) {
+      if (started === undefined) this.startedSpans.set(runId, new Set([declared.spanId]));
+      else started.add(declared.spanId);
+    }
+    if (name === "run.closed") this.startedSpans.delete(runId);
+    return Object.freeze({
+      traceId: runId,
+      ...(spanId === undefined ? {} : { spanId }),
+      ...(declared?.parentSpanId === undefined ? {} : { parentSpanId: declared.parentSpanId }),
+      ...(declared?.links === undefined ? {} : { links: declared.links }),
+    });
+  }
+
+  /**
    * `effect` 传 `"auto"` = 由**物化后的** identity 推导（有 runId 就记一条 record index）。
    * bounded lane 必须走这条：它原来在调用前直接读 `draft.scope.runId`，那是 producer 的对象。
    */
@@ -754,7 +790,7 @@ export class ObservationSequencer implements ObservationIngest, SequencerFinaliz
       kind,
       name: id.name,
       scope: id.scope ?? {},
-      correlation: id.correlation ?? {},
+      correlation: this.correlate(id.scope ?? {}, kind, id.name, id.correlation),
       generation: id.generation ?? { runtime: this.runtimeGeneration },
       owner: id.owner ?? { status: "not-applicable" },
       instrumentation: id.instrumentation ?? SEQUENCER_INSTRUMENTATION,

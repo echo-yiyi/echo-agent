@@ -151,23 +151,25 @@ describe("动态 identity 是结构校验，不是字节计数", () => {
     expect(violationOf(null)).toMatch(/draft 必须是对象/);
   });
 
-  test("links 逐成员验形：只数条数的话 129 字节的 runtimeId 照样落盘", () => {
+  test("links 逐成员验形：只数条数的话 129 字节的 traceId 照样落盘；traceId 必填、spanId 可选", () => {
     const over = "x".repeat(OBSERVATION_IDENTITY_LIMITS.maxIdentifierBytes + 1);
-    expect(violationOf({ name: "n", correlation: { links: [{ runtimeId: over, recordId: "r" }] } })).toMatch(
-      /links\[0\]\.runtimeId 129 字节/,
+    expect(violationOf({ name: "n", correlation: { links: [{ traceId: over }] } })).toMatch(
+      /links\[0\]\.traceId 129 字节/,
     );
-    expect(violationOf({ name: "n", correlation: { links: [{ runtimeId: "rt", recordId: 5 }] } })).toMatch(
-      /links\[0\]\.recordId 必须是 string/,
+    expect(violationOf({ name: "n", correlation: { links: [{ traceId: "run:a", spanId: 5 }] } })).toMatch(
+      /links\[0\]\.spanId 必须是 string/,
     );
     expect(violationOf({ name: "n", correlation: { links: [null] } })).toMatch(/links\[0\] 必须是对象/);
     const sparse: unknown[] = [];
-    sparse[1] = { runtimeId: "rt", recordId: "r" };
+    sparse[1] = { traceId: "run:a" };
     expect(violationOf({ name: "n", correlation: { links: sparse } })).toMatch(/links\[0\] 是稀疏洞/);
-    expect(materializeDynamicIdentity({ name: "n", correlation: { links: [{ runtimeId: "rt", recordId: "r" }] } }).ok).toBe(true);
+    expect(materializeDynamicIdentity({ name: "n", correlation: { links: [{ traceId: "run:a", spanId: "run:a/1#1:c1" }] } }).ok).toBe(true);
+    expect(materializeDynamicIdentity({ name: "n", correlation: { links: [{ traceId: "run:a" }] } }).ok).toBe(true);
+    expect(violationOf({ name: "n", correlation: { links: [{ spanId: "s" }] } })).toMatch(/links\[0\]\.traceId 必须是 string/);
   });
 
   test("超条数与超字节各自报各自的原因；本函数永不抛", () => {
-    const many = Array.from({ length: OBSERVATION_IDENTITY_LIMITS.maxLinks + 1 }, () => ({ runtimeId: "rt", recordId: "r" }));
+    const many = Array.from({ length: OBSERVATION_IDENTITY_LIMITS.maxLinks + 1 }, () => ({ traceId: "run:a" }));
     expect(violationOf({ name: "n", correlation: { links: many } })).toMatch(/条 > 上限/);
     const hostile = {
       name: "n",
@@ -183,7 +185,7 @@ describe("动态 identity 是结构校验，不是字节计数", () => {
     expect(violationOf({ name: "n", scope: { secret: "memory-body" } })).toMatch(/scope 含 1 个未登记字段/);
     expect(violationOf({ name: "n", correlation: { authorization: "Bearer secret" } })).toMatch(/correlation 含 1 个未登记字段/);
     expect(violationOf({ name: "n", subject: { kind: "k", id: "i", content: "hidden" } })).toMatch(/subject 含 1 个未登记字段/);
-    expect(violationOf({ name: "n", correlation: { links: [{ runtimeId: "rt", recordId: "r", extra: "x" }] } })).toMatch(
+    expect(violationOf({ name: "n", correlation: { links: [{ traceId: "run:a", extra: "x" }] } })).toMatch(
       /links\[0\] 含 1 个未登记字段/,
     );
     // 合法键集照常通过
@@ -344,7 +346,7 @@ describe("length 也只读一次：Proxy 改不动硬上限", () => {
   }
 
   test("links.length 检查时 4、循环时 5：物化结果不会多出第 5 条", () => {
-    const five = Array.from({ length: 5 }, (_, i) => ({ runtimeId: "rt", recordId: `r${i}` }));
+    const five = Array.from({ length: 5 }, (_, i) => ({ traceId: `run:${i}` }));
     const r = materializeDynamicIdentity({ name: "n", correlation: { links: lengthFlip(five, 4, 5) } });
     expect(r.ok).toBe(true);
     if (!r.ok) return;

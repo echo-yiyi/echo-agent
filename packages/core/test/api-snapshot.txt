@@ -726,11 +726,11 @@ type   ObservationGapReason
 type   ObservationHealth
 type   ObservationIntegrity
 type   ObservationLane
+type   ObservationLink
 type   ObservationOwner
 type   ObservationPersistenceState
 type   ObservationPersistenceStatus
 type   ObservationRecordKind
-type   ObservationRef
 type   ObservationReplayGap
 type   ObservationScalar
 type   ObservationSnapshot

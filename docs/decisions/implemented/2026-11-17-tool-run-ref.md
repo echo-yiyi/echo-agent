@@ -26,10 +26,10 @@
 
 - 不改 `BackgroundTask.runId` 的含义，也不改后台子 agent 观测来源里的 `parentRunId`。
 - 不给业务工具一个「提交异步任务」的内核接口：怎么提交、投回来的结果怎么带引用，是产品自己的事；内核只保证工具拿得到引用、内核自己的后台任务带上引用。
-- `turnId` 不进 `ToolCallRef`：同一个 run 里 `toolCallId` 已经定位到那次调用，轮次从观测里查得到。
+- ~~`turnId` 不进 `ToolCallRef`：同一个 run 里 `toolCallId` 已经定位到那次调用，轮次从观测里查得到。~~ **2026-12-09 推翻**（用户「按推荐」）：`ToolCallRef` 加可选的 `turnId`。观测的 link 要拼出那次 `tool.execute` 的 span id，而循环并不保证 `toolCallId` 在一个 run 里不重复，见 [correlation 只放一个家](2026-12-08-correlation-one-home.md) §8。
 
 ## 验收
 
 - [工具拿到所在的 run 与那一轮](../../../packages/core/test/loop-layers.test.ts#test=工具拿到所在的-run-与那一轮2026-11-17ctxrunid-是这次-run-的-idctxturnid-是发起调用的那一轮业务工具拿它们给异步任务打标签能对回观测)：`ctx.runId` 等于 `prompt()` 交回的 runId，`ctx.turnId` 等于发起调用那一轮 `turn_start` 的 turnId。
-- [后台子 agent 挂回起它的那次调用](../../../packages/core/test/subagent.test.ts#test=后台任务挂回起它的那次工具调用2026-11-17任务记下-startedby回执与收尾两种环境消息都带同一对-runid-与-toolcallid)与[后台 bash 作业](../../../packages/tools/test/bash.test.ts#test=后台作业挂回起它的那次-bash-调用2026-11-17任务记下-startedby结束通知带同一对-runid-与-toolcallid)：任务上的 `startedBy` 对；回执与收尾都带同一对值。去掉结束通知的盖章这两条是红的。
-- [形状校验](../../../packages/core/test/subagent.test.ts#test=环境消息的-startedby-过形状校验2026-11-17给了就得-runid-与-toolcallid-两个字符串缺一件拒半份引用挂不回那次调用)：齐全的过，缺 `toolCallId` 的拒。
+- [后台子 agent 挂回起它的那次调用](../../../packages/core/test/subagent.test.ts#test=后台任务挂回起它的那次工具调用2026-11-17任务记下-startedby回执与收尾两种环境消息都带同一组-runid-turnid-toolcallid)与[后台 bash 作业](../../../packages/tools/test/bash.test.ts#test=后台作业挂回起它的那次-bash-调用2026-11-17任务记下-startedby结束通知带同一组-runid-turnid-toolcallid)：任务上的 `startedBy` 对；回执与收尾都带同一组值（2026-12-09 起含 `turnId`）。去掉结束通知的盖章这两条是红的。
+- [形状校验](../../../packages/core/test/subagent.test.ts#test=环境消息的-startedby-过形状校验2026-11-17给了就得-runid-与-toolcallid-两个字符串缺一件拒半份引用挂不回那次调用turnid-可选给了也得是字符串)：齐全的过，缺 `toolCallId` 的拒；`turnId` 可选，给了不是字符串的拒。

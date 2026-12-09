@@ -13,6 +13,7 @@ import { join } from "node:path";
 import {
   describeAgentRef,
   FileDir,
+  inspectStateLock,
   listSessions,
   ObservationStoreMissingError,
   observationStorePath,
@@ -30,6 +31,8 @@ import { anomalyCount, digestRun, type RunDigest } from "./digest.ts";
 /** 2026-09-14 之前观测落在这个 SQLite 文件里；新版本不读它，只认出来告诉人。 */
 const LEGACY_OBSERVATION_DATABASE = "observations.sqlite";
 const LEGACY_REASON = `旧格式观测（${LEGACY_OBSERVATION_DATABASE}），已不再读取`;
+/** 会话目录里的单写者锁（与 `cli.ts` 的 `sessionLockPath` 同一个文件名）。 */
+const SESSION_LOCK_FILE = ".lock";
 import type { ObservationEnvelope } from "@echo-agent/core/observability";
 
 /** 页面要的会话摘要：产品名、workspace、状态。不带 messageCount 之类会随 agent 写盘变化的东西——那是另一份真相。 */
@@ -44,6 +47,8 @@ export type SessionBrief = Readonly<{
   status: SessionInfo["status"];
   /** 容器自己开的（人起的、常驻程序起的）为 true；经 `session_create` 派出的为 false。 */
   main: boolean;
+  /** 派它的那段会话（2026-12-09，`SessionInfo.createdBy`）。只有派出的段有；之前建的派出段没有。 */
+  createdBy?: string;
 }>;
 
 /**
@@ -51,8 +56,8 @@ export type SessionBrief = Readonly<{
  * `brief` 为 null：会话清单读不出来（坏 / 旧 meta），名字与产品缺着，run 照看。
  */
 export type SessionRow =
-  | Readonly<{ sessionId: string; brief: SessionBrief | null; readable: true; runs: number; records: number; last: RunObservationHeader | null; anomalies: number }>
-  | Readonly<{ sessionId: string; brief: SessionBrief | null; readable: false; reason: string }>;
+  | Readonly<{ sessionId: string; brief: SessionBrief | null; readable: true; runs: number; records: number; last: RunObservationHeader | null; anomalies: number; live: boolean }>
+  | Readonly<{ sessionId: string; brief: SessionBrief | null; readable: false; reason: string; live: boolean }>;
 
 /** 一段 session 的一页 run：header 加摘要。摘要为 null = 列出来之后、读它之前被过期清扫删掉了。 */
 export type SessionRunsPage = Readonly<{
@@ -163,7 +168,16 @@ export class SessionObservationReaders {
     }
     const briefs: Record<string, SessionBrief> = {};
     for (const s of infos) {
-      briefs[s.id] = { product: s.product, agent: describeAgentRef(s.agent), name: s.name, workspace: s.workspace, updatedAt: s.updatedAt, status: s.status, main: s.main };
+      briefs[s.id] = {
+        product: s.product,
+        agent: describeAgentRef(s.agent),
+        name: s.name,
+        workspace: s.workspace,
+        updatedAt: s.updatedAt,
+        status: s.status,
+        main: s.main,
+        ...(s.createdBy === undefined ? {} : { createdBy: s.createdBy }),
+      };
     }
     // 清单读不出来时，直接扫会话根下有观测目录的子目录——run 仍然全都看得见，只是没有名字
     const discovered = this.briefsError === undefined ? infos.map((s) => s.id) : this.sessionDirsWithStore();
@@ -199,6 +213,16 @@ export class SessionObservationReaders {
     this.scannedAt = Date.now();
   }
 
+  /**
+   * 此刻有没有进程在跑这段会话（2026-12-09）：会话目录里的锁合法、且持有者还在（心跳没过期，不是本机查无此号的 pid）。
+   * 与会话面判「活着」同一个判法（`createEcho` 的 `isAlive`）。**只读锁文件、不取锁**；账本里没收尾的 run 说明不了这件事
+   * （进程可能已经没了）。锁的文件名与 `cli.ts` 的 `sessionLockPath` 同一个。
+   */
+  private async live(sessionId: string): Promise<boolean> {
+    const cur = await inspectStateLock(join(this.stateRoot(sessionId), SESSION_LOCK_FILE));
+    return cur.state === "valid" && cur.alive;
+  }
+
   /** 会话清单读不出来时的兜底：会话根下每个「有观测目录」的子目录就是一段能看的会话。 */
   private sessionDirsWithStore(): string[] {
     let names: string[];
@@ -225,10 +249,10 @@ export class SessionObservationReaders {
         if (last === null) last = header; // reader 按受理顺序倒排给出，第一条就是最近的
         if (digest !== null) anomalies += anomalyCount(digest);
       }
-      rows.push({ sessionId, brief: this.briefs[sessionId] ?? null, readable: true, runs: counts.runs, records: counts.records, last, anomalies });
+      rows.push({ sessionId, brief: this.briefs[sessionId] ?? null, readable: true, runs: counts.runs, records: counts.records, last, anomalies, live: await this.live(sessionId) });
     }
     for (const [sessionId, reason] of Object.entries(this.unreadableSessions)) {
-      rows.push({ sessionId, brief: this.briefs[sessionId] ?? null, readable: false, reason });
+      rows.push({ sessionId, brief: this.briefs[sessionId] ?? null, readable: false, reason, live: await this.live(sessionId) });
     }
     const recency = (r: SessionRow): number => (r.readable && r.last !== null ? r.last.acceptedAt : (r.brief?.updatedAt ?? 0));
     return rows.sort((a, b) => recency(b) - recency(a) || (a.sessionId < b.sessionId ? -1 : a.sessionId > b.sessionId ? 1 : 0));

@@ -51,10 +51,14 @@ export type ObservationBlobRef = Readonly<{
 /** blob 的 mediaType：正文是一个 `ObservationBlobRef[]`（按顺序展开成更长的序列，比如一次送模的整份视图）。 */
 export const OBSERVATION_BLOB_REFS = "application/vnd.echo.blob-refs+json";
 
-/** 指向某条 canonical record（runtimeId + recordId）。 */
-export type ObservationRef = Readonly<{
-  runtimeId: string;
-  recordId: string;
+/**
+ * 「由谁引起」的一条边（`correlation.links`），形状同 OpenTelemetry 的 span link：`traceId` 是引起它的那个 run 的 runId，
+ * `spanId` 是那个 run 里的某个 span（如派出子 agent 的那次 `tool.execute`），只指到 run 时不带。
+ * 主线程在节点上就填得出——不需要只有观测线程才分配的 recordId。
+ */
+export type ObservationLink = Readonly<{
+  traceId: string;
+  spanId?: string;
 }>;
 
 /** 指向一次 run 的观测记录（runtimeId + runId）；`EchoRunResult.observation` 就是它。 */
@@ -104,12 +108,19 @@ export type ObservationEnvelope<T extends ObservationValue = ObservationValue> =
     permissionId?: string;
     reloadId?: string;
   }>;
+  /**
+   * 这条记录在 span 树上的位置与「由谁引起」（2026-12-08，docs/decisions/implemented/2026-12-08-correlation-one-home.md）。
+   * 读的一侧（面板、以后的 OTel 导出）只读这里，不从 attrs / scope 拼。
+   *   · `traceId`：所属 run 的 runId；run 之外的活动没有。
+   *   · `spanId`：span 记录（`span_start` / `span_end`）是它自己的 id；其余记录是它发生时所在的那个 span。
+   *   · `parentSpanId`：只在 span 记录上，指同一 trace 里的父 span；run 本身那个 span 没有。
+   *   · `links`：记录级的「由谁引起」，每条指回一个 run（与其中的 span）。
+   */
   correlation: Readonly<{
     traceId?: string;
     spanId?: string;
     parentSpanId?: string;
-    causationId?: string;
-    links?: readonly ObservationRef[];
+    links?: readonly ObservationLink[];
   }>;
   generation: Readonly<{
     runtime: string;
@@ -579,6 +590,10 @@ export type RunObservationTimelineItem = Readonly<{
   durationMs?: number;
   attributes: Readonly<Record<string, string | number | boolean>>;
   body?: ObservationValue;
+  /** 记录的 scope（不含 runtimeId）：属于哪个 turn、哪次工具调用。2026-12-08 起带上——决定点不再把 toolCallId 写进 attributes。 */
+  scope?: Readonly<{ turnId?: string; toolCallId?: string; activityId?: string; permissionId?: string }>;
+  /** 记录的 correlation：在 span 树上的位置与「由谁引起」（见 `ObservationEnvelope.correlation`）。 */
+  correlation?: ObservationEnvelope["correlation"];
 }>;
 
 /** 人读 / HTML / JSON 都消费这一份；由 `buildRunObservationViewModel()` 从 RunObservation 确定性派生。 */

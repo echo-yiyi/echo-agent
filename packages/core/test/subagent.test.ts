@@ -378,7 +378,7 @@ test("后台委派：kind subagent 的后台任务；每条回执当场投 inbox
   expect(all).not.toContain("bg epilogue"); // 交过回执：收尾不带末条正文
 });
 
-test("后台任务挂回起它的那次工具调用（2026-11-17）：任务记下 startedBy，回执与收尾两种环境消息都带同一对 runId 与 toolCallId", async () => {
+test("后台任务挂回起它的那次工具调用（2026-11-17）：任务记下 startedBy，回执与收尾两种环境消息都带同一组 runId / turnId / toolCallId", async () => {
   const { fn } = routed(
     [
       toolTurn("c1", "subagent", { prompt: "think in the background", system: "You are quiet.", tools: [], background: true }),
@@ -393,7 +393,8 @@ test("后台任务挂回起它的那次工具调用（2026-11-17）：任务记�
   const agent = await agentWith(fn, { autoConsumeInbox: true });
   const r = await agent.prompt("go");
   const task = listBackground(agent.background.tasks)[0]!;
-  const startedBy = { runId: r.runId, toolCallId: "c1" };
+  // turnId（2026-12-09）：派出它的那次调用在第一个 reply 的第一个 turn 里，观测据此拼得出那次 tool.execute 的 span id
+  const startedBy = { runId: r.runId, turnId: `${r.runId}/1#1`, toolCallId: "c1" };
   expect(task.startedBy).toEqual(startedBy);
   await task.settled;
   const notices = () => agent.state.messages.flatMap((m) => (m.role === "environment" && m.source === BACKGROUND_KIND ? [m] : []));
@@ -404,10 +405,12 @@ test("后台任务挂回起它的那次工具调用（2026-11-17）：任务记�
   ]);
 });
 
-test("环境消息的 startedBy 过形状校验（2026-11-17）：给了就得 runId 与 toolCallId 两个字符串，缺一件拒——半份引用挂不回那次调用", () => {
+test("环境消息的 startedBy 过形状校验（2026-11-17）：给了就得 runId 与 toolCallId 两个字符串，缺一件拒——半份引用挂不回那次调用；turnId 可选，给了也得是字符串", () => {
   const base = environmentMessage("x", BACKGROUND_KIND, "bg-1");
   expect(() => assertMessageShape({ ...base, startedBy: { runId: "r", toolCallId: "c" } }, "m")).not.toThrow();
   expect(() => assertMessageShape({ ...base, startedBy: { runId: "r" } }, "m")).toThrow("startedBy");
+  expect(() => assertMessageShape({ ...base, startedBy: { runId: "r", turnId: "r/1#1", toolCallId: "c" } }, "m")).not.toThrow();
+  expect(() => assertMessageShape({ ...base, startedBy: { runId: "r", turnId: 1, toolCallId: "c" } } as never, "m")).toThrow("startedBy");
 });
 
 test("父 run 之外派不了：前台与后台都如实拒绝", async () => {

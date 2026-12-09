@@ -108,6 +108,42 @@ test("/api/sessions：每段 session 一行（产品、agent、workspace、main�
   }
 });
 
+test("/api/sessions（2026-12-09）：每行带 live（有进程持有这段的锁，不看账本里没收尾的 run）与派出段的 createdBy；页面首页是项目、有项目页路由", async () => {
+  // 没有这条时：面板分不出「正在跑」与「进程早没了、只是 run 没封口」；派出的 session 挂不回派它的那段下面
+  const boss = await echoAt([textTurn("拆好了"), textTurn("收到")], { product: "echo-coding", workspace: "/tmp/ws-shop" });
+  await boss.send("拆订单模块");
+  const bossId = boss.agent.state.sessionId!;
+  const kid = await boss.sessions.create({ message: "去补测试", main: false });
+  const child = await echoAt([textTurn("补完了")], { product: "echo-coding", workspace: "/tmp/ws-shop", sessionId: kid.id });
+  // 起来就去消费收件箱里那条派活消息：等它那条 run 封口
+  for (let i = 0; i < 100; i++) {
+    const runs = await child.observations.listRuns({ limit: 5 });
+    if (runs.items.some((h) => h.status !== "running")) break;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  await child.stop(); // 子段收摊：锁还回去
+  await child.observations.flush();
+  await boss.observations.flush(); // boss 还开着：它持有锁
+
+  const readers = new SessionObservationReaders({ sessionsRoot: dir });
+  const server = startObserveServer({ readers, port: 0 });
+  try {
+    const items = ((await (await fetch(`${server.url}/api/sessions`)).json()) as { items: SessionRow[] }).items;
+    const byId = new Map(items.map((s) => [s.sessionId, s]));
+    expect(byId.get(bossId)).toMatchObject({ live: true, brief: { main: true } });
+    expect(byId.get(bossId)!.brief?.createdBy).toBeUndefined();
+    expect(byId.get(kid.id)).toMatchObject({ live: false, brief: { main: false, createdBy: bossId } });
+  } finally {
+    await server.stop();
+    await readers.close();
+  }
+  // 页面：首页是项目，项目页走 ?project=<目录>，会话页能跳回派它的那段
+  const html = observePageHtml();
+  expect(html).toContain('if (p.has("project")) return { view: "project"');
+  expect(html).toContain("function viewProjects()");
+  expect(html).toContain("派出它的 session");
+});
+
 test("run 摘要与异常：重试、工具出错、工具被拦各记 seq；session 列表的合计、run 列表的计数、/api/runs/<id>/digest 是同一份", async () => {
   // 一个 run 里把能造的异常凑齐（缺口造不出来）：限流重试一次、工具出错一次、策略拦下一次——前后两个是决定点
   let calls = 0;
@@ -210,7 +246,7 @@ test("content 档：/api/runs/<id> 的时间线带工具 params 与结果正文�
     const end = vm.timeline.find((t) => t.kind === "span_end" && t.name === "tool.execute");
     expect(start?.body?.params).toEqual({ pattern: "observationTap" });
     expect(end?.body).toMatchObject({ isError: true, content: "grep: no matches for observationTap" });
-    expect(vm.timeline.some((t) => t.name === "model.generate.delta")).toBe(true);
+    expect(vm.timeline.some((t) => t.name === "model.generate.delta")).toBe(false); // 流式片段不逐条成记录（2026-12-08）
   } finally {
     await server.stop();
     await reader.close();
@@ -218,7 +254,7 @@ test("content 档：/api/runs/<id> 的时间线带工具 params 与结果正文�
   // 页面侧：参数预览、结果正文、思考、metadata 档的那句说明都在（渲染逻辑在浏览器里跑，这里只验它们没被删）。
   // 思考一并钉住：投影已经把思考记进 body，面板是按字段取的——不取它，事实就只剩原始 JSON，等于记了读不到。
   const html = observePageHtml();
-  for (const marker of ["argPreview", "eb.content", "b.thinking", "--observe content", "deltaType"]) expect(html).toContain(marker);
+  for (const marker of ["argPreview", "eb.content", "b.thinking", "--observe content", "streamChunks"]) expect(html).toContain(marker);
 });
 
 test("页面读的术语表分区都在：LEX.<分区> 每一个都是 lexicon() 的键", () => {
@@ -332,7 +368,7 @@ test("面板：记忆写入的正文（content 档）——/records/<seq>/conten
   }
   const html = observePageHtml();
   // 记忆后台的两道门是决定记录：活动列表按点名归类、念「结局 · 原因」，链回开了的整理 run 或触发它的 run
-  for (const marker of ["...memoryWriteView(vm, t)", "lineDiff(before, after)", "categoryOf(nameOf(t))", "decisionText({ attributes: attrs })", "attrs.startedRunId ?? attrs.triggeredBy"]) expect(html).toContain(marker);
+  for (const marker of ["...memoryWriteView(vm, t)", "lineDiff(before, after)", "categoryOf(nameOf(t))", "decisionText({ attributes: attrs })", "attrs.startedRunId ?? t.correlation?.links?.[0]?.traceId"]) expect(html).toContain(marker);
 });
 
 test("observe show --context：system 由哪些段拼成、每次调模型的构成；content 档带原文（system 只印一次、每条消息、工具名单），metadata 档说原文在哪一档", async () => {
@@ -455,8 +491,8 @@ const EMITTED_RECORD_NAMES = [
   "agent.input.accepted", "agent.input.returned",
   "agent.resource.changed",
   "reply.execute", "turn.execute", "attempt.execute", "context.compact",
-  "model.generate", "model.generate.delta", "model.usage",
-  "tool.execute", "tool.execute.progress",
+  "model.generate", "model.usage",
+  "tool.execute",
   "memory.compose", "memory.mutation.committed", "memory.mutation.rejected", "memory.mutation.failed", "memory.mutation.partial",
   "memory.extract.finished",
   "task.state.committed", "task.store.saved", "task.store.failed",
@@ -549,7 +585,9 @@ test("术语表：每条四字段齐全，hint 不是同义反复", () => {
   expect(Object.keys(lex.runStatus).sort()).toEqual(["aborted", "completed", "error", "running", "truncated"]);
   // 用词（2026-11-30）：页面上 session 就叫 session，不另起「Agent 实例」（术语表里那个词指进程里的 Agent 对象，另一回事）
   expect(rawScript).not.toContain("Agent 实例");
-  expect(lex.pages.sessions.zh).toBe("Session");
+  // 首页是「项目」（2026-12-09）：按 session 开在哪个目录分组，下面是「产品 · agent」
+  expect(lex.pages.projects.zh).toBe("项目");
+  expect(Object.keys(lex.sessionStatus).sort()).toEqual(["active", "closed", "live"]);
   // 异常三类与摘要（digest.ts）的键一一对应：页面按这三个键取计数（决定点那一类再按点分组）
   expect(Object.keys(lex.anomaly).sort()).toEqual(["decision", "gap", "toolError"]);
   // 推算出来的东西都带「推算」字样与依据（hint 以「推算：」开头）

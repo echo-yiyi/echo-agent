@@ -9,6 +9,7 @@ import type { CompactionReason, CompactionState } from "./types.ts";
 import type { CapabilityFactDescriptor, CapabilityFactSink, ObservationFactProjection } from "../observability/fact-sink.ts";
 import type { ObservationCapturePolicy } from "../observability/types.ts";
 import { projectDecision, type Decision, type DecisionMemo, type DecisionPoint } from "../observability/decision.ts";
+import { compactionSpanIdOf } from "../loop/ids.ts";
 
 export const COMPACTION_INSTRUMENTATION = { name: "echo.compaction", version: "2" } as const;
 
@@ -55,8 +56,9 @@ export type CompactionStageResult = Readonly<{
 }>;
 
 export type CompactionFactBody =
-  | { kind: "compaction_started"; reason: CompactionReason }
-  | { kind: "compaction_ended"; reason: CompactionReason; compaction: CompactionState; stages: readonly string[]; results: readonly CompactionStageResult[]; contextTokens: number }
+  /** `startedAt`：开压那一刻（2026-12-08），开始与结束两条都带，拼出同一个 span id（`compactionSpanIdOf`）。 */
+  | { kind: "compaction_started"; reason: CompactionReason; startedAt: number }
+  | { kind: "compaction_ended"; reason: CompactionReason; startedAt: number; compaction: CompactionState; stages: readonly string[]; results: readonly CompactionStageResult[]; contextTokens: number }
   /**
    * 带 `stage`：那个阶段抛错（流水线跳过它继续）；不带：整条跑完没有任何一段改动上下文。
    * 此前给壳的 `compactionFailed` 没人收（TUI 的 default 分支丢掉），观测也不记——压缩失败完全不可见。
@@ -82,13 +84,27 @@ function scopeOf(fact: CompactionFact): Readonly<Record<string, string>> {
   return { runId: fact.runId, ...(fact.turnId !== undefined ? { turnId: fact.turnId } : {}) };
 }
 
+/** `context.compact` span 的位置（2026-12-08）：挂在所在的 turn，不在 turn 里就挂 run。 */
+function compactionCorrelation(fact: CompactionFact, startedAt: number): { spanId: string; parentSpanId: string } {
+  const parent = fact.turnId ?? fact.runId;
+  return { spanId: compactionSpanIdOf(parent, startedAt), parentSpanId: parent };
+}
+
 export function projectCompactionFact(fact: CompactionFact, policy: ObservationCapturePolicy, memo?: DecisionMemo): ObservationFactProjection | null {
   if (policy === "off") return null;
   const base = { occurredAt: fact.at } as const;
   const content = policy === "content";
   switch (fact.kind) {
     case "compaction_started":
-      return { ...base, kind: "span_start", name: SPAN_CONTEXT_COMPACT, scope: scopeOf(fact), attributes: { reason: fact.reason }, body: { reason: fact.reason } };
+      return {
+        ...base,
+        kind: "span_start",
+        name: SPAN_CONTEXT_COMPACT,
+        scope: scopeOf(fact),
+        correlation: compactionCorrelation(fact, fact.startedAt),
+        attributes: { reason: fact.reason },
+        body: { reason: fact.reason },
+      };
     case "compaction_ended": {
       // metadata 档：只有形状（段数、清到哪、哪些阶段动了、压完多大）；content 档才带各段摘要正文
       const body: Record<string, unknown> = {
@@ -99,7 +115,15 @@ export function projectCompactionFact(fact: CompactionFact, policy: ObservationC
         clearedBefore: fact.compaction.clearedBefore,
         contextTokens: fact.contextTokens,
       };
-      return { ...base, kind: "span_end", name: SPAN_CONTEXT_COMPACT, scope: scopeOf(fact), attributes: { reason: fact.reason, changed: fact.stages.length > 0 }, body };
+      return {
+        ...base,
+        kind: "span_end",
+        name: SPAN_CONTEXT_COMPACT,
+        scope: scopeOf(fact),
+        correlation: compactionCorrelation(fact, fact.startedAt),
+        attributes: { reason: fact.reason, changed: fact.stages.length > 0 },
+        body,
+      };
     }
     case "compaction_failed": {
       // 阶段名是标识，metadata 档就记；错误消息来自第三方阶段，可能带上下文正文，只在 content 档记

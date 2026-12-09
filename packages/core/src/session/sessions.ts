@@ -254,6 +254,8 @@ export class EchoSessions implements SessionFace {
       agent: ref,
       workspace: input.workspace ?? self.workspace,
       main: input.main ?? true,
+      // 派出的段记下是谁派的（2026-12-09）：只有经 `session_create` 派出（main: false）、且调用方自己有会话的才写
+      ...(input.main === false && self.sessionId !== null ? { createdBy: self.sessionId } : {}),
     });
     // `createOrResume` 已经把 meta 写出去了（2026-09-04）：新建的那一段得**立刻在清单里看得见**，
     // 否则 runner 还没接手它就已经查无此段。这里只等那次写落定。

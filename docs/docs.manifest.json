@@ -410,6 +410,10 @@
       "bilingual": false
     },
     {
+      "path": "docs/decisions/implemented/2026-12-09-observe-panel-projects.md",
+      "bilingual": false
+    },
+    {
       "path": "docs/decisions/implemented/2026-12-07-mcp-package.md",
       "bilingual": false
     },
@@ -550,7 +554,15 @@
       "bilingual": false
     },
     {
+      "path": "docs/decisions/implemented/2026-12-08-correlation-one-home.md",
+      "bilingual": false
+    },
+    {
       "path": "docs/decisions/implemented/2026-11-30-decision-points-one-record.md",
+      "bilingual": false
+    },
+    {
+      "path": "docs/decisions/implemented/2026-12-08-stream-fragments-aggregated.md",
       "bilingual": false
     },
     {

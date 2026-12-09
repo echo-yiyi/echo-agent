@@ -13,8 +13,9 @@ import type { AgentLifecyclePhase, RestoredReason } from "./agent.ts";
 import type { ResourceChange } from "./events.ts";
 import type { ToolCallRef } from "./messages.ts";
 import type { CapabilityFactDescriptor, CapabilityFactSink, ObservationFactProjection } from "./observability/fact-sink.ts";
-import type { ObservationCapturePolicy, ObservationValue } from "./observability/types.ts";
-import { projectDecision, type Decision, type DecisionMemo, type DecisionPoint } from "./observability/decision.ts";
+import type { ObservationCapturePolicy, ObservationLink, ObservationValue } from "./observability/types.ts";
+import { toolSpanIdOf } from "./loop/ids.ts";
+import { isBackgroundDecision, projectDecision, type Decision, type DecisionMemo, type DecisionPoint } from "./observability/decision.ts";
 import { MAX_PROJECTED_TEXT_BYTES, takePrefix } from "./observability/projection.ts";
 
 export const AGENT_INSTRUMENTATION = { name: "echo.agent", version: "2" } as const;
@@ -179,15 +180,15 @@ export function projectAgentFact(fact: AgentFact, policy: ObservationCapturePoli
       };
     }
     case "resource_changed": {
-      // 后台任务：链回起它的那次工具调用（标识，metadata 档就记）
-      const by: Record<string, string> = fact.startedBy === undefined ? {} : { toolCallId: fact.startedBy.toolCallId, triggeredBy: fact.startedBy.runId };
+      // 后台任务：「由谁引起」只写 correlation.links（2026-12-08，不再写进 attributes）
       return {
         ...base,
         kind: "event",
         name: "agent.resource.changed",
         scope: {},
-        attributes: { kind: fact.change.kind, action: fact.change.action, source: fact.change.source, ...by },
-        body: { kind: fact.change.kind, action: fact.change.action, name: fact.change.name, source: fact.change.source, ...by },
+        ...(fact.startedBy === undefined ? {} : { correlation: { links: [toolCallLink(fact.startedBy)] } }),
+        attributes: { kind: fact.change.kind, action: fact.change.action, source: fact.change.source },
+        body: { kind: fact.change.kind, action: fact.change.action, name: fact.change.name, source: fact.change.source },
       };
     }
   }
@@ -196,4 +197,14 @@ export function projectAgentFact(fact: AgentFact, policy: ObservationCapturePoli
 export const agentFactDescriptor: CapabilityFactDescriptor<AgentFact> = {
   instrumentation: AGENT_INSTRUMENTATION,
   project: projectAgentFact,
+  // 收件轮询那一拍的判断（`inbox.poll`）是后台的：不挂在此刻在跑的用户 run 上（2026-12-08）
+  background: (fact) => fact.kind === "decision" && isBackgroundDecision(fact.decision),
 };
+
+/**
+ * 指向一次工具调用的 link（2026-12-08）：trace 是那次调用所在的 run；`ToolCallRef` 带了 turnId，就拼得出那次
+ * `tool.execute` 的 span id 一起带上，没带只指到 run。
+ */
+export function toolCallLink(ref: ToolCallRef): ObservationLink {
+  return ref.turnId === undefined ? { traceId: ref.runId } : { traceId: ref.runId, spanId: toolSpanIdOf(ref.turnId, ref.toolCallId) };
+}

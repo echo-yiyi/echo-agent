@@ -25,7 +25,7 @@ import type { ObservationCapturePolicy } from "../observability/types.ts";
 import type { ContextHandoff } from "../observability/context-mirror.ts";
 import type { ContextBuiltMeta } from "../observability/context-mirror-host.ts";
 import { projectDecision, type DecidedBy, type Decision, type DecisionMemo, type DecisionPoint } from "../observability/decision.ts";
-import { turnNumberOf } from "./ids.ts";
+import { attemptSpanIdOf, generationSpanIdOf, permissionSpanIdOf, replyIdOfTurn, toolSpanIdOf, turnNumberOf } from "./ids.ts";
 import type { AttemptResult, ReplySource, TurnCause } from "./types.ts";
 
 export const LOOP_INSTRUMENTATION = { name: "echo.loop", version: "2" } as const;
@@ -111,6 +111,20 @@ export const SPAN_MODEL_GENERATE = "model.generate";
 export const SPAN_TOOL_EXECUTE = "tool.execute";
 
 /**
+ * 一次生成的流式片段汇总（2026-12-08）：片段任何档都不逐条成记录，生成结束那条带这几个数。
+ * `chunks` 是收到的流式片段数（不含开头那个 start）；`firstChunkAt` 是第一个片段到达的时刻（epoch ms），一个都没到就没有。
+ * `phases`：思考 / 回答 / 工具参数三类片段各自第一个与最后一个到达的时刻（epoch ms），没出现的那类没有——面板的「时间拆分」由它算。
+ */
+export type StreamSummary = Readonly<{
+  chunks: number;
+  firstChunkAt?: number;
+  phases?: Readonly<Partial<Record<StreamPhase, readonly [number, number]>>>;
+}>;
+
+/** 流式片段的三类：按片段类型的前缀分（`thinking_*` / `text_*` / `toolcall_*`）。 */
+export type StreamPhase = "thinking" | "text" | "toolcall";
+
+/**
  * 循环在节点上交给探针的事实。**归观测所有**：它长什么样由复盘与评估要什么决定，与 `AgentEvent` 各自演化。
  * 用到的 `AgentMessage` / `AttemptResult` / `ProviderEvent` 是循环本来就吃进吐出的领域数据，不是前端协议。
  */
@@ -128,18 +142,25 @@ export type LoopFactBody =
   | { kind: "turn_ended"; turnId: string; result: AttemptResult; toolResultCount: number }
   | { kind: "attempt_started"; turnId: string; attempt: number }
   | { kind: "attempt_ended"; turnId: string; attempt: number; result: AttemptResult }
-  | { kind: "generation_started" }
-  | { kind: "generation_delta"; delta: ProviderEvent }
-  /** 一条消息入账：assistant 的定稿收 `model.generate` span；输入 / 工具结果是 `agent.message.appended`。 */
-  | { kind: "message_committed"; message: AgentMessage }
+  /**
+   * `attempt`：这次生成属于 turn 里第几次请求（2026-12-08），span 挂在那次 attempt 下（`generationSpanIdOf`）。
+   * 只有 Agent 替没来得及关层的 run 补发、而那时还没开过 attempt 时才没有，那时挂在开着的 turn（或 run）下。
+   */
+  | { kind: "generation_started"; attempt?: number }
+  /**
+   * 一条消息入账：assistant 的定稿收 `model.generate` span；输入 / 工具结果是 `agent.message.appended`。
+   * `stream`（assistant 才有，2026-12-08）：这次生成流式片段的汇总——片段不逐条成记录，只在这里带块数与第一个片段到达的时刻。
+   * `attempt`：收 span 的那条（attempt 里的定稿）带上，与开头那条拼出同一个 span id。
+   */
+  | { kind: "message_committed"; message: AgentMessage; stream?: StreamSummary; attempt?: number }
   | { kind: "usage"; usage: Usage }
   | { kind: "tool_started"; toolCallId: string; toolName: string; params: unknown }
-  | { kind: "tool_progress"; toolCallId: string; partial: unknown }
   /**
    * `crashed`：工具违约（抛了、或交回来的不是一份结果），result 是循环替它写的那条错误——与工具自己交回 error 结果分开；
    * `spilled`：结果超了上限，进对话的只有说明加头尾预览、全文另存（存不下也算）。两者都只在为真时给（2026-12-02）。
+   * `progressUpdates`：执行中回报了几次中间进展（2026-12-08）。进展不逐条成记录（子 agent 的流式事件也走这条路，它自己的 run 里另有记录）。
    */
-  | { kind: "tool_ended"; toolCallId: string; toolName: string; result: AgentToolResult; crashed?: true; spilled?: true }
+  | { kind: "tool_ended"; toolCallId: string; toolName: string; result: AgentToolResult; crashed?: true; spilled?: true; progressUpdates?: number }
   /**
    * 一个决定点的判断（工具的几道门、方言丢调用、排重试；点在本文件上方声明）。放行也交，记不记由点声明的 `pass` 定，
    * 投影是观测的唯一一份（`projectDecision`）。
@@ -189,6 +210,30 @@ function scopeOf(fact: LoopFact, extra: Readonly<{ toolCallId?: string }> = {}):
   return { runId: fact.runId, ...(fact.turnId !== undefined ? { turnId: fact.turnId } : {}), ...extra };
 }
 
+/**
+ * `model.generate` span 的位置：挂在那次 attempt 下。Agent 替没来得及关层的 run 补发、那时还没开过 attempt 的，
+ * 挂在开着的 turn 下，turn 也没开就挂在 run 下（`generationSpanIdOf`）。
+ */
+function generationCorrelation(fact: LoopFact & { attempt?: number }): { correlation: { spanId: string; parentSpanId: string } } {
+  const parent = fact.turnId === undefined ? fact.runId : fact.attempt === undefined ? fact.turnId : attemptSpanIdOf(fact.turnId, fact.attempt);
+  return { correlation: { spanId: generationSpanIdOf(parent), parentSpanId: parent } };
+}
+
+/** `tool.execute` span 的位置：挂在那个 turn 下。 */
+function toolCorrelation(turnId: string | undefined, toolCallId: string): { correlation?: { spanId: string; parentSpanId: string } } {
+  if (turnId === undefined) return {};
+  return { correlation: { spanId: toolSpanIdOf(turnId, toolCallId), parentSpanId: turnId } };
+}
+
+/**
+ * `permission.wait` span 的位置：挂在所在的 turn 下（2026-12-09 用户拍板）。等人审批发生在 `tool.execute` 开 span **之前**——
+ * 授权是执行前的一道门，被人拒绝的调用根本没有工具调用的 span，挂到它下面就成了孤儿。id 仍按那次调用拼，同一个 trace 里不撞。
+ */
+function permissionCorrelation(turnId: string | undefined, toolCallId: string): { correlation?: { spanId: string; parentSpanId: string } } {
+  if (turnId === undefined) return {};
+  return { correlation: { spanId: permissionSpanIdOf(toolSpanIdOf(turnId, toolCallId)), parentSpanId: turnId } };
+}
+
 type Attrs = Record<string, string | number | boolean>;
 
 /**
@@ -219,8 +264,8 @@ const MAX_CONTENT_BLOCK_SCAN = 1_024;
  * 踩到「content 档只扫一遍」那道既有的门）。
  *
  * 代价说清楚：一条既有长思考又有长回答的消息，两边都会被截，各自带 `thinkingTruncated` /
- * `textTruncated`。content 档下完整正文本来就逐条记在 `model.generate.delta` 里，
- * 这里是摘要不是唯一副本；metadata 档没有 delta，但那一档本来就只记计数。
+ * `textTruncated`。content 档下摘要截过时，整份内容块另存成 JSON 正文 blob（`fullContent`，2026-12-08 起；
+ * 此前靠逐条的流式片段保住），这里是摘要不是唯一副本；metadata 档本来就只记计数。
  */
 export const MAX_PROJECTED_THINKING_BYTES = Math.floor(MAX_PROJECTED_TEXT_BYTES / 2);
 
@@ -235,6 +280,8 @@ type ContentSummary = {
   thinkingChars: number;
   /** 其中被安全过滤器抹掉的块数。它没有正文却仍要原样回传，只看 `thinkingChars` 看不出它存在过。 */
   thinkingRedacted: number;
+  /** 思考块带的 `signature`（来自哪个字段），去重、按出现顺序。 */
+  thinkingSignatures: string[];
   scanned: number;
   blocksTruncated: boolean;
   text: string;
@@ -251,6 +298,7 @@ function emptySummary(): ContentSummary {
     thinkingBlocks: 0,
     thinkingChars: 0,
     thinkingRedacted: 0,
+    thinkingSignatures: [],
     scanned: 0,
     blocksTruncated: false,
     text: "",
@@ -306,6 +354,9 @@ function summarizeContent(blocks: readonly ContentBlock[] | undefined, collect: 
       out.thinkingBlocks += 1;
       if (b.redacted === true) out.thinkingRedacted += 1;
       out.thinkingChars += b.thinking.length;
+      // 回放判据「这段思考来自哪个字段」（`reasoning_content` / `reasoning` / `reasoning_text`）：是字段名、不是正文，两档都记。
+      // 此前只在逐条的流式片段里看得到，片段不记之后由这里记（2026-12-08）
+      if (typeof b.signature === "string" && !out.thinkingSignatures.includes(b.signature)) out.thinkingSignatures.push(b.signature);
       if (!collect) continue;
       // 两个上限取小的：① 思考自己封顶在半份——它排在回答前面，不封顶就把回答挤成空串；
       // ② 池子里真正剩下的——两边合起来不许超总预算，否则整条记录穿不过 Sequencer，一个事实都不剩。
@@ -406,17 +457,34 @@ export function projectLoopFact(fact: LoopFact, policy: ObservationCapturePolicy
       return { ...base, kind: "event", name: "agent.loop.ended", scope: scopeOf(fact), attributes: attrs, body };
     }
     // reply：对一条输入的完整回应。replyId 由 loop 产（`${runId}/${k}`）；scope 没有 replyId 这一维，进 attributes
+    // span 树（2026-12-08，`loop/ids.ts`）：reply 挂 run，turn 挂 reply，attempt 挂 turn，生成挂 attempt，工具调用挂 turn
     case "reply_started":
-      return { ...base, kind: "span_start", name: SPAN_REPLY_EXECUTE, scope: scopeOf(fact), attributes: { replyId: fact.replyId, source: fact.source }, body: { replyId: fact.replyId, source: fact.source } };
+      return {
+        ...base,
+        kind: "span_start",
+        name: SPAN_REPLY_EXECUTE,
+        scope: scopeOf(fact),
+        correlation: { spanId: fact.replyId, parentSpanId: fact.runId },
+        attributes: { replyId: fact.replyId, source: fact.source },
+        body: { replyId: fact.replyId, source: fact.source },
+      };
     case "reply_ended": {
       const attrs: Attrs = { replyId: fact.replyId, ...outcomeAttrs(fact.outcome), turns: fact.turns };
       const body: Record<string, unknown> = { ...attrs, hasFinal: fact.hasFinal };
       if (fact.outcome.kind === "error" && content) body.errorMessage = fact.outcome.error.message;
-      return { ...base, kind: "span_end", name: SPAN_REPLY_EXECUTE, scope: scopeOf(fact), attributes: attrs, body };
+      return { ...base, kind: "span_end", name: SPAN_REPLY_EXECUTE, scope: scopeOf(fact), correlation: { spanId: fact.replyId, parentSpanId: fact.runId }, attributes: attrs, body };
     }
     // attempt：turn 里的一次模型请求。重试 = 同一 turn 的下一个 attempt，靠 `(turnId, attempt)` 配对
     case "attempt_started":
-      return { ...base, kind: "span_start", name: SPAN_ATTEMPT_EXECUTE, scope: scopeOf(fact), attributes: { turnId: fact.turnId, attempt: fact.attempt }, body: { attempt: fact.attempt } };
+      return {
+        ...base,
+        kind: "span_start",
+        name: SPAN_ATTEMPT_EXECUTE,
+        scope: scopeOf(fact),
+        correlation: { spanId: attemptSpanIdOf(fact.turnId, fact.attempt), parentSpanId: fact.turnId },
+        attributes: { turnId: fact.turnId, attempt: fact.attempt },
+        body: { attempt: fact.attempt },
+      };
     case "attempt_ended": {
       const attrs: Attrs = { turnId: fact.turnId, attempt: fact.attempt, result: fact.result.kind };
       const body: Record<string, unknown> = { attempt: fact.attempt, result: fact.result.kind };
@@ -426,7 +494,15 @@ export function projectLoopFact(fact: LoopFact, policy: ObservationCapturePolicy
         attrs.retryable = fact.result.error.retryable;
         if (content) body.errorMessage = fact.result.error.message;
       }
-      return { ...base, kind: "span_end", name: SPAN_ATTEMPT_EXECUTE, scope: scopeOf(fact), attributes: attrs, body };
+      return {
+        ...base,
+        kind: "span_end",
+        name: SPAN_ATTEMPT_EXECUTE,
+        scope: scopeOf(fact),
+        correlation: { spanId: attemptSpanIdOf(fact.turnId, fact.attempt), parentSpanId: fact.turnId },
+        attributes: attrs,
+        body,
+      };
     }
     // turn span 的 scope.turnId 就是 loop 产的 turnId（与 Agent 的观测 scope 供给、permission 引用的同一份）；
     // iteration 从它的 n 取（`loop/ids.ts`），不另外算
@@ -439,6 +515,7 @@ export function projectLoopFact(fact: LoopFact, policy: ObservationCapturePolicy
         kind: "span_start",
         name: SPAN_TURN_EXECUTE,
         scope: scopeOf(fact),
+        correlation: { spanId: fact.turnId, parentSpanId: fact.replyId },
         attributes: { iteration, replyId: fact.replyId, cause: fact.cause, toolCount: fact.tools.length, inputCount: fact.inputs.length },
         body: { iteration, replyId: fact.replyId, cause: fact.cause, tools: [...fact.tools], inputs: [...fact.inputs] },
       };
@@ -461,6 +538,7 @@ export function projectLoopFact(fact: LoopFact, policy: ObservationCapturePolicy
         kind: "span_end",
         name: SPAN_TURN_EXECUTE,
         scope: scopeOf(fact),
+        correlation: { spanId: fact.turnId, parentSpanId: replyIdOfTurn(fact.turnId) },
         attributes: { iteration, result: fact.result.kind, stopReason, toolResultCount: fact.toolResultCount },
         body,
       };
@@ -471,19 +549,7 @@ export function projectLoopFact(fact: LoopFact, policy: ObservationCapturePolicy
       return projectDecision(fact.decision, { occurredAt: fact.at, scope: scopeOf(fact, call === undefined ? {} : { toolCallId: call }) }, policy, memo);
     }
     case "generation_started":
-      return { ...base, kind: "span_start", name: SPAN_MODEL_GENERATE, scope: scopeOf(fact), attributes: { role: "assistant" }, body: {} };
-    case "generation_delta": {
-      if (!content) return null; // metadata：token 级 delta 只做 span 聚合，不逐条成记录
-      const d = fact.delta as { type: string; text?: string; argsText?: string; signature?: string; redacted?: boolean };
-      const body: Record<string, unknown> = { deltaType: d.type };
-      if (typeof d.text === "string") body.text = d.text;
-      if (typeof d.argsText === "string") body.argsText = d.argsText;
-      // `thinking_end` 带的两个回放判据：signature 是「这段思考来自哪个字段」
-      // （`reasoning_content` / `reasoning` / `reasoning_text`），redacted 是「正文被抹了但仍要原样回传」。
-      if (typeof d.signature === "string") body.signature = d.signature;
-      if (d.redacted === true) body.redacted = true;
-      return { ...base, kind: "event", name: "model.generate.delta", scope: scopeOf(fact), attributes: { deltaType: d.type }, body };
-    }
+      return { ...base, kind: "span_start", name: SPAN_MODEL_GENERATE, scope: scopeOf(fact), ...generationCorrelation(fact), attributes: { role: "assistant" }, body: {} };
     case "message_committed": {
       const m = fact.message;
       if (m.role === "assistant") {
@@ -501,9 +567,17 @@ export function projectLoopFact(fact: LoopFact, policy: ObservationCapturePolicy
           usage: m.usage,
         };
         if (s.thinkingRedacted > 0) body.thinkingRedacted = s.thinkingRedacted;
+        if (s.thinkingSignatures.length > 0) body.thinkingSignatures = s.thinkingSignatures;
         noteTruncation(body, s);
         if (m.model !== undefined) body.model = { provider: m.model.provider, id: m.model.id };
         if (m.error !== undefined) body.errorCode = m.error.code;
+        // 流式片段的汇总（任何档）：片段本身不成记录（2026-12-08）
+        if (fact.stream !== undefined) {
+          body.streamChunks = fact.stream.chunks;
+          if (fact.stream.firstChunkAt !== undefined) body.firstChunkAt = fact.stream.firstChunkAt;
+          if (fact.stream.phases !== undefined && Object.keys(fact.stream.phases).length > 0) body.streamPhases = fact.stream.phases;
+        }
+        let jsonBlobs: Record<string, unknown> | undefined;
         if (content) {
           body.text = s.text;
           if (s.textTruncated) body.textTruncated = true;
@@ -511,14 +585,20 @@ export function projectLoopFact(fact: LoopFact, policy: ObservationCapturePolicy
           if (s.thinkingTruncated) body.thinkingTruncated = true;
           body.toolUseBlocks = s.toolUseBlocks;
           if (m.error !== undefined) body.errorMessage = m.error.message;
+          // 摘要按预算截过（正文 / 思考 / 块没扫完 / 工具参数放不下）：整份内容块另存成 JSON 正文 blob（`fullContent`），
+          // 由观测线程序列化。此前完整正文靠逐条的流式片段保住，片段不记之后由它保住
+          const truncated = s.blocksTruncated || s.textTruncated || s.thinkingTruncated || s.toolUseBlocks.some((b) => "inputOmitted" in b);
+          if (truncated) jsonBlobs = { fullContent: m.content };
         }
         return {
           ...base,
           kind: "span_end",
           name: SPAN_MODEL_GENERATE,
           scope: scopeOf(fact),
+          ...generationCorrelation(fact),
           attributes: { role: "assistant", stopReason: m.stopReason, hasError: m.error !== undefined },
           body,
+          ...(jsonBlobs === undefined ? {} : { jsonBlobs }),
         };
       }
       return { ...base, kind: "event", name: "agent.message.appended", scope: scopeOf(fact), attributes: { role: m.role }, body: messageBody(m, policy) };
@@ -542,28 +622,8 @@ export function projectLoopFact(fact: LoopFact, policy: ObservationCapturePolicy
         kind: "span_start",
         name: SPAN_TOOL_EXECUTE,
         scope: scopeOf(fact, { toolCallId: fact.toolCallId }),
+        ...toolCorrelation(fact.turnId, fact.toolCallId),
         attributes: { toolName: fact.toolName, toolCallId: fact.toolCallId },
-        body,
-      };
-    }
-    case "tool_progress": {
-      if (!content) return null;
-      const body: Record<string, unknown> = {};
-      if (typeof fact.partial === "string") {
-        const t = takePrefix(fact.partial, MAX_PROJECTED_TEXT_BYTES);
-        body.partial = t.text;
-        if (t.truncated) body.partialTruncated = true;
-      } else if (fitPayload(fact.partial, MAX_PROJECTED_TEXT_BYTES).fits) {
-        body.partial = fact.partial;
-      } else {
-        body.partialOmitted = true;
-      }
-      return {
-        ...base,
-        kind: "event",
-        name: "tool.execute.progress",
-        scope: scopeOf(fact, { toolCallId: fact.toolCallId }),
-        attributes: { toolCallId: fact.toolCallId },
         body,
       };
     }
@@ -584,11 +644,14 @@ export function projectLoopFact(fact: LoopFact, policy: ObservationCapturePolicy
         if (r.metadata === null || fitPayload(r.metadata, MAX_PROJECTED_TEXT_BYTES - t.used).fits) body.metadata = r.metadata;
         else body.metadataOmitted = true;
       }
+      // 执行中回报的中间进展只计次数（2026-12-08）：进展不逐条成记录
+      if (fact.progressUpdates !== undefined && fact.progressUpdates > 0) body.progressUpdates = fact.progressUpdates;
       return {
         ...base,
         kind: "span_end",
         name: SPAN_TOOL_EXECUTE,
         scope: scopeOf(fact, { toolCallId: fact.toolCallId }),
+        ...toolCorrelation(fact.turnId, fact.toolCallId),
         attributes: {
           toolName: fact.toolName,
           toolCallId: fact.toolCallId,
@@ -614,14 +677,14 @@ export function projectLoopFact(fact: LoopFact, policy: ObservationCapturePolicy
       const attrs: Attrs = { toolName: fact.toolName, toolCallId: fact.toolCallId, permissionId: fact.permissionId };
       const body: Record<string, unknown> = { ...attrs };
       if (content) body.reason = fact.reason;
-      return { ...base, kind: "span_start", name: SPAN_PERMISSION_WAIT, scope: scopeOf(fact, { toolCallId: fact.toolCallId }), attributes: attrs, body };
+      return { ...base, kind: "span_start", name: SPAN_PERMISSION_WAIT, scope: scopeOf(fact, { toolCallId: fact.toolCallId }), ...permissionCorrelation(fact.turnId, fact.toolCallId), attributes: attrs, body };
     }
     case "permission_settled": {
       const attrs: Attrs = { toolName: fact.toolName, toolCallId: fact.toolCallId, permissionId: fact.permissionId, decision: fact.decision };
       if (fact.decidedBy !== undefined) attrs.decidedBy = fact.decidedBy;
       const body: Record<string, unknown> = { ...attrs };
       if (content && fact.reason !== undefined) body.reason = fact.reason;
-      return { ...base, kind: "span_end", name: SPAN_PERMISSION_WAIT, scope: scopeOf(fact, { toolCallId: fact.toolCallId }), attributes: attrs, body };
+      return { ...base, kind: "span_end", name: SPAN_PERMISSION_WAIT, scope: scopeOf(fact, { toolCallId: fact.toolCallId }), ...permissionCorrelation(fact.turnId, fact.toolCallId), attributes: attrs, body };
     }
   }
 }
