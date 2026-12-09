@@ -119,7 +119,8 @@ export function projectDecision(
   if (d.reason !== undefined) attributes.reason = d.reason;
   if (d.by !== undefined) attributes.by = d.by;
   // 「由谁引起」只放一个家（2026-12-08，docs/decisions/implemented/2026-12-08-correlation-one-home.md §3）：
-  //   · toolCallId 是 span 树上的位置——进 scope，Sequencer 据此把这条决定放到那次工具调用的 span 下；
+  //   · toolCallId 是 span 树上的位置——进 scope，Sequencer 据此把这条决定放到那次工具调用的 span 下（那次调用真开始执行了才有这个 span，
+  //     执行前被拦下的落到所在的 turn，2026-12-09）；
   //   · triggeredBy 是记录级的由谁引起——进 correlation.links；
   //   · startedRunId 往后指（这次判断开出了哪个 run），留在 attributes：被开出的那个 run 自己的 run 头已经指回来。
   const links = d.links;

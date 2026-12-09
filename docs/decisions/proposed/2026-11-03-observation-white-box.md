@@ -258,6 +258,8 @@ type ContextBuiltBody = Readonly<{
 
 `correlation.links` 统一写「由谁引起」的那一条边,读面据此画因果图。
 
+> **以 [correlation 只放一个家](../implemented/2026-12-08-correlation-one-home.md) 为准(2026-12-09 落地)。** 下面「已做(2026-12-02)」写的是那时的形状:决定点与 `agent.resource.changed` 把 `triggeredBy` / `toolCallId` 写进 attributes。现在「由谁引起」只在 `correlation.links`(形状 `{ traceId, spanId? }`),决定点所属的工具调用只在 scope,`causationId` 已删;run 头 `source` 不变。
+
 **已做(2026-12-02)**,六条链加 §5「子 agent」那一行。与上表的出入:**没用 `correlation.causationId`**——触发者的 recordId 由观测线程里的序列器分配,主线程上拿不到,为了它多等一拍违反「观测不进主流程」;改用决定点已有的词:`triggeredBy` = 引起它的那个 run,`toolCallId` = 那次工具调用。`correlation.links` 也没启用,边写在记录自己的 scope / attributes / run 头里。各条的最终形状:
 
 1. **能力事实 → 工具调用**:任务清单(`createTasks` / `updateTask` / `removeTask` 加可选的 `TaskCall`)、定时(`addSchedule` / `cancelSchedule` 加可选 `toolCallId`,`schedule.add` 的拒绝链 `links.toolCallId`)、记忆写入(`MemoryCaller.toolCallId`,记忆工具按调用带上)都由工具从执行上下文**显式**交进来,写进事实、投影进 scope 的 `toolCallId`;宿主直接调这些函数时不带。验收:[任务清单](../../../packages/core/test/observability-causation.test.ts#test=①-工具里改的任务清单挂在那次工具调用上scopetoolcallid走得回同一个-run-里那条-toolexecute)、[定时](../../../packages/core/test/observability-causation.test.ts#test=①-定时工具的登记取消与建不成的决定都挂在那次调用上宿主直接登记的不带)、[记忆](../../../packages/core/test/observability-causation.test.ts#test=①-记忆工具的写入挂在那次调用上memorycaller-按调用带-toolcallid投影进-scope宿主直接写不带)。
