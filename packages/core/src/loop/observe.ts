@@ -25,7 +25,7 @@ import type { ObservationCapturePolicy } from "../observability/types.ts";
 import type { ContextHandoff } from "../observability/context-mirror.ts";
 import type { ContextBuiltMeta } from "../observability/context-mirror-host.ts";
 import { projectDecision, type DecidedBy, type Decision, type DecisionMemo, type DecisionPoint } from "../observability/decision.ts";
-import { turnNumberOf } from "./ids.ts";
+import { attemptSpanIdOf, generationSpanIdOf, permissionSpanIdOf, replyIdOfTurn, toolSpanIdOf, turnNumberOf } from "./ids.ts";
 import type { AttemptResult, ReplySource, TurnCause } from "./types.ts";
 
 export const LOOP_INSTRUMENTATION = { name: "echo.loop", version: "2" } as const;
@@ -128,10 +128,17 @@ export type LoopFactBody =
   | { kind: "turn_ended"; turnId: string; result: AttemptResult; toolResultCount: number }
   | { kind: "attempt_started"; turnId: string; attempt: number }
   | { kind: "attempt_ended"; turnId: string; attempt: number; result: AttemptResult }
-  | { kind: "generation_started" }
+  /**
+   * `attempt`：这次生成属于 turn 里第几次请求（2026-12-08），span id 由它拼（`generationSpanIdOf`）。
+   * 只有 Agent 替没来得及关层的 run 补发、而那时还没开过 attempt 时才没有。
+   */
+  | { kind: "generation_started"; attempt?: number }
   | { kind: "generation_delta"; delta: ProviderEvent }
-  /** 一条消息入账：assistant 的定稿收 `model.generate` span；输入 / 工具结果是 `agent.message.appended`。 */
-  | { kind: "message_committed"; message: AgentMessage }
+  /**
+   * 一条消息入账：assistant 的定稿收 `model.generate` span；输入 / 工具结果是 `agent.message.appended`。
+   * `attempt`：收 span 的那条（attempt 里的定稿）带上，与开头那条拼出同一个 span id。
+   */
+  | { kind: "message_committed"; message: AgentMessage; attempt?: number }
   | { kind: "usage"; usage: Usage }
   | { kind: "tool_started"; toolCallId: string; toolName: string; params: unknown }
   | { kind: "tool_progress"; toolCallId: string; partial: unknown }
@@ -187,6 +194,25 @@ export function loopProbeFor(sink: LoopProbe | undefined, runId: string): LoopPr
 /** 事实自带的身份 → scope。`extra` 是某些事实另有的维度（工具调用的 toolCallId）。 */
 function scopeOf(fact: LoopFact, extra: Readonly<{ toolCallId?: string }> = {}): Readonly<Record<string, string>> {
   return { runId: fact.runId, ...(fact.turnId !== undefined ? { turnId: fact.turnId } : {}), ...extra };
+}
+
+/** `model.generate` span 的位置：挂在那次 attempt 下。不知道 turn 或 attempt 时不声明，由 Sequencer 按 scope 补。 */
+function generationCorrelation(turnId: string | undefined, attempt: number | undefined): { correlation?: { spanId: string; parentSpanId: string } } {
+  if (turnId === undefined || attempt === undefined) return {};
+  return { correlation: { spanId: generationSpanIdOf(turnId, attempt), parentSpanId: attemptSpanIdOf(turnId, attempt) } };
+}
+
+/** `tool.execute` span 的位置：挂在那个 turn 下。 */
+function toolCorrelation(turnId: string | undefined, toolCallId: string): { correlation?: { spanId: string; parentSpanId: string } } {
+  if (turnId === undefined) return {};
+  return { correlation: { spanId: toolSpanIdOf(turnId, toolCallId), parentSpanId: turnId } };
+}
+
+/** `permission.wait` span 的位置：挂在那次工具调用下。 */
+function permissionCorrelation(turnId: string | undefined, toolCallId: string): { correlation?: { spanId: string; parentSpanId: string } } {
+  if (turnId === undefined) return {};
+  const tool = toolSpanIdOf(turnId, toolCallId);
+  return { correlation: { spanId: permissionSpanIdOf(tool), parentSpanId: tool } };
 }
 
 type Attrs = Record<string, string | number | boolean>;
@@ -406,17 +432,34 @@ export function projectLoopFact(fact: LoopFact, policy: ObservationCapturePolicy
       return { ...base, kind: "event", name: "agent.loop.ended", scope: scopeOf(fact), attributes: attrs, body };
     }
     // reply：对一条输入的完整回应。replyId 由 loop 产（`${runId}/${k}`）；scope 没有 replyId 这一维，进 attributes
+    // span 树（2026-12-08，`loop/ids.ts`）：reply 挂 run，turn 挂 reply，attempt 挂 turn，生成挂 attempt，工具调用挂 turn
     case "reply_started":
-      return { ...base, kind: "span_start", name: SPAN_REPLY_EXECUTE, scope: scopeOf(fact), attributes: { replyId: fact.replyId, source: fact.source }, body: { replyId: fact.replyId, source: fact.source } };
+      return {
+        ...base,
+        kind: "span_start",
+        name: SPAN_REPLY_EXECUTE,
+        scope: scopeOf(fact),
+        correlation: { spanId: fact.replyId, parentSpanId: fact.runId },
+        attributes: { replyId: fact.replyId, source: fact.source },
+        body: { replyId: fact.replyId, source: fact.source },
+      };
     case "reply_ended": {
       const attrs: Attrs = { replyId: fact.replyId, ...outcomeAttrs(fact.outcome), turns: fact.turns };
       const body: Record<string, unknown> = { ...attrs, hasFinal: fact.hasFinal };
       if (fact.outcome.kind === "error" && content) body.errorMessage = fact.outcome.error.message;
-      return { ...base, kind: "span_end", name: SPAN_REPLY_EXECUTE, scope: scopeOf(fact), attributes: attrs, body };
+      return { ...base, kind: "span_end", name: SPAN_REPLY_EXECUTE, scope: scopeOf(fact), correlation: { spanId: fact.replyId, parentSpanId: fact.runId }, attributes: attrs, body };
     }
     // attempt：turn 里的一次模型请求。重试 = 同一 turn 的下一个 attempt，靠 `(turnId, attempt)` 配对
     case "attempt_started":
-      return { ...base, kind: "span_start", name: SPAN_ATTEMPT_EXECUTE, scope: scopeOf(fact), attributes: { turnId: fact.turnId, attempt: fact.attempt }, body: { attempt: fact.attempt } };
+      return {
+        ...base,
+        kind: "span_start",
+        name: SPAN_ATTEMPT_EXECUTE,
+        scope: scopeOf(fact),
+        correlation: { spanId: attemptSpanIdOf(fact.turnId, fact.attempt), parentSpanId: fact.turnId },
+        attributes: { turnId: fact.turnId, attempt: fact.attempt },
+        body: { attempt: fact.attempt },
+      };
     case "attempt_ended": {
       const attrs: Attrs = { turnId: fact.turnId, attempt: fact.attempt, result: fact.result.kind };
       const body: Record<string, unknown> = { attempt: fact.attempt, result: fact.result.kind };
@@ -426,7 +469,15 @@ export function projectLoopFact(fact: LoopFact, policy: ObservationCapturePolicy
         attrs.retryable = fact.result.error.retryable;
         if (content) body.errorMessage = fact.result.error.message;
       }
-      return { ...base, kind: "span_end", name: SPAN_ATTEMPT_EXECUTE, scope: scopeOf(fact), attributes: attrs, body };
+      return {
+        ...base,
+        kind: "span_end",
+        name: SPAN_ATTEMPT_EXECUTE,
+        scope: scopeOf(fact),
+        correlation: { spanId: attemptSpanIdOf(fact.turnId, fact.attempt), parentSpanId: fact.turnId },
+        attributes: attrs,
+        body,
+      };
     }
     // turn span 的 scope.turnId 就是 loop 产的 turnId（与 Agent 的观测 scope 供给、permission 引用的同一份）；
     // iteration 从它的 n 取（`loop/ids.ts`），不另外算
@@ -439,6 +490,7 @@ export function projectLoopFact(fact: LoopFact, policy: ObservationCapturePolicy
         kind: "span_start",
         name: SPAN_TURN_EXECUTE,
         scope: scopeOf(fact),
+        correlation: { spanId: fact.turnId, parentSpanId: fact.replyId },
         attributes: { iteration, replyId: fact.replyId, cause: fact.cause, toolCount: fact.tools.length, inputCount: fact.inputs.length },
         body: { iteration, replyId: fact.replyId, cause: fact.cause, tools: [...fact.tools], inputs: [...fact.inputs] },
       };
@@ -461,6 +513,7 @@ export function projectLoopFact(fact: LoopFact, policy: ObservationCapturePolicy
         kind: "span_end",
         name: SPAN_TURN_EXECUTE,
         scope: scopeOf(fact),
+        correlation: { spanId: fact.turnId, parentSpanId: replyIdOfTurn(fact.turnId) },
         attributes: { iteration, result: fact.result.kind, stopReason, toolResultCount: fact.toolResultCount },
         body,
       };
@@ -471,7 +524,7 @@ export function projectLoopFact(fact: LoopFact, policy: ObservationCapturePolicy
       return projectDecision(fact.decision, { occurredAt: fact.at, scope: scopeOf(fact, call === undefined ? {} : { toolCallId: call }) }, policy, memo);
     }
     case "generation_started":
-      return { ...base, kind: "span_start", name: SPAN_MODEL_GENERATE, scope: scopeOf(fact), attributes: { role: "assistant" }, body: {} };
+      return { ...base, kind: "span_start", name: SPAN_MODEL_GENERATE, scope: scopeOf(fact), ...generationCorrelation(fact.turnId, fact.attempt), attributes: { role: "assistant" }, body: {} };
     case "generation_delta": {
       if (!content) return null; // metadata：token 级 delta 只做 span 聚合，不逐条成记录
       const d = fact.delta as { type: string; text?: string; argsText?: string; signature?: string; redacted?: boolean };
@@ -517,6 +570,7 @@ export function projectLoopFact(fact: LoopFact, policy: ObservationCapturePolicy
           kind: "span_end",
           name: SPAN_MODEL_GENERATE,
           scope: scopeOf(fact),
+          ...generationCorrelation(fact.turnId, fact.attempt),
           attributes: { role: "assistant", stopReason: m.stopReason, hasError: m.error !== undefined },
           body,
         };
@@ -542,6 +596,7 @@ export function projectLoopFact(fact: LoopFact, policy: ObservationCapturePolicy
         kind: "span_start",
         name: SPAN_TOOL_EXECUTE,
         scope: scopeOf(fact, { toolCallId: fact.toolCallId }),
+        ...toolCorrelation(fact.turnId, fact.toolCallId),
         attributes: { toolName: fact.toolName, toolCallId: fact.toolCallId },
         body,
       };
@@ -589,6 +644,7 @@ export function projectLoopFact(fact: LoopFact, policy: ObservationCapturePolicy
         kind: "span_end",
         name: SPAN_TOOL_EXECUTE,
         scope: scopeOf(fact, { toolCallId: fact.toolCallId }),
+        ...toolCorrelation(fact.turnId, fact.toolCallId),
         attributes: {
           toolName: fact.toolName,
           toolCallId: fact.toolCallId,
@@ -614,14 +670,14 @@ export function projectLoopFact(fact: LoopFact, policy: ObservationCapturePolicy
       const attrs: Attrs = { toolName: fact.toolName, toolCallId: fact.toolCallId, permissionId: fact.permissionId };
       const body: Record<string, unknown> = { ...attrs };
       if (content) body.reason = fact.reason;
-      return { ...base, kind: "span_start", name: SPAN_PERMISSION_WAIT, scope: scopeOf(fact, { toolCallId: fact.toolCallId }), attributes: attrs, body };
+      return { ...base, kind: "span_start", name: SPAN_PERMISSION_WAIT, scope: scopeOf(fact, { toolCallId: fact.toolCallId }), ...permissionCorrelation(fact.turnId, fact.toolCallId), attributes: attrs, body };
     }
     case "permission_settled": {
       const attrs: Attrs = { toolName: fact.toolName, toolCallId: fact.toolCallId, permissionId: fact.permissionId, decision: fact.decision };
       if (fact.decidedBy !== undefined) attrs.decidedBy = fact.decidedBy;
       const body: Record<string, unknown> = { ...attrs };
       if (content && fact.reason !== undefined) body.reason = fact.reason;
-      return { ...base, kind: "span_end", name: SPAN_PERMISSION_WAIT, scope: scopeOf(fact, { toolCallId: fact.toolCallId }), attributes: attrs, body };
+      return { ...base, kind: "span_end", name: SPAN_PERMISSION_WAIT, scope: scopeOf(fact, { toolCallId: fact.toolCallId }), ...permissionCorrelation(fact.turnId, fact.toolCallId), attributes: attrs, body };
     }
   }
 }

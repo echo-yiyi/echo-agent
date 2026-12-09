@@ -125,16 +125,18 @@ const SCOPE_KEYS: readonly string[] = [
   "permissionId",
   "reloadId",
 ];
-const CORRELATION_ID_KEYS: readonly string[] = ["traceId", "spanId", "parentSpanId", "causationId"];
+const CORRELATION_ID_KEYS: readonly string[] = ["traceId", "spanId", "parentSpanId"];
 const CORRELATION_KEYS: readonly string[] = [...CORRELATION_ID_KEYS, "links"];
 const SUBJECT_KEYS: readonly string[] = ["kind", "id"];
-const LINK_KEYS: readonly string[] = ["runtimeId", "recordId"];
+/** link 的形状同 OTel span link（`ObservationLink`）：traceId 必填，spanId 可选。 */
+const LINK_KEYS: readonly string[] = ["traceId", "spanId"];
+const LINK_REQUIRED_KEYS: readonly string[] = ["traceId"];
 const OWNER_KEYS: readonly string[] = ["status", "entryId", "entryGeneration", "via", "reason"];
 const INSTRUMENTATION_KEYS: readonly string[] = ["name", "version"];
 const GENERATION_KEYS: readonly string[] = ["runtime", "agentAssembly"];
 const DISPOSE_OWNER_KEYS: readonly string[] = ["kind", "id"];
 
-export type MaterializedLink = Readonly<{ runtimeId: string; recordId: string }>;
+export type MaterializedLink = Readonly<{ traceId: string; spanId?: string }>;
 
 export type MaterializedIdentity = Readonly<{
   name: string;
@@ -143,7 +145,6 @@ export type MaterializedIdentity = Readonly<{
     traceId?: string;
     spanId?: string;
     parentSpanId?: string;
-    causationId?: string;
     links?: readonly MaterializedLink[];
   }>;
   subject?: Readonly<{ kind: string; id: string }>;
@@ -366,7 +367,7 @@ export function materializeDynamicIdentity(input: unknown): IdentityMaterializat
         if (count > OBSERVATION_IDENTITY_LIMITS.maxLinks) {
           return fail(`correlation.links ${count} 条 > 上限 ${OBSERVATION_IDENTITY_LIMITS.maxLinks}`);
         }
-        // 只数条数不够：129 字节的 link.runtimeId 照样会落盘。逐成员验形 + 键集封闭 + 物化。
+        // 只数条数不够：129 字节的 link.traceId 照样会落盘。逐成员验形 + 键集封闭 + 物化。
         const outLinks: MaterializedLink[] = [];
         for (let i = 0; i < count; i++) {
           const at = `correlation.links[${i}]`;
@@ -375,9 +376,9 @@ export function materializeDynamicIdentity(input: unknown): IdentityMaterializat
           const lc = readContainer(link, at, LINK_KEYS);
           if (lc.violation !== undefined) return fail(lc.violation);
           const m: Record<string, string> = {};
-          const lv = takeStrings(lc.values, at, LINK_KEYS, LINK_KEYS, m);
+          const lv = takeStrings(lc.values, at, LINK_KEYS, LINK_REQUIRED_KEYS, m);
           if (lv !== undefined) return fail(lv);
-          outLinks.push(Object.freeze({ runtimeId: m.runtimeId!, recordId: m.recordId! }));
+          outLinks.push(Object.freeze(m.spanId === undefined ? { traceId: m.traceId! } : { traceId: m.traceId!, spanId: m.spanId }));
         }
         materialized.links = Object.freeze(outLinks);
       }

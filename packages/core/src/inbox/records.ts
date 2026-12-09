@@ -2,7 +2,7 @@
 //
 // 两份落盘形状 + 它们的 id 规则。**纯的**：只用 Web Crypto 与字符串。
 //
-// `causation?: ObservationRef` 是 spec 里的可选字段，Observation 落地（O2f）之前不写进 schema——
+// `causation?`（指回引起它的那个 run，形状同观测的 `ObservationLink`）是 spec 里的可选字段，没有写进 schema——
 // 同一 schemaVersion 只许**增加** optional 字段，所以那时补上是合法演进，现在先不占位。
 
 import type { AgentMessage } from "../messages.ts";

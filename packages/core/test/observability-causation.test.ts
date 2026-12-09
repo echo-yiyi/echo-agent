@@ -140,7 +140,9 @@ test("① 定时工具的登记、取消与建不成的决定都挂在那次调�
   const created = handed.filter((p) => p.name === "schedule.created");
   expect(created.map((p) => p.scope.toolCallId)).toEqual(["k1", undefined]);
   expect(handed.find((p) => p.name === "schedule.cancelled")?.scope.toolCallId).toBe("k2");
-  expect(handed.find((p) => p.name === "decision" && p.attributes.point === "schedule.add")?.attributes).toMatchObject({ outcome: "reject", reason: "bad_trigger", toolCallId: "k3" });
+  // 决定属于哪次工具调用：只在 scope（2026-12-08，attributes 不再带 toolCallId）
+  const refused = handed.find((p) => p.name === "decision" && p.attributes.point === "schedule.add")!;
+  expect([refused.attributes.outcome, refused.attributes.reason, refused.scope.toolCallId, refused.attributes.toolCallId]).toEqual(["reject", "bad_trigger", "k3", undefined]);
 });
 
 test("① 记忆工具的写入挂在那次调用上：MemoryCaller 按调用带 toolCallId，投影进 scope；宿主直接写不带", async () => {
@@ -213,7 +215,17 @@ test("④ 子 agent 的 run 头说清怎么派的（mode / systemFrom / seedMess
   for (const h of await headers(echo)) everywhere.push(...(await recordsOf(echo, h.runId)));
   const changes = everywhere.filter((e) => e.name === "agent.resource.changed" && (e.body as { name?: string } | null)?.name === "bg-1");
   expect(changes.map((c) => c.attributes.action).sort()).toEqual(["added", "removed"]);
-  for (const c of changes) expect([c.attributes.toolCallId, c.attributes.triggeredBy]).toEqual(["s2", r.runId]);
+  // 由谁引起只在 correlation.links（2026-12-08）：ToolCallRef 不带 turnId，link 只指到起它的那个 run
+  for (const c of changes) expect([c.correlation.links, c.attributes.toolCallId, c.attributes.triggeredBy]).toEqual([[{ traceId: r.runId }], undefined, undefined]);
+
+  // 子 agent 的 run.accepted 指回父 run 里派出它的那次 tool.execute（span 精确到那次调用）
+  const parent = await recordsOf(echo, r.runId);
+  const toolSpan = (callId: string) => parent.find((e) => e.name === "tool.execute" && e.kind === "span_start" && e.attributes.toolCallId === callId)!.correlation.spanId;
+  for (const h of subs) {
+    const accepted = (await recordsOf(echo, h.runId)).find((e) => e.name === "run.accepted")!;
+    const callId = h.source.kind === "subagent" ? h.source.parentToolCallId : "";
+    expect(accepted.correlation.links).toEqual([{ traceId: r.runId, spanId: toolSpan(callId) }]);
+  }
 });
 
 /** 前缀视图：会话目录的上一层是一个 store，每段各占一个子目录（sessions-face.test.ts 同款）。 */

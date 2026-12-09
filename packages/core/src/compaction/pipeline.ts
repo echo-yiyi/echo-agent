@@ -269,7 +269,9 @@ export async function runCompaction(
   }
 
   evaluated(decide({ point: CONTEXT_COMPACT, outcome: "rewrite", reason: "run", attrs: { ...attrs, ...preFailed?.attrs }, ...(preFailed !== null ? { note: preFailed.note } : {}) }));
-  probeCompaction(observe, where, { kind: "compaction_started", reason });
+  // 开压那一刻：开始与结束两条观测事实都带上它，拼出同一个 span id（同一个 turn 里可能压两次）
+  const startedAt = Date.now();
+  probeCompaction(observe, where, { kind: "compaction_started", reason, startedAt });
   await emit({ type: "compaction_start", reason });
   let state = context.compaction;
   const applied: string[] = [];
@@ -333,7 +335,7 @@ export async function runCompaction(
     await notify({ type: "compactionFailed", reason, message: "no compaction stage changed the context" });
     await notify({ type: "notification", kind: "error", message: "[compaction_stage_failed] no compaction stage changed the context" });
   }
-  probeCompaction(observe, where, { kind: "compaction_ended", reason, compaction: state, stages: applied, results, contextTokens: used });
+  probeCompaction(observe, where, { kind: "compaction_ended", reason, startedAt, compaction: state, stages: applied, results, contextTokens: used });
   await emit({ type: "compaction_end", reason, compaction: state, stages: applied, contextTokens: used });
   if (changed) await notify({ type: "postCompact", reason, compaction: state, stages: applied });
   const floorAfter: CompactionFloor | null = budget.window !== null && used >= budget.target ? { tokens: used, window: budget.window } : null;

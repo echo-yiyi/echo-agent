@@ -179,15 +179,16 @@ export function projectAgentFact(fact: AgentFact, policy: ObservationCapturePoli
       };
     }
     case "resource_changed": {
-      // 后台任务：链回起它的那次工具调用（标识，metadata 档就记）
-      const by: Record<string, string> = fact.startedBy === undefined ? {} : { toolCallId: fact.startedBy.toolCallId, triggeredBy: fact.startedBy.runId };
+      // 后台任务：「由谁引起」只写 correlation.links（2026-12-08，不再写进 attributes）。`ToolCallRef` 不带 turnId，
+      // 拼不出那次工具调用的 span id，所以 link 只指到起它的那个 run（提案 §3：知道 turnId 时才带 spanId）
       return {
         ...base,
         kind: "event",
         name: "agent.resource.changed",
         scope: {},
-        attributes: { kind: fact.change.kind, action: fact.change.action, source: fact.change.source, ...by },
-        body: { kind: fact.change.kind, action: fact.change.action, name: fact.change.name, source: fact.change.source, ...by },
+        ...(fact.startedBy === undefined ? {} : { correlation: { links: [{ traceId: fact.startedBy.runId }] } }),
+        attributes: { kind: fact.change.kind, action: fact.change.action, source: fact.change.source },
+        body: { kind: fact.change.kind, action: fact.change.action, name: fact.change.name, source: fact.change.source },
       };
     }
   }

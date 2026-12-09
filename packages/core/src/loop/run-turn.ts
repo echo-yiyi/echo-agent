@@ -249,12 +249,12 @@ async function runAttempt(deps: RunDeps, turnId: string, attempt: number, workse
       const error = agentError("internal", "internal", errText(e), false);
       if (!progress.ended) {
         if (!progress.opened) {
-          probe({ kind: "generation_started" }, turnId);
+          probe({ kind: "generation_started", attempt }, turnId);
           await emit({ type: "message_start", role: "assistant" });
         }
         const failure: AgentMessage = { role: "assistant", content: [], stopReason: "error", usage: null, error, at: Date.now() };
         context.messages.push(failure);
-        probe({ kind: "message_committed", message: failure }, turnId);
+        probe({ kind: "message_committed", message: failure, attempt }, turnId);
         await emit({ type: "message_end", message: failure });
       }
       result = { kind: "failed", error };
@@ -385,7 +385,7 @@ async function callModel(deps: RunDeps, turnId: string, attempt: number, workset
       lastPartial = item.partial;
       if (item.type === "start") {
         progress.opened = true;
-        probe({ kind: "generation_started" }, turnId);
+        probe({ kind: "generation_started", attempt }, turnId);
         await emit({ type: "message_start", role: "assistant" });
         continue;
       }
@@ -419,14 +419,14 @@ async function callModel(deps: RunDeps, turnId: string, attempt: number, workset
   // 退化路径：违约或无流式后端没发过 start，补一个，保「每个定稿消息必有成对 start/end」。
   if (!progress.opened) {
     progress.opened = true;
-    probe({ kind: "generation_started" }, turnId);
+    probe({ kind: "generation_started", attempt }, turnId);
     await emit({ type: "message_start", role: "assistant" });
   }
 
   const finalMsg = { ...final, at: Date.now() };
   context.messages.push(finalMsg);
   progress.ended = true;
-  probe({ kind: "message_committed", message: finalMsg }, turnId);
+  probe({ kind: "message_committed", message: finalMsg, attempt }, turnId);
   await emit({ type: "message_end", message: finalMsg });
   if (final.usage !== null) {
     probe({ kind: "usage", usage: final.usage }, turnId);

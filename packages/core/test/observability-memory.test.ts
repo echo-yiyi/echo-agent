@@ -1,5 +1,5 @@
 // 「记忆看得清」（观测白盒化 B）：记忆后台两件事的门、记忆段是新读的还是沿用的、写进去的到底是什么。
-//   · 提取没跑：`memory.extract` 决定点的跳过，每道门一个封闭原因码；run 之外的活动，`triggeredBy` 链回触发它的 run；
+//   · 提取没跑：`memory.extract` 决定点的跳过，每道门一个封闭原因码；run 之外的活动，`correlation.links` 链回触发它的 run；
 //   · 整理：`memory.dream` 决定点，每一层判了什么，开整（放行）带 `startedRunId`；判断与 `shouldDream` 同一份；
 //   · `memory.compose` 带 `reused`：同一段会话第二个 run 沿用冻结的那份；
 //   · content 档：写成的整份与写之前的那份存成 blob。
@@ -89,7 +89,7 @@ test("提取没跑的原因逐条入账：话太少 → too_short；轮数没攒
   const r3 = await echo.send("把这个偏好记下来");
   const records = await activityUntil(echo, stateDir, (rs) => skippedOf(rs).length >= 3);
   const skipped = skippedOf(records);
-  expect(skipped.map((r) => [r.attributes.reason, r.attributes.triggeredBy])).toEqual([
+  expect(skipped.map((r) => [r.attributes.reason, r.correlation.links?.[0]?.traceId])).toEqual([
     ["too_short", r1.runId],
     ["too_few_turns", r2.runId],
     ["overlap", r3.runId],
@@ -109,7 +109,7 @@ test("一个记忆模块都没有（memory.builtin: false）→ no_modules：不
   const { echo, stateDir } = await echoWithMemory([textTurn("好")], { builtin: false });
   const r = await echo.send("我想让你以后回答问题都尽量简短一些谢谢");
   const records = await activityUntil(echo, stateDir, (rs) => skippedOf(rs).length >= 1);
-  expect(skippedOf(records).map((x) => [x.attributes.reason, x.attributes.triggeredBy])).toEqual([["no_modules", r.runId]]);
+  expect(skippedOf(records).map((x) => [x.attributes.reason, x.correlation.links?.[0]?.traceId])).toEqual([["no_modules", r.runId]]);
 });
 
 test("整理每一层判了什么：回到 idle 后每层一个 memory.dream 决定（层、结论、链回触发它的 run）", async () => {
@@ -122,7 +122,8 @@ test("整理每一层判了什么：回到 idle 后每层一个 memory.dream 决
     expect(typeof e.attributes.layer).toBe("string");
     // 新会话：没写过、没整理过——写入数这道没过（缺省门：5 次写入、10 个文件、24 小时）
     expect([e.attributes.outcome, e.attributes.reason]).toEqual(["skip", "few_writes"]);
-    expect(e.attributes.triggeredBy).toBe(r.runId);
+    expect(e.correlation.links).toEqual([{ traceId: r.runId }]); // 由谁引起只在 correlation.links（2026-12-08）
+    expect(e.attributes.triggeredBy).toBeUndefined();
     expect(e.attributes.startedRunId).toBeUndefined();
     expect(e.scope.runId).toBeUndefined();
   }

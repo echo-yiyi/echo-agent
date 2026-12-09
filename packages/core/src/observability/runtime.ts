@@ -24,7 +24,7 @@ import { freezeInstrumentation, freezeOwner } from "./identity.ts";
 import { LiveEchoObservations } from "./query.ts";
 import type { SequencerLimits } from "./sequencer.ts";
 import { ObservationThread } from "./thread.ts";
-import type { ObservationCapturePolicy, ObservationOwner, ObservedRunSource, RuntimePhase } from "./types.ts";
+import type { ObservationCapturePolicy, ObservationLink, ObservationOwner, ObservedRunSource, RuntimePhase } from "./types.ts";
 import type { ObservableStateInput, ObservationWork, RunIdentity, RunOutcomeData } from "./worker-protocol.ts";
 
 /** builtin Entry 的 owner（OR13 known）。按需构造而不是模块顶层常量：避免与 extension/builtin.ts 的环状 import 在求值期撞 TDZ。 */
@@ -64,6 +64,11 @@ export type RunAcceptInput = Readonly<{
   modelBinding: RunModelBinding;
   /** 从入队到拿到 permit 等了多久（admission 颁发的 run 才有；隔离子循环不排队，不带）。 */
   waitedMs?: number;
+  /**
+   * `run.accepted` 指回触发者的 link（2026-12-08）。只有知道得比 run 头更细的地方才给：派出子 agent 的那次工具调用
+   * 带上父 run 里那次 `tool.execute` 的 spanId。不给时观测线程照 run 头 `source` 推（triggeredBy / parentRunId）。
+   */
+  links?: readonly ObservationLink[];
 }>;
 
 export type RunCloseInput = Readonly<{
@@ -192,6 +197,7 @@ export class ObservationRuntime {
       runId: input.runId,
       source: input.source,
       ...(input.waitedMs !== undefined ? { waitedMs: input.waitedMs } : {}),
+      ...(input.links !== undefined ? { links: input.links } : {}),
       identity: { agentId: input.agentId, agentInstanceId: input.agentInstanceId, sessionId: input.sessionId },
       model: {
         provider: model.provider,

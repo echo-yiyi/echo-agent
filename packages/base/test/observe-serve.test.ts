@@ -332,7 +332,7 @@ test("面板：记忆写入的正文（content 档）——/records/<seq>/conten
   }
   const html = observePageHtml();
   // 记忆后台的两道门是决定记录：活动列表按点名归类、念「结局 · 原因」，链回开了的整理 run 或触发它的 run
-  for (const marker of ["...memoryWriteView(vm, t)", "lineDiff(before, after)", "categoryOf(nameOf(t))", "decisionText({ attributes: attrs })", "attrs.startedRunId ?? attrs.triggeredBy"]) expect(html).toContain(marker);
+  for (const marker of ["...memoryWriteView(vm, t)", "lineDiff(before, after)", "categoryOf(nameOf(t))", "decisionText({ attributes: attrs })", "attrs.startedRunId ?? t.correlation?.links?.[0]?.traceId"]) expect(html).toContain(marker);
 });
 
 test("observe show --context：system 由哪些段拼成、每次调模型的构成；content 档带原文（system 只印一次、每条消息、工具名单），metadata 档说原文在哪一档", async () => {

@@ -25,7 +25,8 @@ import {
 } from "./normalize.ts";
 import { redactError, redactedLabel, toSafeError } from "./redact.ts";
 import { sha256Hex } from "./hash.ts";
-import { assertIdentifier, materializeRecordFrame, materializeScope } from "./identity.ts";
+import { assertIdentifier, materializeRecordFrame, materializeScope, type MaterializedIdentity } from "./identity.ts";
+import { enclosingSpanIdOf } from "../loop/ids.ts";
 import { ObservationCorruptionError, runIndexDigest } from "./store.ts";
 import { decodeObservationEnvelope } from "./materialize.ts";
 import { preflightTerminalProjection } from "./terminal.ts";
@@ -287,6 +288,24 @@ const HEADER_REQUIRED_KEYS: readonly string[] = [
   "acceptedAt",
 ];
 const HEADER_OPTIONAL_KEYS: readonly string[] = ["submissionId"];
+
+/**
+ * correlation 的通用补全（2026-12-08，docs/decisions/implemented/2026-12-08-correlation-one-home.md §2）：
+ * 有 runId 的记录 `traceId` = runId；没声明 span 的（事件、快照、gap、run 边界）落在 scope 里最具体的那一层
+ * （`enclosingSpanIdOf`：工具调用 → turn → run）。span 的 owner 声明过的 `spanId` / `parentSpanId` 原样保留；links 原样保留。
+ * 不按记录名分支。run 之外的活动没有 trace，只留 links。
+ */
+function completeCorrelation(scope: Readonly<Record<string, string>>, declared: MaterializedIdentity["correlation"]): MaterializedIdentity["correlation"] {
+  const runId = scope.runId;
+  if (runId === undefined) return declared ?? {};
+  const spanId = declared?.spanId ?? enclosingSpanIdOf(scope);
+  return Object.freeze({
+    traceId: runId,
+    ...(spanId === undefined ? {} : { spanId }),
+    ...(declared?.parentSpanId === undefined ? {} : { parentSpanId: declared.parentSpanId }),
+    ...(declared?.links === undefined ? {} : { links: declared.links }),
+  });
+}
 
 /* ══════════════════ Sequencer ══════════════════ */
 
@@ -754,7 +773,7 @@ export class ObservationSequencer implements ObservationIngest, SequencerFinaliz
       kind,
       name: id.name,
       scope: id.scope ?? {},
-      correlation: id.correlation ?? {},
+      correlation: completeCorrelation(id.scope ?? {}, id.correlation),
       generation: id.generation ?? { runtime: this.runtimeGeneration },
       owner: id.owner ?? { status: "not-applicable" },
       instrumentation: id.instrumentation ?? SEQUENCER_INSTRUMENTATION,

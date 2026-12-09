@@ -111,12 +111,13 @@ describe("循环事实逐 kind 固定投影（metadata 档）", () => {
   }
 
   test("压缩与 Agent 自身的事实走各自的 descriptor，产出的仍是同一套记录名", () => {
-    const start = projectCompactionFact({ kind: "compaction_started", reason: "auto", runId: "run:t", at: 1_009 }, "metadata")!;
+    const start = projectCompactionFact({ kind: "compaction_started", reason: "auto", startedAt: 1_009, runId: "run:t", at: 1_009 }, "metadata")!;
     expect([start.kind, start.name]).toEqual(["span_start", "context.compact"]);
     const end = projectCompactionFact(
       {
         kind: "compaction_ended",
         reason: "auto",
+        startedAt: 1_009,
         compaction: { spans: [{ from: 0, to: 2, summary: "s" }], clearedBefore: 0 } as never,
         stages: ["summary"],
         results: [{ stage: "clear", result: "no_change" }, { stage: "summary", result: "applied" }],
@@ -134,7 +135,7 @@ describe("循环事实逐 kind 固定投影（metadata 档）", () => {
     expect([res.kind, res.name, res.attributes, res.body]).toEqual(["event", "agent.resource.changed", { kind: "tool", action: "added", source: "test" }, { kind: "tool", action: "added", name: "x", source: "test" }]);
     const q = projectAgentFact({ kind: "queue_updated", queue: "inbox", size: 2, at: 1_014 }, "metadata")!;
     expect([q.kind, q.name, q.body]).toEqual(["event", "agent.queue.updated", { queue: "inbox", size: 2 }]);
-    expect(projectCompactionFact({ kind: "compaction_started", reason: "auto", runId: "run:t", at: 1 }, "off")).toBeNull();
+    expect(projectCompactionFact({ kind: "compaction_started", reason: "auto", startedAt: 1, runId: "run:t", at: 1 }, "off")).toBeNull();
     expect(projectAgentFact({ kind: "queue_updated", queue: "inbox", size: 2, at: 1 }, "off")).toBeNull();
   });
 
@@ -161,7 +162,7 @@ describe("循环事实逐 kind 固定投影（metadata 档）", () => {
       "event",
       "decision",
       "c9",
-      { code: "tool_call_dropped", argsChars: 32, toolName: "write", point: "tool.parse", outcome: "reject", reason: "bad_json", toolCallId: "c9" },
+      { code: "tool_call_dropped", argsChars: 32, toolName: "write", point: "tool.parse", outcome: "reject", reason: "bad_json" },
     ]);
     expect(JSON.stringify(meta.body)).not.toContain("secret"); // 参数是正文：metadata 档不带
     expect((projectLoopFact(fact(3, dropped), "content")!.body as { note?: string }).note).toBe(args);

@@ -46,6 +46,16 @@ function finalStateAbsence(o: RunObservation): RunObservationViewModel["finalSta
   return "not-closed";
 }
 
+/** 时间线条目带的 scope：属于哪个 turn、哪次工具调用（2026-12-08 起决定点的 toolCallId 只在 scope 里）。没有就不带。 */
+function timelineScope(scope: ObservationEnvelope["scope"]): { scope?: RunObservationTimelineItem["scope"] } {
+  const s: { turnId?: string; toolCallId?: string; activityId?: string; permissionId?: string } = {};
+  if (scope.turnId !== undefined) s.turnId = scope.turnId;
+  if (scope.toolCallId !== undefined) s.toolCallId = scope.toolCallId;
+  if (scope.activityId !== undefined) s.activityId = scope.activityId;
+  if (scope.permissionId !== undefined) s.permissionId = scope.permissionId;
+  return Object.keys(s).length === 0 ? {} : { scope: s };
+}
+
 /** RunObservation → ViewModel。确定性；`includeBody` 之类的展示选项不在这里，ViewModel 永远带 body。 */
 export function buildRunObservationViewModel(observation: RunObservation): RunObservationViewModel {
   const spans = pairSpans(observation.records);
@@ -60,6 +70,8 @@ export function buildRunObservationViewModel(observation: RunObservation): RunOb
       ...(pair === undefined ? {} : { durationMs: pair.durationMs }),
       attributes: env.attributes,
       body: env.body,
+      ...timelineScope(env.scope),
+      ...(Object.keys(env.correlation).length === 0 ? {} : { correlation: env.correlation }),
     };
   });
   return {

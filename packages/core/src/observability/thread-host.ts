@@ -33,7 +33,7 @@ import { canonicalJson } from "./normalize.ts";
 import { ObservationSequencer, type ObservationIngest } from "./sequencer.ts";
 import type { CanonicalObservationStore } from "./store.ts";
 import { materializeObservableState } from "./terminal.ts";
-import type { AgentAssemblyObservationSnapshot, EchoObservableState, ObservationCapturePolicy, ObservationOwner, ObservationRecordKind, RunClosedBodyInput, RunClosedOutcomeObservation } from "./types.ts";
+import type { AgentAssemblyObservationSnapshot, EchoObservableState, ObservationCapturePolicy, ObservationLink, ObservationOwner, ObservationRecordKind, ObservedRunSource, RunClosedBodyInput, RunClosedOutcomeObservation } from "./types.ts";
 import { OBSERVATION_BOUNDARY_LIMITS } from "./types.ts";
 import {
   reviveError,
@@ -172,6 +172,17 @@ export type FactIngestContext = Readonly<{
 }>;
 
 /**
+ * run 级的「由谁引起」照 run 头 `source` 推成 link（2026-12-08，docs/decisions/implemented/2026-12-08-correlation-one-home.md §3）：
+ * 命令派生的用户 run 指回登记它的那个 run（`triggeredBy`）；子循环（子 agent / 提取 / 整理）指回派出它的 run（`parentRunId`）。
+ * 子 agent 指到那次工具调用的 spanId 由派出它的地方算好、随 `run-accepted` 带来，不在这里推。
+ */
+export function linksFromSource(source: ObservedRunSource): readonly ObservationLink[] {
+  if (source.kind === "user") return source.triggeredBy === undefined ? [] : [{ traceId: source.triggeredBy }];
+  if (source.kind === "subagent" || source.kind === "dream" || source.kind === "extract") return [{ traceId: source.parentRunId }];
+  return [];
+}
+
+/**
  * canonical 路径的失败出口：占失败身份 + 挂 safe gap（writer 已 terminal 时什么都不留）。不往外报——
  * 账本上「这里少了一条」就是全部证据。
  */
@@ -206,7 +217,8 @@ export function ingestFact(ingest: ObservationIngest, ctx: FactIngestContext, in
       kind: p.kind,
       name: p.name,
       scope,
-      correlation: {},
+      // span 的 owner 声明的 spanId / parentSpanId 与记录级 links；traceId 与其余由 Sequencer 按 scope 补
+      correlation: p.correlation ?? {},
       generation: { runtime: ctx.runtimeGeneration },
       owner: ctx.sink.owner,
       instrumentation: ctx.sink.instrumentation,
@@ -516,7 +528,10 @@ class ThreadRuntime {
     };
     const scope = this.runScope(work.runId, work.identity);
     const accepted: RunAcceptedBodyV1 = { header, ...(work.waitedMs !== undefined ? { waitedMs: work.waitedMs } : {}) };
-    this.fireBoundary(this.boundary("run.accepted", "event", scope, work.at, accepted));
+    // 「由谁引起」（2026-12-08）：派出它的地方给了更细的 link 就用它，否则照 run 头 source 推（run 级的由谁引起以 run 头为准）
+    const links = work.links ?? linksFromSource(work.source);
+    const draft = this.boundary("run.accepted", "event", scope, work.at, accepted);
+    this.fireBoundary(links.length === 0 ? draft : { ...draft, correlation: { links } });
     let assembly: RunAssemblyBodyV1;
     try {
       const m = work.model;

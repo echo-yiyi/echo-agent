@@ -821,8 +821,8 @@ function activityTab() {
     if (prev !== null && prev.key === key) { prev.n += 1; prev.badge.textContent = `×${prev.n}`; continue; }
     const term = recordTerm(t);
     const tone = term?.tone ?? "neutral";
-    // 链回的 run：决定记录开了一个 run 的链到它（整理），否则链回触发它的那个；别的记录用 runId 属性
-    const linked = attrs.startedRunId ?? attrs.triggeredBy ?? attrs.runId;
+    // 链回的 run：决定记录开了一个 run 的链到它（整理），否则链回引起它的那个（`correlation.links`，2026-12-08）；别的记录用 runId 属性
+    const linked = attrs.startedRunId ?? t.correlation?.links?.[0]?.traceId ?? attrs.runId;
     const runId = typeof linked === "string" ? linked : null;
     const badge = el("span", { class: "times", text: "" });
     list.append(el("div", { class: "lrow", role: "row" },
@@ -977,17 +977,19 @@ function buildRows(vm) {
         // 决定记录按点归位：重试画在这一轮的模型行上；工具的几道门并进那次调用的行（被拦的、没启动的都没有执行段）；
         // 方言丢掉的调用自成一行；压缩判断汇总进 run 结束那一行。别的点（将来加的）落到下面的通用行
         const p = a.point;
+        // 决定属于哪次工具调用：2026-12-08 起只在 scope 里（attributes 不再带 toolCallId）
+        const callId = t.scope?.toolCallId ?? null;
         if (p === "model.retry") { ensureModel(t).retries.push(t); continue; }
         if (p === "context.compact") { hidden.push(t); continue; }
         if (p === "tool.parse") {
-          const r = { kind: "tool", items: [t], turn, reply, toolCallId: a.toolCallId ?? null, name: a.toolName ?? "?", waits: [], exec: null, isError: false, rejected: null, dropped: t, hookNotes: [], progress: 0 };
+          const r = { kind: "tool", items: [t], turn, reply, toolCallId: callId, name: a.toolName ?? "?", waits: [], exec: null, isError: false, rejected: null, dropped: t, hookNotes: [], progress: 0 };
           rows.push(r);
           if (turn) turn.rows.push(r);
           continue;
         }
         if (typeof p === "string" && p.startsWith("tool.")) {
           // 拒绝与跳过：这次调用被拦 / 没启动（没有执行段）；改写与降级：hook 改了参数或结果、或出错被当作没说话，调用照常执行
-          const r = toolRow(a.toolCallId, a.toolName, t);
+          const r = toolRow(callId, a.toolName, t);
           if (a.outcome === "reject" || a.outcome === "skip") r.rejected = t;
           else r.hookNotes.push(t);
           continue;
@@ -1551,7 +1553,7 @@ function overviewBlocks(row) {
         ["原因", why ? [why.zh, " ", el("span", { class: "mono muted", text: a.reason })] : "—", why?.hint],
         ["方言的 code", el("span", { class: "mono", text: a.code ?? "—" })],
         ["参数", `${a.argsChars ?? 0} 字`],
-        ["toolCallId", el("span", { class: "mono", text: a.toolCallId ?? "—" })],
+        ["toolCallId", el("span", { class: "mono", text: row.dropped.scope?.toolCallId ?? "—" })],
       ]));
       out.push(noteBlk("", pointTerm(a.point).hint));
       return out;

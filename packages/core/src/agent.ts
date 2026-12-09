@@ -48,7 +48,7 @@ import { AGENT_REQUEST, agentFactDescriptor, INPUT_USER_PROMPT_SUBMIT, probeAgen
 type WorkRefusal = Readonly<{ reason: "busy" | "inbox_pending" | "inbox_failed" | "lease_lost" | "stopping" | "stopped" | "not_running" | "no_responder"; text: string }>;
 import { hookFailuresOf } from "./hooks/runtime.ts";
 import { INBOX_INGRESS, INBOX_POLL } from "./inbox/observe.ts";
-import type { ObservationValue, RuntimePhase, SubloopRunSource } from "./observability/types.ts";
+import type { ObservationLink, ObservationValue, RuntimePhase, SubloopRunSource } from "./observability/types.ts";
 import type { ObservableStateInput } from "./observability/worker-protocol.ts";
 import { HookRuntime, type HookContext, type HookOrigin, type LifecycleEventListener } from "./hooks/runtime.ts";
 import { PermissionLedger, normalizeVerdict } from "./permission/ledger.ts";
@@ -61,7 +61,7 @@ import { defaultConvertToLlm, userMessage, type AgentMessage, type ContentBlock,
 import { DEFAULT_RETRY_POLICY, type RetryPolicy } from "./provider/dialect.ts";
 import type { Model, StreamFn, ThinkingLevel } from "./provider/types.ts";
 import { abortedOutcome, runAgentLoop, runAgentLoopContinue } from "./loop/run-loop.ts";
-import { turnNumberOf } from "./loop/ids.ts";
+import { toolSpanIdOf, turnNumberOf } from "./loop/ids.ts";
 import { RunIntakeGate, type FollowUpResult, type IntakeLeftovers, type SteerResult } from "./loop/intake.ts";
 import { StandaloneRunAdmission } from "./admission/standalone.ts";
 import { normalizeModelSnapshot } from "./admission/model-snapshot.ts";
@@ -1084,7 +1084,7 @@ export class Agent {
           makeSubagentTool({
             availableTools: () => this.delegableTools().map((t) => t.name),
             runForeground: (spec, ctx) => this.spawnSubagentForeground(spec, ctx),
-            runBackground: (spec, label, startedBy) => this.spawnSubagentBackground(spec, label, startedBy),
+            runBackground: (spec, label, startedBy, turnId) => this.spawnSubagentBackground(spec, label, startedBy, turnId),
           }),
         ],
       },
@@ -3208,9 +3208,11 @@ export class Agent {
       const probe = loopProbeFor(this.loopProbes?.loop, runId);
       const open = this.openLayers;
       const inTurn = open.turnId ?? undefined;
-      probe({ kind: "generation_started" }, inTurn);
+      // 开着的 attempt 也带上：生成 span 的开头与结尾据此拼出同一个 span id（没开过就不带）
+      const inAttempt = open.attempt === null ? {} : { attempt: open.attempt };
+      probe({ kind: "generation_started", ...inAttempt }, inTurn);
       await this.processEvents({ type: "message_start", role: "assistant" });
-      probe({ kind: "message_committed", message: failure }, inTurn);
+      probe({ kind: "message_committed", message: failure, ...inAttempt }, inTurn);
       await this.processEvents({ type: "message_end", message: failure });
       // 收还开着的层（attempt → turn → reply），配对不缺一拍；没开的不补
       const result: AttemptResult = aborted ? { kind: "aborted" } : { kind: "failed", error: err };
@@ -3796,6 +3798,11 @@ export class Agent {
       systemPrompt: string | null;
       tools: readonly AgentTool[];
       source: SubloopRunSource;
+      /**
+       * `run.accepted` 指回派出它的那次工具调用的 link（2026-12-08）：只有子 agent 给——它知道父 run 里那次工具调用的
+       * turnId，拼得出 `tool.execute` 的 spanId。不给时观测线程照 `source.parentRunId` 只指到父 run。
+       */
+      links?: readonly ObservationLink[];
       /** 调用方先定好 runId（要让这次循环里的能力事实挂到这个 run 上时）；不给就这里生成。 */
       runId?: string;
       maxIterations?: number;
@@ -3818,7 +3825,7 @@ export class Agent {
     const base = this.createLoopConfig(scope);
     const tools = [...spec.tools];
     const rt = this.observationRuntime();
-    rt?.acceptRun({ runId, source: spec.source, ...this.observationIdentity(), modelBinding: scope.modelBinding });
+    rt?.acceptRun({ runId, source: spec.source, ...this.observationIdentity(), modelBinding: scope.modelBinding, ...(spec.links === undefined ? {} : { links: spec.links }) });
     this.observeRunStarted(runId, "subloop");
     let outcome: AgentOutcome | undefined;
     try {
@@ -3928,7 +3935,7 @@ export class Agent {
   }
 
   /** 前台委派：嵌在父 run 的这次工具执行里跑到完；父的 abort 一路级联进来（用的是工具拿到的 signal）。回执逐条推进度。 */
-  private async spawnSubagentForeground(spec: SubagentSpec, ctx: { toolCallId: string; signal?: AbortSignal; onProgress?: (text: string) => void }): Promise<SubagentOutcome> {
+  private async spawnSubagentForeground(spec: SubagentSpec, ctx: { runId: string; turnId: string; toolCallId: string; signal?: AbortSignal; onProgress?: (text: string) => void }): Promise<SubagentOutcome> {
     const scope = this.activeScope;
     if (scope === undefined) return { kind: "error", message: "a subagent can only be spawned from inside a run", receipts: [] };
     const prepared = this.prepareSubagent(spec);
@@ -3942,6 +3949,8 @@ export class Agent {
         tools: [...prepared.tools, book.tool],
         seed: prepared.seed,
         source: { kind: "subagent", parentRunId: scope.runId, parentToolCallId: ctx.toolCallId, background: false, ...subagentShape(spec, prepared) },
+        // 指回父 run 里派出它的那次 tool.execute（2026-12-08）
+        links: [{ traceId: ctx.runId, spanId: toolSpanIdOf(ctx.turnId, ctx.toolCallId) }],
         turnInjections: prepared.turnInjections,
         compaction: "inherit",
         maxIterations: spec.maxIterations ?? SUBAGENT_DEFAULT_MAX_ITERATIONS,
@@ -3959,7 +3968,7 @@ export class Agent {
    * 每条回执当场投一条环境消息进 inbox（2026-09-14 拍板：允许多次提交，父空闲时每条都会唤醒一轮，不另加节流），
    * 结束再投一条收尾（终态与条数；没交过回执才带末条正文）。
    */
-  private spawnSubagentBackground(spec: SubagentSpec, label: string, startedBy: ToolCallRef): { ok: true; id: string } | { ok: false; message: string } {
+  private spawnSubagentBackground(spec: SubagentSpec, label: string, startedBy: ToolCallRef, turnId: string): { ok: true; id: string } | { ok: false; message: string } {
     const scope = this.activeScope;
     if (scope === undefined) return { ok: false, message: "a subagent can only be spawned from inside a run" };
     const prepared = this.prepareSubagent(spec);
@@ -3986,6 +3995,8 @@ export class Agent {
             seed: prepared.seed,
             // taskId 此刻已赋上：source 在上面那次 await（subagentPrompt）之后才求值，startBackground 那时早已返回
             source: { kind: "subagent", parentRunId: scope.runId, parentToolCallId: startedBy.toolCallId, background: true, ...subagentShape(spec, prepared), ...(taskId === "" ? {} : { backgroundId: taskId }) },
+            // 指回父 run 里派出它的那次 tool.execute（2026-12-08）
+            links: [{ traceId: startedBy.runId, spanId: toolSpanIdOf(turnId, startedBy.toolCallId) }],
             turnInjections: prepared.turnInjections,
             compaction: "inherit",
             maxIterations: spec.maxIterations ?? SUBAGENT_DEFAULT_MAX_ITERATIONS,

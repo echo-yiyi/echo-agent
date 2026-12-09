@@ -9,7 +9,7 @@
 //
 // 它不是 public AgentEvent、不是 Extension ABI、不是第二套状态机。
 
-import type { ObservationCapturePolicy, ObservationRecordKind } from "./types.ts";
+import type { ObservationCapturePolicy, ObservationLink, ObservationRecordKind } from "./types.ts";
 import type { DecisionMemo } from "./decision.ts";
 
 /** descriptor 投影出的 scope：envelope scope 的子集（`runtimeId` 由观测线程盖，不由 producer 给）。 */
@@ -35,6 +35,12 @@ export type ObservationFactProjection = Readonly<{
   attributes: Readonly<Record<string, string | number | boolean>>;
   body: unknown;
   subject?: Readonly<{ kind: string; id: string }>;
+  /**
+   * 这条记录在 span 树上的位置与「由谁引起」（2026-12-08）。**span 的 owner 声明**自己 span 记录的 `spanId` / `parentSpanId`
+   * （拼法在 `loop/ids.ts`，从现成的分层 id 推出）；记录级的「由谁引起」写 `links`。`traceId` 与没声明 span 的记录所在的
+   * span 由 Sequencer 按 scope 补（`enclosingSpanIdOf`），这里不给。
+   */
+  correlation?: Readonly<{ spanId?: string; parentSpanId?: string; links?: readonly ObservationLink[] }>;
   /**
    * 要在观测线程里算的摘要：`body[字段] = SHA-256(text)` 的十六进制；`keyed: true` 用这个状态根的路径摘要 key 做 HMAC-SHA256。
    * 摘要是观测自己的活，不在节点上算；原文只在进程内过一次线程，不进记录。有它时 `body` 必须是普通对象。
