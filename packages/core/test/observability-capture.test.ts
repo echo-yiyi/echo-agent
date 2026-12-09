@@ -12,7 +12,7 @@ import type { ObservationCapturePolicy, RunObservation } from "../src/observabil
 
 // `createEcho({ observation: { capture } })`（2026-09-04 用户拍板）：采集档从写死的 metadata 变成调用方的选择。
 // 判据：content 档下 tool.execute 的 span_start 带 params、span_end 带结果正文 / 报错正文，model.generate 的 span_end 带回复文本，
-// 且 token 级 delta 逐条成记录；metadata 档（缺省）这些正文字段一律不存在；off 档只剩 run 边界。
+// 流式片段任何档都不逐条成记录、生成结束那条带块数（2026-12-08）；metadata 档（缺省）这些正文字段一律不存在；off 档只剩 run 边界。
 
 const temps: string[] = [];
 const running: Echo[] = [];
@@ -63,7 +63,7 @@ async function runWith(capture: ObservationCapturePolicy | undefined, turns: Scr
 
 const TURNS: ScriptedTurn[] = [toolTurn("c1", "search_docs", { query: "miss" }), toolTurn("c2", "search_docs", { query: "fetch" }), textTurn("找到 web_fetch。")];
 
-test("content：工具 params、结果正文、报错正文与模型回复都在记录里，delta 逐条成记录", async () => {
+test("content：工具 params、结果正文、报错正文与模型回复都在记录里；流式片段不逐条成记录，生成结束带块数（2026-12-08）", async () => {
   const o = await runWith("content", TURNS);
   expect(o.capturePolicy).toBe("content");
   const starts = o.records.filter((r) => r.kind === "span_start" && r.name === "tool.execute");
@@ -75,7 +75,11 @@ test("content：工具 params、结果正文、报错正文与模型回复都在
   const generate = o.records.filter((r) => r.kind === "span_end" && r.name === "model.generate").map((r) => r.body as { text: string; toolUseBlocks?: unknown[] });
   expect(generate.at(-1)?.text).toBe("找到 web_fetch。");
   expect(generate[0]?.toolUseBlocks).toEqual([expect.objectContaining({ name: "search_docs" })]);
-  expect(o.records.some((r) => r.name === "model.generate.delta")).toBe(true);
+  // 片段不成记录；每次生成结束那条带收到的片段数（脚本方言每次至少吐一个片段）
+  expect(o.records.some((r) => r.name === "model.generate.delta")).toBe(false);
+  const chunks = o.records.filter((r) => r.kind === "span_end" && r.name === "model.generate").map((r) => (r.body as { streamChunks?: number }).streamChunks);
+  expect(chunks.length).toBe(3);
+  for (const c of chunks) expect(c).toBeGreaterThan(0);
 });
 
 test("metadata（缺省）：同一段跑法没有任何正文字段，只有形状与计数", async () => {

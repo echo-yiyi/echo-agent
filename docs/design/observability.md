@@ -103,8 +103,8 @@
 三条要知道的代价：
 
 1. **明文落盘，不脱敏**（Non-Goals 已述）。
-2. **单条记录有预算**：超过就成 `capture_limit` 缺口。送进模型的上下文与拼好的 system 不受它限制——它们在正文存储里（§5），记录里只放引用。工具载荷在投影时就收进预算：结果正文与字符串进展截断并标 `resultTruncated` / `partialTruncated`，截不了半个的结构化载荷（参数、结果 metadata、对象进展、`tool_use` 的 input）放不进就不带、标 `paramsOmitted` / `metadataOmitted` / `partialOmitted` / `inputOmitted`——注定超预算的整份不交给观测线程。正文在投影时先按字节预算截断并标 `textTruncated` / `thinkingTruncated`，思考与回答**各有份额**——思考封顶在正文预算的一半，回答拿剩下的，两边合计不超总预算。原因写在 [loop/observe.ts](../../packages/core/src/loop/observe.ts#symbol=MAX_PROJECTED_THINKING_BYTES) 的注释里：另开一份等量预算会让 body 翻倍、整条记录穿不过 Sequencer 被丢掉，那是丢更多事实。
-3. **`content` 档下流式增量逐条成记录**（`model.generate.delta`、`tool.execute.progress`）。库因此涨得快得多——清不清、清多少由产品的过期规则定（§5）。
+2. **单条记录有预算**：超过就成 `capture_limit` 缺口。送进模型的上下文与拼好的 system 不受它限制——它们在正文存储里（§5），记录里只放引用。工具载荷在投影时就收进预算：结果正文截断并标 `resultTruncated`，截不了半个的结构化载荷（参数、结果 metadata、`tool_use` 的 input）放不进就不带、标 `paramsOmitted` / `metadataOmitted` / `inputOmitted`——注定超预算的整份不交给观测线程。正文在投影时先按字节预算截断并标 `textTruncated` / `thinkingTruncated`，思考与回答**各有份额**——思考封顶在正文预算的一半，回答拿剩下的，两边合计不超总预算。原因写在 [loop/observe.ts](../../packages/core/src/loop/observe.ts#symbol=MAX_PROJECTED_THINKING_BYTES) 的注释里：另开一份等量预算会让 body 翻倍、整条记录穿不过 Sequencer 被丢掉，那是丢更多事实。摘要被截过时，整份内容块另存成 JSON 正文（body 的 `fullContent`，由观测线程序列化），完整原文不丢。
+3. **流式片段任何档都不逐条成记录**（2026-12-08，[决定](../decisions/implemented/2026-12-08-stream-fragments-aggregated.md)）。模型生成结束那条带片段数、第一个片段到达的时刻、思考 / 回答 / 工具参数三类片段各自的首末时刻；工具结束那条带中间进展回报了几次。此前 `content` 档下片段逐条成记录（`model.generate.delta`、`tool.execute.progress`），占一个 run 九成以上的记录。
 
 ## 5. 观测不在主流程上
 
@@ -169,7 +169,7 @@ Sequencer 的契约没变：一批几个 run 的记录与 RunIndex 在同一个�
 - **`lastRun()` 是最近一次顶层 run**：隔离子循环（§7）是某个 run 派出来的，`source` 带 `parentRunId`，不算「上一次」。`listRuns()` 照常列出全部。
 - **列举顺序新的在前**（[`RunIndexOrderKey`](../../packages/core/src/observability/document-store.ts#symbol=RunIndexOrderKey)）：`acceptedAt` 倒序；同一毫秒时，同一个 runtime 内按 `firstSeq` 倒序（`run.accepted` 的 seq 就是 admission 顺序），跨 runtime 按 `runtimeId` 定一个固定次序——跨 runtime 的 seq 各数各的，没有可比的先后。三段逐级比较是全序，分页游标带的就是这三个字段，所以翻页不重不漏。
 - **renderer 是纯函数**（[render.ts](../../packages/core/src/observability/render.ts#symbol=renderRunObservation) 头注）：`buildRunObservationViewModel()` 与 `renderRunObservation()` 不读 Agent、不查 store、不看订阅状态，也不改原 envelope。同一批记录必然同一输出，所以能上 golden。时间全部相对 `acceptedAt`，golden 不锁 wall clock。
-- **`observe` 的人读文本折叠流式增量**：`content` 档下一次生成有几百条 `model.generate.delta`，`last` / `show` / `export --format text` 交给 renderer 之前把同一个 turn 里连着的折成一条，只留 `count`、`chars`、`deltaType`（[foldGenerationDeltas](../../packages/base/src/observe.ts#symbol=foldGenerationDeltas)）。`--body` 照样逐条展开；JSON 导出、盘上记录与末尾的记录总数都不变。
+- **旧账本里的流式片段记录**（2026-12-08 之前 `content` 档写下的 `model.generate.delta` / `tool.execute.progress`）不迁移：`observe` 的人读文本与面板都把它们当普通记录逐条显示，不再折叠。
 
 **送进模型的是什么**（观测白盒化 A3）。面板的 run 详情里，展开模型那一行、看「输入与输出」分页，是这一轮送模的构成：system、工具菜单、messages 载体的 prompt 段（项目指令、skill 目录、记忆正文，不在 system 里）、历史（按角色）、压缩摘要 / 省略、清掉的占位、注入各一行，条长是占这次估算 token 的比例；下面是模型与思考档、hook 改没改视图、投影送出几条丢几条。run 开始那一行的「输入与输出」是 prompt 的段清单：每段放在 system 还是消息里（messages 载体的段标「→ 消息」）、谁注册的、成没成、多少字、用到哪些变量。`content` 档的 run 两处都多一块原文——system（按段切开）、投影之前的每条消息、工具 schema——点开那条记录时才经 `GET /api/runs/<run-id>/records/<seq>/content` 读 blob（[server.ts](../../packages/base/src/observe/server.ts#symbol=RecordContentResponse)），正文已被清扫回 410、页面说「原文已不在」。命令行同一份：`observe show <run-id> --context`（[context-text.ts](../../packages/base/src/observe/context-text.ts#symbol=renderRunContext)），system 同一份只印一次。
 
@@ -208,6 +208,7 @@ run 的三条边界 + `run.assembly` 由 `ObservationRuntime` 独家发，不走
 - **extension。** 按**代**记，不按 Fiber 记：装载是全有或全无的事务。发生在任何 run 之外，进「运行时活动」。
 - **子循环。** 记忆整理（dream）、记忆提取、子 agent 跑的是同一个循环（[`Agent.runSubagent`](../../packages/core/src/agent.ts#symbol=Agent.runSubagent)），**每次调用在账本里是一个 run**，不经 admission：
   - **身份跟着循环走，不从 Agent 身上补。** 循环与压缩的每条事实自带发出它的那个循环实例的 `runId`，turn 里的再带 `turnId`（[`loopProbeFor`](../../packages/core/src/loop/observe.ts#symbol=loopProbeFor)）；Agent 的 scope 供给只给「是哪个 agent、哪段会话」。同一个 Agent 里可能同时跑着几个循环实例——后台子 agent 在父 run 封口之后才跑、前台子 agent 嵌在父的一次工具调用里——Agent 的当前 run / 开着的 turn 只对主循环成立。所以子循环与主循环用同一组探针，没有专门的观测代码。
+  - **后台判出来的事实不挂此刻在跑的 run**（2026-12-08）。Agent 自身、收件、定时这几个探针缺省按「此刻在跑的 run」补归属；定时器与轮询那一拍判出来的事与那个 run 无关，只是恰好同时发生。descriptor 用 [`background`](../../packages/core/src/observability/fact-sink.ts#symbol=CapabilityFactDescriptor) 声明哪些是（按拍反复判的决定点、定时器的到期判断与按点投递、收件刷新扫进来的），它们改走只有身份的 scope，记成 run 之外的活动。
   - **来源链回派出它的 run。** `source` 是 [`SubloopRunSource`](../../packages/core/src/observability/types.ts#symbol=SubloopRunSource)：dream / extract 带 `parentRunId`；subagent 另带 `parentToolCallId`（派出它的那次工具调用）与 `background`。admission 的 `RunSource` 不动——header 上的类型是两者的并集 `ObservedRunSource`。runId 是 `<kind>-<uuid>`，前台子 agent 不再借父 run 的 runId，turnId 与权限 tombstone 都不再撞。
   - **边界与主循环同一套**，只有一处不同：`run.started` 的 `startedBy` 是 `subloop`。
   - **状态快照照拍**，`state.agent.activeRunId` 记 Agent 此刻开着的 admission run——子循环里是派出它的那个，或者没有。run 开头的 `agent.state` 自带 `runId`，同样不从 Agent 身上补。

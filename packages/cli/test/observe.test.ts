@@ -261,7 +261,7 @@ function streamedTurn(n: number): ScriptedTurn {
   ];
 }
 
-test("content 档的人读文本：同一次生成里连着的流式增量折成一行（条数 + 字符数）；--body 照样逐条展开，JSON 导出不变", async () => {
+test("content 档：流式片段不逐条成记录（2026-12-08），生成结束那条带片段数与回答那段的首末时刻；人读文本里没有片段行", async () => {
   const echo = await createEcho({
     provider: scripted([streamedTurn(30)]),
     sessionsRoot: dir,
@@ -274,26 +274,19 @@ test("content 档的人读文本：同一次生成里连着的流式增量折成
   await echo.start();
   const result = await echo.send("hi");
   await echo.observations.flush();
-  const deltaLines = (text: string): string[] => text.split("\n").filter((l) => l.includes("model.generate.delta"));
 
-  // JSON 导出不变：每个增量各一条（30 个 text_delta，加上同一次生成里的 text_start / text_end / done）
   const exported = io();
   expect(await runObserve(["export", result.runId, "--state-dir", dir], "echo-agent", exported)).toBe(0);
-  const json = JSON.parse(exported.out.text) as { timeline: { name: string; attributes: { deltaType?: string } }[] };
-  const deltas = json.timeline.filter((t) => t.name === "model.generate.delta");
-  expect(deltas.filter((t) => t.attributes.deltaType === "text_delta")).toHaveLength(30);
+  const json = JSON.parse(exported.out.text) as { timeline: { name: string; kind: string; body?: Record<string, unknown> }[] };
+  expect(json.timeline.some((t) => t.name === "model.generate.delta")).toBe(false);
+  const end = json.timeline.find((t) => t.name === "model.generate" && t.kind === "span_end");
+  // 30 个 text_delta，加上同一次生成里的 text_start / text_end / done
+  expect(end?.body?.streamChunks).toBe(33);
+  const phases = end?.body?.streamPhases as { text?: [number, number] } | undefined;
+  expect(Array.isArray(phases?.text)).toBe(true);
+  expect(phases!.text![1]).toBeGreaterThanOrEqual(phases!.text![0]);
 
   const last = io();
   expect(await runObserve(["last", "--state-dir", dir], "echo-agent", last)).toBe(0);
-  const folded = deltaLines(last.out.text);
-  expect(folded).toHaveLength(1);
-  expect(folded[0]).toContain(`chars=30 count=${deltas.length} deltaType=`);
-  expect(folded[0]).toContain("text_delta");
-  // 记录总数照实报：折的是显示，不是记录
-  const records = Number(/records (\d+)/.exec(last.out.text)?.[1]);
-  expect(records).toBe(json.timeline.length);
-
-  const body = io();
-  expect(await runObserve(["show", result.runId, "--state-dir", dir, "--body"], "echo-agent", body)).toBe(0);
-  expect(deltaLines(body.out.text)).toHaveLength(deltas.length);
+  expect(last.out.text.includes("model.generate.delta")).toBe(false);
 });

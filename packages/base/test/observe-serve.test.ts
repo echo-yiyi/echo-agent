@@ -210,7 +210,7 @@ test("content 档：/api/runs/<id> 的时间线带工具 params 与结果正文�
     const end = vm.timeline.find((t) => t.kind === "span_end" && t.name === "tool.execute");
     expect(start?.body?.params).toEqual({ pattern: "observationTap" });
     expect(end?.body).toMatchObject({ isError: true, content: "grep: no matches for observationTap" });
-    expect(vm.timeline.some((t) => t.name === "model.generate.delta")).toBe(true);
+    expect(vm.timeline.some((t) => t.name === "model.generate.delta")).toBe(false); // 流式片段不逐条成记录（2026-12-08）
   } finally {
     await server.stop();
     await reader.close();
@@ -218,7 +218,7 @@ test("content 档：/api/runs/<id> 的时间线带工具 params 与结果正文�
   // 页面侧：参数预览、结果正文、思考、metadata 档的那句说明都在（渲染逻辑在浏览器里跑，这里只验它们没被删）。
   // 思考一并钉住：投影已经把思考记进 body，面板是按字段取的——不取它，事实就只剩原始 JSON，等于记了读不到。
   const html = observePageHtml();
-  for (const marker of ["argPreview", "eb.content", "b.thinking", "--observe content", "deltaType"]) expect(html).toContain(marker);
+  for (const marker of ["argPreview", "eb.content", "b.thinking", "--observe content", "streamChunks"]) expect(html).toContain(marker);
 });
 
 test("页面读的术语表分区都在：LEX.<分区> 每一个都是 lexicon() 的键", () => {
@@ -455,8 +455,8 @@ const EMITTED_RECORD_NAMES = [
   "agent.input.accepted", "agent.input.returned",
   "agent.resource.changed",
   "reply.execute", "turn.execute", "attempt.execute", "context.compact",
-  "model.generate", "model.generate.delta", "model.usage",
-  "tool.execute", "tool.execute.progress",
+  "model.generate", "model.usage",
+  "tool.execute",
   "memory.compose", "memory.mutation.committed", "memory.mutation.rejected", "memory.mutation.failed", "memory.mutation.partial",
   "memory.extract.finished",
   "task.state.committed", "task.store.saved", "task.store.failed",

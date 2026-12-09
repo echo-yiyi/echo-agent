@@ -762,6 +762,10 @@ test("收件（2026-12-02）：生命周期闸拒掉的投递记 inbox.ingress �
     const decisions = all.filter((e) => e.name === "decision");
     const polls = decisions.filter((e) => e.attributes.point === "inbox.poll");
     expect(polls.map((e) => `${e.attributes.outcome}:${e.attributes.reason}`)).toEqual(["skip:busy"]);
+    // 轮询那一拍是后台的判断（2026-12-08）：记成 run 之外的活动，不挂在恰好在跑的用户 run 上
+    const runRecords = lookup.kind === "found" ? lookup.observation.records : [];
+    expect(runRecords.some((e) => e.name === "decision" && e.attributes.point === "inbox.poll")).toBe(false);
+    expect(polls[0]!.scope.runId).toBeUndefined();
     const ingress = decisions.filter((e) => e.attributes.point === "inbox.ingress");
     expect(ingress.map((e) => [e.attributes.outcome, e.attributes.reason, e.attributes.via])).toEqual([["reject", "stopping", "deliver"]]);
   } finally {
@@ -959,4 +963,31 @@ test("授权拒绝的分类（2026-12-02，PermissionVerdict.cause）：没有�
     const rejected = toolDecisions(await recordsOf(echo, r.runId));
     expect(rejected.map((e) => e.attributes.reason), cause).toEqual([expected]);
   }
+});
+
+test("后台判出来的事实不挂此刻的 run（2026-12-08）：收件刷新扫进来的、定时器自己判的走只有身份的 scope；本进程投递、在工具里建定时任务照旧跟着 run", () => {
+  const handed: { name: string; scope: unknown; attrs: Readonly<Record<string, unknown>> }[] = [];
+  const ctx = (descriptorName: string): Parameters<typeof factSinkToThread>[1] => ({
+    capturePolicy: "metadata",
+    now: () => 1,
+    scope: () => ({ sessionId: "s1", runId: "run:active", turnId: "run:active/1#1" }),
+    backgroundScope: () => ({ sessionId: "s1" }),
+    handoff: { fact: (_at, scope, p) => void handed.push({ name: `${descriptorName}:${p.name}`, scope, attrs: p.attributes }), failed: () => { throw new Error("不该失败"); } },
+  });
+  const inbox = factSinkToThread(inboxFactDescriptor, ctx("inbox"));
+  inbox.offer({ kind: "accepted", records: [{ role: "environment", recordId: "r1" }], via: "refresh", occurredAt: 1 });
+  inbox.offer({ kind: "accepted", records: [{ role: "environment", recordId: "r2" }], via: "deliver", occurredAt: 1 });
+  inbox.offer({ kind: "decision", decision: decide({ point: INBOX_REFRESH, outcome: "skip", reason: "legacy_record", attrs: { recordId: "r3" } }), occurredAt: 1 });
+  const schedule = factSinkToThread(scheduleFactDescriptor, ctx("schedule"));
+  schedule.offer({ kind: "delivered", id: "s-a", via: "tick", occurredAt: 1 });
+  schedule.offer({ kind: "created", id: "s-b", occurredAt: 1 });
+
+  const runOf = (h: (typeof handed)[number]) => (h.scope as { runId?: string }).runId ?? null;
+  expect(handed.map((h) => [h.name, runOf(h)])).toEqual([
+    ["inbox:inbox.accepted", null], // 刷新扫进来的：后台
+    ["inbox:inbox.accepted", "run:active"], // 本进程投递的：跟着当时的 run
+    ["inbox:decision", null], // 按拍判的点：后台
+    ["schedule:schedule.delivered", null], // 定时器按点投递：后台
+    ["schedule:schedule.created", "run:active"], // 在工具里建的：跟着 run
+  ]);
 });

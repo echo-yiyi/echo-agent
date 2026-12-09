@@ -23,7 +23,7 @@ import { CONTEXT_BUILT, CONTEXT_HANDOFF } from "../loop/observe.ts";
 import type { ContextHandoff } from "./context-mirror.ts";
 import { ContextMirrorStore, type ContextBuiltMeta } from "./context-mirror-host.ts";
 import { sealAgentAssemblyObservation, snapshotRunModelBinding } from "./assembly.ts";
-import { BlobWriter, textBlob, type BlobBatch } from "./blobs.ts";
+import { BlobWriter, jsonBlob, textBlob, type BlobBatch } from "./blobs.ts";
 import { DocumentObservationStore } from "./document-store.ts";
 import { RUN_ASSEMBLY_RECORD, type BoundaryObservationDraft, type BoundedObservationDraft, type RunAcceptedBodyV1, type RunAssemblyBodyV1, type RunObservationHeaderSeed, type RunStartedBodyV1 } from "./draft.ts";
 import type { ObservationFactProjection } from "./fact-sink.ts";
@@ -114,12 +114,14 @@ export function applyProjectionDigests(body: unknown, digests: NonNullable<Obser
  * 返回的投影不再带 `blobs`。
  */
 export function applyProjectionBlobs(projection: ObservationFactProjection, batch: BlobBatch): ObservationFactProjection {
-  const { blobs, ...rest } = projection;
-  if (blobs === undefined) return projection;
+  const { blobs, jsonBlobs, ...rest } = projection;
+  if (blobs === undefined && jsonBlobs === undefined) return projection;
   const body = projection.body;
   if (typeof body !== "object" || body === null || Array.isArray(body)) throw new Error("带正文的投影 body 必须是普通对象");
   const out: Record<string, unknown> = { ...(body as Record<string, unknown>) };
-  for (const [field, text] of Object.entries(blobs)) out[field] = batch.add(textBlob(text));
+  for (const [field, text] of Object.entries(blobs ?? {})) out[field] = batch.add(textBlob(text));
+  // 结构化的正文在这里（观测线程）才序列化：主线程交的是现成的值
+  for (const [field, value] of Object.entries(jsonBlobs ?? {})) out[field] = batch.add(jsonBlob(value));
   return { ...rest, body: out };
 }
 
@@ -483,9 +485,9 @@ class ThreadRuntime {
     }
     // 投影声明的正文：只有 `content` 档写；别的档不写也不留字段（descriptor 本该只在 content 档给）
     let projection = work.projection;
-    if (projection.blobs !== undefined) {
+    if (projection.blobs !== undefined || projection.jsonBlobs !== undefined) {
       if (this.blobs === undefined) {
-        const { blobs: _dropped, ...rest } = projection;
+        const { blobs: _dropped, jsonBlobs: _droppedJson, ...rest } = projection;
         projection = rest;
       } else {
         const batch = this.blobs.batch();

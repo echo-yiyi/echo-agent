@@ -21,7 +21,7 @@ import type { CapabilityFactDescriptor, ObservationFactProjection } from "../obs
 import { takePrefix } from "../observability/projection.ts";
 import { projectionEncodingLimits } from "../observability/normalize.ts";
 import type { ObservationCapturePolicy } from "../observability/types.ts";
-import { projectDecision, type Decision, type DecisionMemo, type DecisionPoint } from "../observability/decision.ts";
+import { isBackgroundDecision, projectDecision, type Decision, type DecisionMemo, type DecisionPoint } from "../observability/decision.ts";
 
 /**
  * 一条投递收不收：拒绝 · lease_lost / stopping / stopped / not_ready（Agent 的生命周期闸，`Agent.ingressGate`）、
@@ -143,8 +143,18 @@ function withoutText(r: InboxRecordBrief): InboxRecordBrief {
   return rest;
 }
 
+/**
+ * 后台判出来的收件事实（2026-12-08）：轮询刷新那一拍扫进来的（`via: "refresh"` 的收下、刷新时的重复与跳过）与按拍判的点。
+ * 它们与此刻在跑的 run 无关，记成 run 之外的活动；本进程投递的、消费 / ack / 放回那一批照旧跟着当时的 run。
+ */
+function isBackgroundInboxFact(fact: InboxFact): boolean {
+  if (fact.kind === "decision") return isBackgroundDecision(fact.decision) || fact.decision.attrs?.via === "refresh";
+  return fact.kind === "accepted" && fact.via === "refresh";
+}
+
 export const inboxFactDescriptor: CapabilityFactDescriptor<InboxFact> = {
   instrumentation: INBOX_INSTRUMENTATION,
+  background: isBackgroundInboxFact,
   project(fact: InboxFact, policy: ObservationCapturePolicy, memo?: DecisionMemo): ObservationFactProjection | null {
     if (policy === "off") return null;
     // 决定点：run 之外的活动，空 scope；按拍反复判的点靠这个 sink 的 memo 只记变化
