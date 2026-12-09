@@ -399,6 +399,24 @@ test("工具面：session_create 建出来的一律不是 main（扇出只有一
   expect(row!.main).toBe(false);
 });
 
+test("派出的会话记下是谁派的（createdBy，2026-12-09）：session_create 建的写派它那段的 id；容器自己开的 main 段没有；meta 里给了不合法的 id 判红", async () => {
+  // 没有这条时：面板只知道一段会话「是派出来的」，挂不回派它的那段下面
+  const h = harness({ selfId: "s-boss", run: async () => {} });
+  const [create] = makeSessionTools(h.sessions, { canCreate: true });
+  expect((await create!.execute({ message: "去看 PR 42" } as never, ctx())).isError ?? false).toBe(false);
+  await h.sessions.create({ message: "容器自己开的一段" }); // main：没有 createdBy
+  const rows = await listSessions(h.root);
+  expect(rows.map((i) => [i.main, i.createdBy ?? null]).sort()).toEqual([
+    [false, "s-boss"],
+    [true, null],
+  ]);
+
+  // 盘上的 createdBy 不是合法会话 id：读 meta 判红（面板拿它拼链接、找目录）
+  const bad = rows.find((i) => i.main)!;
+  await h.root.write(`${bad.id}/meta.json`, JSON.stringify({ ...bad, createdBy: "../etc" }));
+  await expect(listSessions(h.root)).rejects.toThrow("createdBy 不是合法的会话 id");
+});
+
 test("工具面：send 送到了就一句话；不存在 / 够不着各有各的原因", async () => {
   const h = harness();
   await seed(h.root, "s-peer");

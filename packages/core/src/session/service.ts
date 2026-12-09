@@ -139,7 +139,7 @@ export class SessionService {
    */
   async createOrResume(
     sessionId: string,
-    opts?: { name?: string; workspace?: string; product?: string; agent?: AgentRef; main?: boolean },
+    opts?: { name?: string; workspace?: string; product?: string; agent?: AgentRef; main?: boolean; createdBy?: string },
   ): Promise<SessionData> {
     assertSafeSessionId(sessionId);
     if (this.openedId !== null && this.openedId !== sessionId) {
@@ -184,6 +184,8 @@ export class SessionService {
       agent: opts?.agent ?? DEFAULT_AGENT_REF,
       // 谁建的（2026-09-03）：缺省 true——不经 `session_create` 工具的路径都是容器自己建的
       main: opts?.main ?? true,
+      // 派它的那段（2026-12-09）：只有派出的段带，id 先过一遍安全形状
+      ...(opts?.createdBy === undefined ? {} : { createdBy: checkedCreatedBy(opts.createdBy) }),
       status: "active",
       createdAt: now,
       updatedAt: now,
@@ -623,6 +625,21 @@ function assertSessionInfoShape(info: unknown, where: string): void {
   if (i["status"] !== "active" && i["status"] !== "closed") {
     throw new Error(`${where} 的 status 不认识：${String(i["status"])}——只许 active / closed`);
   }
+  // createdBy（2026-12-09）可选：之前建的会话没有它。给了就得是安全的会话 id——面板拿它拼链接、按它找那段的目录
+  if (i["createdBy"] !== undefined) {
+    if (typeof i["createdBy"] !== "string") throw new Error(`${where} 的 createdBy 不是字符串`);
+    try {
+      assertSafeSessionId(i["createdBy"]);
+    } catch (e) {
+      throw new Error(`${where} 的 createdBy 不是合法的会话 id：${(e as Error).message}`);
+    }
+  }
+}
+
+/** 新建时给的 createdBy 先验形：不是合法会话 id 的不许落盘（读回来时会被判红）。 */
+function checkedCreatedBy(id: string): string {
+  assertSafeSessionId(id);
+  return id;
 }
 
 

@@ -91,6 +91,12 @@ export type SessionInfo = {
    */
   readonly main: boolean;
   /**
+   * 派它的那段会话的 id（2026-12-09）。只有经 `session_create` 派出的段（`main: false`）才有，写的是派它的那段自己的
+   * sessionId；容器自己开的段（main）没有。观测面板据此把派出的会话挂在派它的那段下面。**可选**：之前建的会话没有它，
+   * 不迁移——那些 `main: false` 的段只知道「是派出来的」，不知道是谁派的。
+   */
+  readonly createdBy?: string;
+  /**
    * 持久状态。`closed` 只由 `session_close` 写（`/clear` 今天只清内存，不换段、不写它）；**容器退出不写**——退出的段仍是
    * `active`、只是没进程，`--continue` 才续得回来。`closed` 的段缺省不列、不收信。
    * 运行状态（idle / working）是另一份，在 `status.json`，不进 meta。

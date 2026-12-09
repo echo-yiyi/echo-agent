@@ -181,7 +181,7 @@ Sequencer 的契约没变：一批几个 run 的记录与 RunIndex 在同一个�
 
 **送进模型的是什么**（观测白盒化 A3）。面板的 run 详情里，展开模型那一行、看「输入与输出」分页，是这一轮送模的构成：system、工具菜单、messages 载体的 prompt 段（项目指令、skill 目录、记忆正文，不在 system 里）、历史（按角色）、压缩摘要 / 省略、清掉的占位、注入各一行，条长是占这次估算 token 的比例；下面是模型与思考档、hook 改没改视图、投影送出几条丢几条。run 开始那一行的「输入与输出」是 prompt 的段清单：每段放在 system 还是消息里（messages 载体的段标「→ 消息」）、谁注册的、成没成、多少字、用到哪些变量。`content` 档的 run 两处都多一块原文——system（按段切开）、投影之前的每条消息、工具 schema——点开那条记录时才经 `GET /api/runs/<run-id>/records/<seq>/content` 读 blob（[server.ts](../../packages/base/src/observe/server.ts#symbol=RecordContentResponse)），正文已被清扫回 410、页面说「原文已不在」。命令行同一份：`observe show <run-id> --context`（[context-text.ts](../../packages/base/src/observe/context-text.ts#symbol=renderRunContext)），system 同一份只印一次。
 
-**跨会话是在装配层做的，不在 core**：core 守「一个状态根、一个 reader」，`packages/base` 的 `SessionObservationReaders` 给每段会话开一个只读 reader，面板先列 session、再进一段看它的 run / 活动 / 健康（[面板重做](../decisions/implemented/2026-11-30-observe-panel-redesign.md)）。所以不给 `--session` 时一个面板能看整个集群。只有旧格式 `observations.sqlite` 的会话记进读不了的会话，原因写「旧格式观测，已不再读取」。
+**跨会话是在装配层做的，不在 core**：core 守「一个状态根、一个 reader」，`packages/base` 的 `SessionObservationReaders` 给每段会话开一个只读 reader。面板首页按项目（session 开在哪个目录）分组，项目页按「产品 · agent」列 session，派出的 session 挂在派它的那段下面，再进一段看它的 run / 活动 / 健康（[面板重做](../decisions/implemented/2026-11-30-observe-panel-redesign.md)、[按项目分组](../decisions/implemented/2026-12-09-observe-panel-projects.md)）。「正在跑」看会话目录里的锁（有进程持有、心跳没过期），只读、不取锁；账本里没收尾的 run 不算数。所以不给 `--session` 时一个面板能看整个集群。只有旧格式 `observations.sqlite` 的会话记进读不了的会话，原因写「旧格式观测，已不再读取」。
 
 ## 7. 谁在发事实
 
