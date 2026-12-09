@@ -71,6 +71,49 @@ function packAndInstall(): { consumer: string; cleanup: () => void } {
 }
 
 /**
+ * 装好的包里，exports 表每条指向 `./dist/` 的路径是否都在。返回缺的路径与检过的条数——
+ * 检过 0 条说明判据自己失效了（比如 exports 结构变了），调用方要断言它大于 0。
+ */
+function distGaps(installed: string): { missing: string[]; checked: number } {
+  const table = JSON.parse(readFileSync(join(installed, "package.json"), "utf8")).exports as Record<
+    string,
+    string | Record<string, string>
+  >;
+  const missing: string[] = [];
+  let checked = 0;
+  for (const [key, target] of Object.entries(table)) {
+    if (typeof target === "string") continue; // `./package.json` 这种单串条目
+    for (const [cond, path] of Object.entries(target)) {
+      if (!path.startsWith("./dist/")) continue;
+      checked++;
+      if (!existsSync(join(installed, path))) missing.push(`${key}(${cond}) → ${path}`);
+    }
+  }
+  return { missing, checked };
+}
+
+/** core + mcp 两个 tarball 装进一个干净项目。mcp 的 tarball 里对 core 写的是版本号，由 overrides 落到本地 tarball（见 `pinAll`）。 */
+function packMcpAndInstall(): { consumer: string; cleanup: () => void } {
+  const { work, tarball, cleanup } = packCore();
+  try {
+    const core = { "@echo-agent/core": tarball };
+    const all = { ...core, "@echo-agent/mcp": packWorkspace(work, "packages/mcp", core) };
+    const consumer = join(work, "mcp-consumer");
+    mkdirSync(consumer, { recursive: true });
+    writeFileSync(
+      join(consumer, "package.json"),
+      JSON.stringify({ name: "dist-gate-mcp-consumer", private: true, dependencies: pinAll(all), overrides: pinAll(all) }),
+    );
+    const installed = sh(["bun", "install"], consumer);
+    expect([installed.ok, installed.out.slice(-400)]).toEqual([true, installed.out.slice(-400)]);
+    return { consumer, cleanup };
+  } catch (e) {
+    cleanup();
+    throw e;
+  }
+}
+
+/**
  * 把一个包的 **git tracked** 文件原样拷进目标目录（同 `packages/cli/test/package-isolation.test.ts`）。
  * 只拷 tracked 的，顺带证明「这个包在 git 里是完整的」——漏 add 一个文件，这里会红在缺文件上。
  */
@@ -104,7 +147,15 @@ function packWorkspace(work: string, pkgRel: string, tarballs: Readonly<Record<s
     version: string;
     bin?: Record<string, string>;
     dependencies?: Record<string, string>;
+    scripts?: Record<string, string>;
   };
+  if (srcPkg.scripts?.["build"] !== undefined) {
+    // 有 build 的包（mcp）：dist 是构建产物、不在 git 里，拷 tracked 拷不到它。在仓里原地 build
+    // （它读 core 的 dist 类型，调用方已经 packCore 过），再把 dist 拷进副本。
+    const built = sh(["bun", "run", "build"], join(ROOT, pkgRel));
+    expect([pkgRel, built.ok, built.out.slice(-400)]).toEqual([pkgRel, true, built.out.slice(-400)]);
+    cpSync(join(ROOT, pkgRel, "dist"), join(src, "dist"), { recursive: true });
+  }
   if (expectBin !== undefined) {
     // bin 字段是分发门的前提：它没了，`.bin` 那条断言的失败原因会指向别处
     expect(Object.keys(srcPkg.bin ?? {})).toEqual([expectBin]);
@@ -121,7 +172,8 @@ function packWorkspace(work: string, pkgRel: string, tarballs: Readonly<Record<s
 
   const out = join(work, `${name}-pack`);
   mkdirSync(out, { recursive: true });
-  const packed = sh(["bun", "pm", "pack", "--destination", out], src);
+  // 副本里没有 node_modules，prepack（`bun run build`）跑不起来；要 build 的上面已经 build 好拷进来了
+  const packed = sh(["bun", "pm", "pack", "--destination", out, "--ignore-scripts"], src);
   expect([packed.ok, packed.out.slice(-400)]).toEqual([true, packed.out.slice(-400)]);
   const tgz = readdirSync(out).find((f) => f.endsWith(".tgz"));
   expect([out, tgz !== undefined]).toEqual([out, true]);
@@ -568,27 +620,81 @@ describe("Distribution Gate：打包产物能被真实消费", () => {
       const { consumer, cleanup } = packAndInstall();
       try {
         const installed = join(consumer, "node_modules", "@echo-agent", "core");
-        const table = JSON.parse(readFileSync(join(installed, "package.json"), "utf8")).exports as Record<
-          string,
-          string | Record<string, string>
-        >;
-
-        const missing: string[] = [];
-        let checked = 0;
-        for (const [key, target] of Object.entries(table)) {
-          if (typeof target === "string") continue; // `./package.json` 这种单串条目
-          for (const [cond, path] of Object.entries(target)) {
-            if (!path.startsWith("./dist/")) continue;
-            checked++;
-            if (!existsSync(join(installed, path))) missing.push(`${key}(${cond}) → ${path}`);
-          }
-        }
+        const { missing, checked } = distGaps(installed);
         expect(missing).toEqual([]);
         // 一条都没检到 = 判据自己失效了（比如 exports 结构变了），别静默通过。
         expect(checked).toBeGreaterThan(0);
 
         // 类型不只是「文件在」，还得真带出符号来。
         expect(readFileSync(join(installed, "dist", "index.d.ts"), "utf8")).toContain("createEcho");
+      } finally {
+        cleanup();
+      }
+    },
+    180_000,
+  );
+
+  test(
+    "Node：装 core + mcp 的 tarball → 走 exports 表 import mcp → 真 stdio 连一台 MCP 服务器、调一次工具、收摊",
+    () => {
+      // 0.14.0 的 mcp 只发了 TS 源码、exports 只有 `bun` 支，Node 装上 import 不了（2026-12-09）。
+      // 这条是它的机器判据：dist 每条都在 + Node 真走一遍 stdio 连接，不只是 import 得到。
+      const { consumer, cleanup } = packMcpAndInstall();
+      try {
+        const installed = join(consumer, "node_modules", "@echo-agent", "mcp");
+        const { missing, checked } = distGaps(installed);
+        expect(missing).toEqual([]);
+        expect(checked).toBeGreaterThan(0);
+        expect(readFileSync(join(installed, "dist", "index.d.ts"), "utf8")).toContain("createMcpPort");
+
+        // 最小 stdio MCP 服务器：一行一条 JSON-RPC，只有一个 echo 工具
+        writeFileSync(
+          join(consumer, "server.mjs"),
+          [
+            'import { createInterface } from "node:readline";',
+            'const send = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\\n");',
+            'createInterface({ input: process.stdin }).on("line", (line) => {',
+            "  if (!line.trim()) return;",
+            "  const m = JSON.parse(line);",
+            "  if (m.id === undefined) return;",
+            '  if (m.method === "initialize") return send({ id: m.id, result: { protocolVersion: m.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "gate", version: "0.0.0" } } });',
+            '  if (m.method === "tools/list") return send({ id: m.id, result: { tools: [{ name: "echo", description: "echo back", inputSchema: { type: "object", properties: { text: { type: "string" } } } }] } });',
+            '  if (m.method === "tools/call") return send({ id: m.id, result: { content: [{ type: "text", text: `echo:${m.params.arguments.text}` }] } });',
+            "  send({ id: m.id, result: {} });",
+            "});",
+          ].join("\n"),
+        );
+        writeFileSync(
+          join(consumer, "run.mjs"),
+          [
+            'import { fileURLToPath } from "node:url";',
+            'import { createMcpPort } from "@echo-agent/mcp";',
+            "",
+            "const tools = new Map();",
+            "const reports = [];",
+            "const host = { tools, onChanged: () => {}, report: (d) => void reports.push(d.code), deliver: () => {} };",
+            'const port = createMcpPort({ gate: { command: process.execPath, args: [fileURLToPath(new URL("./server.mjs", import.meta.url))] } });',
+            "port.attach(host);",
+            "const outcomes = await port.connectAll();",
+            'const tool = tools.get("mcp__gate__echo");',
+            'const call = tool === undefined ? null : await tool.execute({ text: "hi" }, { runId: "r", turnId: "t", toolCallId: "c", workspace: "/", sessionId: null, iteration: 0 });',
+            "await port.dispose();",
+            "console.log(JSON.stringify({ outcomes, tools: [...tools.keys()], call, status: port.list().map((s) => s.status), reports }));",
+          ].join("\n"),
+        );
+
+        // 进程能自己退出也是判据：dispose 没关掉 stdio 子进程，这里会挂到超时
+        const run = sh(["node", "run.mjs"], consumer);
+        expect(run.ok, `Node 下 mcp 跑失败：\n${run.out}`).toBe(true);
+
+        const line = run.out.split("\n").filter(Boolean).at(-1) ?? "{}";
+        expect(JSON.parse(line)).toEqual({
+          outcomes: [{ ok: true, name: "gate", tools: 1 }],
+          tools: ["mcp__gate__echo"],
+          call: { content: "echo:hi", isError: false, metadata: null },
+          status: ["disconnected"],
+          reports: [],
+        });
       } finally {
         cleanup();
       }

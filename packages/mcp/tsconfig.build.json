@@ -1,0 +1,19 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "declaration": true,
+    "declarationMap": true,
+    "sourceMap": true,
+    "outDir": "dist",
+    "rootDir": "src",
+    "module": "NodeNext",
+    "moduleResolution": "nodenext",
+    "rewriteRelativeImportExtensions": true,
+    // 构建时 `@echo-agent/core` 要走它 exports 的 `types` 支（core 的 dist/*.d.ts），不能走 `bun` 支
+    // 把 core 的源码拉进这次编译（会越出 rootDir）。所以构建前 core 必须已经 build 过——
+    // 发布脚本与分发门都先打 core 的包，它的 prepack 产出 dist。
+    "customConditions": []
+  },
+  "include": ["src"]
+}

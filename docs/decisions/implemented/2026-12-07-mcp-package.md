@@ -1,6 +1,6 @@
 # MCP 客户端独立成包：`@echo-agent/mcp` 实现 core 的 `AgentMcpPort`，命令行从设置文件接服务器
 
-> 状态:implemented · 提出 2026-12-07 · 拍板 2026-12-07（用户批准实现方案，经主会话转达；实现时补的三条细化见「实现时补的细化」，2026-12-07 用户拍板）· 实现 2026-12-07 · 落地 `packages/mcp/`、`packages/base/src/settings.ts` / `cli.ts`、`scripts/release.ts`、`test/distribution-gate.test.ts`
+> 状态:implemented · 提出 2026-12-07 · 拍板 2026-12-07（用户批准实现方案，经主会话转达；实现时补的三条细化见「实现时补的细化」，2026-12-07 用户拍板）· 实现 2026-12-07 · 2026-12-09 补第 10 条（Node 能用，用户拍板）· 落地 `packages/mcp/`、`packages/base/src/settings.ts` / `cli.ts`、`scripts/release.ts`、`test/distribution-gate.test.ts`
 
 **给谁看**：要让 agent 用上 MCP 服务器工具的人（产品方、命令行使用者），和改 MCP 接线的人。假设已知 core 的 MCP 端口（[`AgentMcpPort`](../../../packages/core/src/mcp/port.ts#symbol=AgentMcpPort)）与 [工具独立成包](2026-11-15-tools-package.md) 定下的依赖方向。
 
@@ -29,6 +29,9 @@
 7. **三种形态什么时候连**：交互形态在 `echo.start()` 之后 `void mcp.connectAll()`，后台连，不挡第一屏。管道形态先连完再交 prompt，连不上的在 stderr 说一行（`[mcp] <名字> 没连上：…`），退出码不受影响；等待中 Ctrl-C 就不等了、不交 prompt。`--serve` 先连完再吃 inbox：`echo.start({ activation: "deferred" })` 只恢复、拿锁（叫醒方等的是锁，不被这段等待拖住），连完再 `echo.start()` 激活，那一下才开始消费 inbox。
 8. **连接上限管整段**：`connectTimeoutMs`（缺省 20 秒）从起进程、握手一直管到拉完工具清单。只管握手的话，握手成功、卡在 `tools/list` 的服务器会落到 SDK 的缺省 60 秒上。
 9. **stdio 服务器的 stderr 不直通终端**：直通会把服务器的日志打进 TUI 的画面。末尾 2000 个字符留着，连接失败与意外断开时拼进诊断与返回的错误里。
+10. **Bun 与 Node 都能用**（2026-12-09 补）：照 core 的做法发编译产物——`exports` 的 `bun` 支指源码，`types` / `import` / `default` 指 `dist/`，`prepack` 用 `tsconfig.build.json` 编出来。本包是 core 端口的实现，core 能在 Node 上用，接 MCP 的人也该能；源码里没有任何 Bun API。
+   - 0.14.0 发出时只给了 Bun：照 tools 的包模板写了「Requires Bun」（tools 用 `Bun.Glob` / `Bun.spawn`，是真约束；本包不是），Node 装上 import 不了。用户 2026-12-09 指出后改。
+   - 构建读 core 的 dist 类型（`customConditions: []`，不把 core 源码拉进编译），所以 core 得先 build。发布脚本的 `ORDER` 与分发门都先打 core 的包。
 
 ## Non-Goals
 
@@ -56,6 +59,7 @@
 ## 验收
 
 - [mcp 隔离消费](../../../test/distribution-gate.test.ts#test=mcp-隔离消费把-workspace-链接换成-tarball-之后它的-typecheck-与全套单测仍绿)：依赖恰好是 core 与 `@modelcontextprotocol/client`，换成 tarball 后 typecheck 与全套单测仍绿。
+- [Node 下真跑](../../../test/distribution-gate.test.ts#test=node装-core-mcp-的-tarball-走-exports-表-import-mcp-真-stdio-连一台-mcp-服务器调一次工具收摊)（决定第 10 条）：装 core 与 mcp 的 tarball，exports 表每条 `dist/` 路径都在，Node 经 exports 表 import、真 stdio 连一台服务器、调一次工具、收摊后进程自己退出。
 - [64 字符上限](../../../packages/mcp/test/mcp.test.ts#test=工具名夹在-64-个字符以内两家-api-的上限截断的缀哈希彼此仍不同)、[服务器名有歧义就拒](../../../packages/mcp/test/mcp.test.ts#test=服务器名换成工具名前缀后撞名含-或以-结尾创建端口时就拒说清是哪几台)与[缺省延迟](../../../packages/mcp/test/mcp.test.ts#test=连上工具注册成-mcptool缺省是延迟工具不上菜单toolsearch-取过才上状态-ready带-serverinfo)。
 - [经 `createEcho` 的整条路](../../../packages/mcp/test/mcp.test.ts#test=createecho-agent-mcp-statemcp-跟着连接变延迟工具经-toolsearch-取到后真被调用echostop-关掉连接)：`state.mcp` 跟着连接变，延迟工具经 `tool_search` 取到后真被调用，`echo.stop()` 关掉连接。
 - 设置：[读回与写回不丢](../../../packages/base/test/settings.test.ts#test=mcp-服务器2026-12-07stdio-与-http-两种可带-type手写进文件读得回切模型写回时整条不丢条目里认不出的键也留着)、[形状不对给口信](../../../packages/base/test/settings.test.ts#test=mcp-服务器形状不对口信点名哪一台哪里不对-空缺省不抛)。
