@@ -110,10 +110,8 @@ export const RECORD_TERMS: Readonly<Record<string, Term>> = {
   "model.generate": { zh: "模型生成", en: "model.generate", tone: "neutral", hint: "一次 provider 调用；span_end 带 stopReason / usage" },
   // content 档才有的逐条流式记录。页面把它们折进所属的 span（行尾 `+N`），正常不单独成行；
   // 登记在这里是因为它们**确实会落盘**，取消折叠或换个消费者就该念得出名字
-  "model.generate.delta": { zh: "流式增量", en: "model.generate.delta", tone: "neutral", hint: "一次生成里的一段增量；content 档才逐条记，metadata 档只做 span 聚合" },
   "model.usage": { zh: "用量", en: "model.usage", tone: "neutral", hint: "provider 回报的 token 数" },
   "tool.execute": { zh: "工具", en: "tool.execute", tone: "neutral", hint: "一次工具执行；isError 是工具结果的成败，不是 run 的" },
-  "tool.execute.progress": { zh: "工具进展", en: "tool.execute.progress", tone: "neutral", hint: "长工具执行中回报的中间进展；content 档才逐条记" },
   "context.compact": { zh: "上下文压缩", en: "context.compact", tone: "neutral", hint: "上下文被压缩——agent 忘掉了一部分" },
   "memory.mutation.committed": { zh: "记忆已写", en: "memory.mutation.committed", tone: "positive", hint: "create / replace / insert / delete / rename 成功落盘；indexOutcome 说索引重建结果" },
   "memory.mutation.rejected": { zh: "记忆拒写", en: "memory.mutation.rejected", tone: "caution", hint: "语义拒绝（越界 / 不存在 / 超预算），数据未变" },
@@ -421,7 +419,7 @@ export const INFERRED: Readonly<Record<"parallel" | "maybeRetry" | "viewDelta" |
   parallel: { zh: "同时在跑", en: "parallel · inferred", tone: "info", hint: "推算：同一轮里起止时间重叠的工具调用。账本没有批次字段" },
   maybeRetry: { zh: "可能是重试", en: "maybe retry · inferred", tone: "caution", hint: "推算：与上一次同名工具调用同名，且上一次出错。账本没有「这是上一次的重试」这个字段" },
   viewDelta: { zh: "相比上一次新增", en: "view delta · inferred", tone: "info", hint: "推算：对比相邻两次送模的视图。压缩会改写视图，那时对比不了" },
-  timeSplit: { zh: "时间拆分", en: "delta timing · inferred", tone: "info", hint: "推算：由流式增量的时刻与类型推出首个增量、思考、输出各占多久；只有 content 档逐条记增量" },
+  timeSplit: { zh: "时间拆分", en: "stream timing · inferred", tone: "info", hint: "推算：由生成结束那条带的流式汇总算出首个片段、思考、输出、工具参数各占多久（两档都有）；较早的账本没有汇总" },
 };
 
 /**

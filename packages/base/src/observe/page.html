@@ -192,6 +192,7 @@ table.plain th { color: var(--ink-3); font-weight: 600; }
 .mark { flex: none; font-size: var(--size-caption); color: var(--ink-3); white-space: nowrap; }
 .mark--caution { color: var(--warn); font-weight: 600; }
 .mark--critical { color: var(--bad); font-weight: 600; }
+a.mark--link { color: var(--accent-ink); font-weight: 600; }
 .c-dur { text-align: right; font-family: var(--font-mono); font-size: var(--size-ui); color: var(--ink-2); }
 .c-bar { position: relative; height: 100%; padding: 0 !important; background-image: repeating-linear-gradient(90deg, var(--line-soft) 0 1px, transparent 1px var(--tick)); }
 .wf-head .axis { background-image: repeating-linear-gradient(90deg, var(--line) 0 1px, transparent 1px var(--tick)); }
@@ -964,13 +965,8 @@ function buildRows(vm) {
       }
       case "model.generate": {
         const m = ensureModel(t);
-        if (t.kind === "span_start") m.gens.push({ start: t, end: null, deltas: [] });
-        else { const g = [...m.gens].reverse().find((x) => x.end === null); if (g) g.end = t; else m.gens.push({ start: t, end: t, deltas: [] }); }
-        continue;
-      }
-      case "model.generate.delta": {
-        const g = model ? [...model.gens].reverse().find((x) => x.end === null) : undefined;
-        if (g) g.deltas.push(t); else hidden.push(t);
+        if (t.kind === "span_start") m.gens.push({ start: t, end: null });
+        else { const g = [...m.gens].reverse().find((x) => x.end === null); if (g) g.end = t; else m.gens.push({ start: t, end: t }); }
         continue;
       }
       case "decision": {
@@ -1005,12 +1001,14 @@ function buildRows(vm) {
       case "tool.execute": {
         const r = toolRow(a.toolCallId, a.toolName, t);
         if (t.kind === "span_start") r.exec = { start: t, end: null };
-        else { if (r.exec === null) r.exec = { start: t, end: t }; else r.exec.end = t; r.isError = a.isError === true; r.crashed = a.crashed === true; r.spilled = a.spilled === true; }
+        else {
+          if (r.exec === null) r.exec = { start: t, end: t }; else r.exec.end = t;
+          r.isError = a.isError === true; r.crashed = a.crashed === true; r.spilled = a.spilled === true;
+          // 中间进展只在结束那条计了次数（2026-12-08 起不逐条成记录）
+          r.progress = typeof t.body?.progressUpdates === "number" ? t.body.progressUpdates : 0;
+        }
         continue;
       }
-      case "tool.execute.progress":
-        if (a.toolCallId && byToolCall.has(a.toolCallId)) { const r = byToolCall.get(a.toolCallId); r.items.push(t); r.progress += 1; } else hidden.push(t);
-        continue;
       case "permission.wait": {
         const r = toolRow(a.toolCallId, a.toolName, t);
         if (t.kind === "span_start") r.waits.push({ start: t, end: null });
@@ -1117,7 +1115,12 @@ function describe(r, ctx) {
     const firstTurn = ctx.turns[0];
     const toolsN = firstTurn ? attrsOf(firstTurn.start).toolCount : state?.body?.state?.agent?.tools?.length;
     r.rawName = "run.accepted";
-    r.title = `开始：prompt 组装 ${prompt ? attrsOf(prompt).sections ?? "?" : "?"} 段，工具菜单 ${toolsN ?? "?"} 个`;
+    // 没有 prompt.assembled 的 run（子 agent 的 system 不是这次装配拼的）照 run 头如实说 system 从哪来，不写问号
+    const src = vm.header.source;
+    const systemText = prompt
+      ? `prompt 组装 ${attrsOf(prompt).sections ?? "?"} 段`
+      : src.systemFrom === "given" ? "system 由派出它的模型给出" : src.systemFrom === "parent" ? "system 沿用父 run 的那份" : "没有 prompt 组装记录";
+    r.title = `开始：${systemText}，工具菜单 ${toolsN ?? "?"} 个`;
     r.rel = 0;
     r.dur = started ? relOf(started) : 0;
     r.durText = r.dur > 0 ? fmtMs(r.dur) : "";
@@ -1406,8 +1409,16 @@ function toggleRow(row) {
 }
 const goRow = (row) => { if (row) openRow(row, true); };
 
+/** 某次工具调用派出的子 run（子 agent）：按 run 头的 parentRunId + parentToolCallId 对上。run 级的「由谁引起」以 run 头为准。 */
+function childRunsOf(runId, toolCallId) {
+  if (!runId || !toolCallId) return [];
+  return (STATE.sessionRuns ?? []).filter((x) => x.header.source.parentRunId === runId && x.header.source.parentToolCallId === toolCallId);
+}
+
 function rowEl(row, total) {
   const pct = (ms) => `${Math.min(100, Math.max(0, (100 * ms) / total))}%`;
+  // 派出了子 run 的那次工具调用：行上直接给一个到子 run 的链接（详情里另有完整清单）
+  const kids = row.kind === "tool" ? childRunsOf(STATE.vm?.header?.runId, row.toolCallId) : [];
   const term = LEX.rowKinds[row.kind];
   const tagCls = row.tag === "bad" ? "tag tag--bad" : row.kind === "model" ? "tag tag--model" : row.kind === "tool" ? "tag tag--tool" : row.kind === "gap" ? "tag tag--gap" : "tag";
   const bar = el("span", { class: "c-bar", "aria-hidden": "true" });
@@ -1427,7 +1438,8 @@ function rowEl(row, total) {
       el("span", { class: tagCls, title: termTitle(term) }, term.zh),
       el("span", { class: "ttl", title: row.title, text: row.title }),
       row.snippet ? el("span", { class: "snip", title: row.snippet, text: row.snippet }) : null,
-      ...row.marks.map((mk) => el("span", { class: `mark${mk.tone ? ` mark--${mk.tone}` : ""}`, title: mk.title ?? "", text: mk.text }))),
+      ...row.marks.map((mk) => el("span", { class: `mark${mk.tone ? ` mark--${mk.tone}` : ""}`, title: mk.title ?? "", text: mk.text })),
+      ...kids.map((k) => link({ run: k.header.runId }, { class: "mark mark--link", title: `打开子 run ${k.header.runId}` }, "子 run ↗"))),
     el("span", { class: "c-dur", text: row.durText ?? "" }),
     bar);
 }
@@ -1566,7 +1578,7 @@ function overviewBlocks(row) {
       row.parallel ? ["同时在跑", [`∥ ${row.parallel.k}/${row.parallel.n} · 由起止时间推出 `, el("span", { class: "inferred", title: LEX.inferred.parallel.hint, text: "推算" })]] : null,
       row.exec ? ["参数", `${(sb.argsBytes ?? 0).toLocaleString()} B${sb.argsTruncated ? " · 超预算" : ""}${sb.paramsOmitted ? " · 放不进正文预算，没带" : ""}`] : null,
       row.exec?.end ? ["结果", `${(eb.resultChars ?? 0).toLocaleString()} 字${eb.resultTruncated ? " · 已按预算截断" : ""}${eb.images ? ` · ${eb.images} 张图` : ""}${eb.metadataOmitted ? " · metadata 放不进预算没带" : ""}`] : null,
-      row.progress ? ["进展", `${row.progress} 条`] : null,
+      row.progress ? ["中间进展", `回报了 ${row.progress} 次`] : null,
     ]));
     if (row.rejected) {
       const a = attrsOf(row.rejected);
@@ -1593,7 +1605,7 @@ function overviewBlocks(row) {
       out.push(blk(inferredTitle(LEX.inferred.maybeRetry),
         el("p", { class: "note note--caution" }, "依据：同一个工具名，且上一次同名调用出错了（", rowLink(row.maybeRetryOf, "上一次"), "）。账本里没有「这是重试」这个字段。参数对比在「输入与输出」。")));
     }
-    const kids = (STATE.sessionRuns ?? []).filter((x) => x.header.source.parentRunId === vm.header.runId && x.header.source.parentToolCallId === row.toolCallId);
+    const kids = childRunsOf(vm.header.runId, row.toolCallId);
     if (kids.length) {
       out.push(blk(`派出的子 run · ${kids.length}`, el("ul", { class: "plainlist" }, ...kids.map((k) => el("li", {},
         link({ run: k.header.runId }, { class: "mono" }, shortId(k.header.runId)), " ", statusPill(k.header.status, k.digest?.errorCode ?? null),
@@ -1654,27 +1666,31 @@ function overviewBlocks(row) {
   return out;
 }
 
-/** 模型调用的时间拆分：由流式增量的时刻与类型推出（推算，只有 content 档有逐条增量）。 */
+/**
+ * 模型调用的时间拆分：由生成结束那条带的流式汇总算出（2026-12-08 起两档都有）——第一个片段到达的时刻、
+ * 思考 / 回答 / 工具参数三类片段各自首末到达的时刻（epoch ms，减去 run 受理时刻换成时间线上的相对时刻）。
+ * 旧账本（汇总之前）没有这几个字段，拆不出来。
+ */
 function timeSplitBlk(g) {
   const title = inferredTitle(LEX.inferred.timeSplit);
   if (!g) return noteBlk(title, "没有生成记录。");
-  if (STATE.vm.header.capturePolicy !== "content") return noteBlk(title, "metadata 档不逐条记流式增量，拆不出来。");
-  if (g.deltas.length === 0) return noteBlk(title, "这次生成没有记下流式增量（provider 一次性返回），拆不出来。");
+  const b = g.end?.body ?? {};
+  if (typeof b.streamChunks !== "number") return noteBlk(title, "这条生成记录没有流式汇总（较早的账本），拆不出来。");
+  if (b.streamChunks === 0 || typeof b.firstChunkAt !== "number") return noteBlk(title, "这次生成没有收到流式片段（provider 一次性返回），拆不出来。");
   const base = relOf(g.start);
-  const span = (prefix) => {
-    const ds = g.deltas.filter((t) => String(attrsOf(t).deltaType ?? "").startsWith(prefix));
-    return ds.length ? { from: relOf(ds[0]) - base, to: relOf(ds[ds.length - 1]) - base } : null;
-  };
+  const rel = (ms) => ms - STATE.vm.header.acceptedAt - base;
+  const phases = b.streamPhases ?? {};
+  const span = (k) => (Array.isArray(phases[k]) ? { from: rel(phases[k][0]), to: rel(phases[k][1]) } : null);
   const th = span("thinking");
   const tx = span("text");
   const tc = span("toolcall");
   const fmtSpan = (s) => (s ? `${fmtMs(s.to - s.from)}（+${fmtMs(s.from)} 到 +${fmtMs(s.to)}）` : "没有");
   return kvBlk(title, [
-    ["首个增量", `+${fmtMs(relOf(g.deltas[0]) - base)}`, "从发出请求到第一段增量"],
+    ["首个片段", `+${fmtMs(rel(b.firstChunkAt))}`, "从发出请求到第一个流式片段"],
     ["思考", fmtSpan(th)],
     ["输出", fmtSpan(tx)],
     tc ? ["工具参数", fmtSpan(tc)] : null,
-    ["增量", `${g.deltas.length} 条`],
+    ["片段", `${b.streamChunks} 个`],
   ]);
 }
 
@@ -1940,7 +1956,7 @@ function fiberText(f) {
 }
 function thinkingText(b) {
   if (typeof b.thinking !== "string" || b.thinking === "") return undefined;
-  return b.thinkingTruncated ? `${b.thinking}\n…（摘要已按预算截断；完整思考在 model.generate.delta 的逐条记录里）` : b.thinking;
+  return b.thinkingTruncated ? `${b.thinking}\n…（摘要已按预算截断；完整内容另存成了正文 blob：这条记录 body 的 fullContent）` : b.thinking;
 }
 /* 通用行的正文字段拆成段落，并从 body 里拿掉，免得同一段正文出现两遍 */
 function contentSections(t, end) {
