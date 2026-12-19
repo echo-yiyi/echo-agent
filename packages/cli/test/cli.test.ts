@@ -300,7 +300,7 @@ test("parseArgs:不认识的一律 throw,不静默按缺省跑", () => {
 
 /* ─────────────────────────── 可执行文件本身 ─────────────────────────── */
 
-function spawnBin(args: string[], env: Record<string, string> = {}): { code: number; out: string; err: string } {
+function spawnBin(args: string[], env: Record<string, string> = {}): { code: number | null; out: string; err: string } {
   const r = Bun.spawnSync(["bun", BIN, ...args], {
     env: { ...process.env, ...env },
     stdin: new Blob([""]), // 立刻 EOF,免得 start 挂在等输入上
