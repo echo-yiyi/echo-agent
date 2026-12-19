@@ -82,6 +82,10 @@
       "bilingual": false
     },
     {
+      "path": "docs/design/generative-ui.md",
+      "bilingual": false
+    },
+    {
       "path": "docs/decisions/implemented/2026-08-31-tui-first-run-not-exit.md",
       "bilingual": false
     },
@@ -551,6 +555,10 @@
     },
     {
       "path": "docs/decisions/proposed/2026-11-03-observation-white-box.md",
+      "bilingual": false
+    },
+    {
+      "path": "docs/decisions/proposed/2026-12-19-generative-ui-in-echo.md",
       "bilingual": false
     },
     {
