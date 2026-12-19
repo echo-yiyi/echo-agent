@@ -1,0 +1,52 @@
+{
+  "name": "@echo-agent/genui",
+  "version": "0.15.0",
+  "license": "MIT",
+  "type": "module",
+  "description": "Echo's generative UI: compiles the restricted JSX a model writes into a platform-neutral card program and evaluates its expressions with an interpreter, never running the model's code as JavaScript.",
+  "devDependencies": {
+    "@types/bun": "latest",
+    "typescript": "^5.5.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepack": "bun run build",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test test"
+  },
+  "exports": {
+    "./compiler": {
+      "bun": "./src/compiler/index.ts",
+      "types": "./dist/compiler/index.d.ts",
+      "import": "./dist/compiler/index.js",
+      "default": "./dist/compiler/index.js"
+    },
+    "./runtime": {
+      "bun": "./src/runtime/index.ts",
+      "types": "./dist/runtime/index.d.ts",
+      "import": "./dist/runtime/index.js",
+      "default": "./dist/runtime/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "src",
+    "LICENSE",
+    "README.md"
+  ],
+  "keywords": [
+    "agent",
+    "ai-agent",
+    "llm",
+    "generative-ui",
+    "jsx"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/echo-yiyi/echo-agent.git",
+    "directory": "packages/genui"
+  },
+  "homepage": "https://github.com/echo-yiyi/echo-agent#readme",
+  "bugs": "https://github.com/echo-yiyi/echo-agent/issues"
+}

@@ -2,7 +2,7 @@
 
 > 读者：要在 Echo 上给产品加生成式 UI 的人（产品作者、客户端与壳的作者），以及实现本设计的 agent。假设已读 [扩展、装配与所有权](extensions.md) 和 [客户端视图投影](../decisions/implemented/2026-09-20-client-view-projection.md)，不再解释 extension、service、工具结果 metadata<br>
 > 范围：卡片源码格式、编译器、IR、受限表达式、数据来源、卡片写入与确认、模型工具；渲染只定边界，不定实现<br>
-> 状态：方向与细节全部已拍板（2026-12-19，见 [决策记录](../decisions/proposed/2026-12-19-generative-ui-in-echo.md)）；尚无实现
+> 状态：方向与细节全部已拍板（2026-12-19，见 [决策记录](../decisions/proposed/2026-12-19-generative-ui-in-echo.md)）；G1 已实现（[`packages/genui`](../../packages/genui/README.md)），G2–G5 未开始
 
 ## 导读
 
@@ -114,7 +114,7 @@ export default (
 
 ### 2.3 预算
 
-编译期超出即报错；运行期超出的节点显示占位。初值如下，实现时写成常量并有测试：
+编译期超出即报错；运行期超出的节点显示占位。初值如下，实现时写成常量并有测试（常量与「一步」怎么算见 [`LIMITS`](../../packages/genui/src/limits.ts#symbol=LIMITS)）：
 
 | 项 | 上限 |
 | --- | --- |

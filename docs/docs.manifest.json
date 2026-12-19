@@ -54,6 +54,10 @@
       "bilingual": false
     },
     {
+      "path": "packages/genui/README.md",
+      "bilingual": false
+    },
+    {
       "path": "packages/tui/README.md",
       "bilingual": false
     },
