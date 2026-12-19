@@ -1,0 +1,20 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "declaration": true,
+    "declarationMap": true,
+    "sourceMap": true,
+    "outDir": "dist",
+    "rootDir": "src",
+    "module": "NodeNext",
+    "moduleResolution": "nodenext",
+    "rewriteRelativeImportExtensions": true,
+    "customConditions": [],
+    // 编译器与解释器要进 React Native 与浏览器（设计 §1）：构建时只给 ES 标准库，
+    // 源码一碰 Bun、Node 或 DOM 的全局，build 当场红。
+    "types": [],
+    "lib": ["ES2022"]
+  },
+  "include": ["src"]
+}

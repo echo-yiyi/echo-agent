@@ -701,6 +701,69 @@ describe("Distribution Gate：打包产物能被真实消费", () => {
     },
     180_000,
   );
+  test(
+    "genui：tarball 零依赖；Node 与 Bun 都能经 exports 的两个子路径 import 编译器和解释器，编译并求值一张卡片",
+    () => {
+      // 编译器与解释器要进浏览器和 React Native（docs/design/generative-ui.md §1），所以包本身零依赖、
+      // 两个子路径各自可 import。Node 走 dist 支、Bun 走 src 支，两条都要真跑一次，不只是文件在。
+      const work = mkdtempSync(join(tmpdir(), "echo-dist-genui-"));
+      try {
+        const tgz = packWorkspace(work, "packages/genui", {});
+        const consumer = join(work, "genui-consumer");
+        mkdirSync(consumer, { recursive: true });
+        writeFileSync(
+          join(consumer, "package.json"),
+          JSON.stringify({ name: "dist-gate-genui-consumer", private: true, type: "module", dependencies: pinAll({ "@echo-agent/genui": tgz }) }),
+        );
+        const installed = sh(["bun", "install"], consumer);
+        expect([installed.ok, installed.out.slice(-400)]).toEqual([true, installed.out.slice(-400)]);
+
+        const pkgDir = join(consumer, "node_modules", "@echo-agent", "genui");
+        const manifest = JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf8")) as { dependencies?: Record<string, string> };
+        expect(manifest.dependencies ?? {}).toEqual({});
+        const { missing, checked } = distGaps(pkgDir);
+        expect(missing).toEqual([]);
+        expect(checked).toBeGreaterThan(0);
+        expect(readFileSync(join(pkgDir, "dist", "compiler", "index.d.ts"), "utf8")).toContain("compile");
+        expect(readFileSync(join(pkgDir, "dist", "runtime", "index.d.ts"), "utf8")).toContain("evaluateCard");
+
+        writeFileSync(
+          join(consumer, "run.mjs"),
+          [
+            'import { compile } from "@echo-agent/genui/compiler";',
+            'import { evaluateCard, resolveHandler } from "@echo-agent/genui/runtime";',
+            "",
+            "const source = [",
+            "  'const [servings, setServings] = state(2)',",
+            "  'export default (<Card><Slider value={servings} onChange={setServings} /><Text>{`Flour ${Math.round(servings * 125)} g`}</Text></Card>)',",
+            '].join("\\n");',
+            "const compiled = compile(source);",
+            "if (!compiled.ok) throw new Error(JSON.stringify(compiled.problems));",
+            "const input = { sources: {} };",
+            "const result = evaluateCard(compiled.program, input);",
+            "if (!result.ok) throw new Error(JSON.stringify(result.error));",
+            "const [card] = result.value;",
+            "const [slider, text] = card.children;",
+            "const effects = resolveHandler(compiled.program, input, slider.props.onChange, [3]);",
+            'const rejected = compile("export default <Card>{window.location}</Card>");',
+            "console.log(JSON.stringify({ text: text.children, effects, rejected: rejected.ok ? [] : rejected.problems.map((p) => p.code) }));",
+          ].join("\n"),
+        );
+        for (const runtime of ["node", "bun"]) {
+          const run = sh([runtime, "run.mjs"], consumer);
+          expect(run.ok, `${runtime} 下 genui 跑失败：\n${run.out}`).toBe(true);
+          const line = run.out.split("\n").filter(Boolean).at(-1) ?? "{}";
+          expect([runtime, JSON.parse(line)]).toEqual([
+            runtime,
+            { text: ["Flour 250 g"], effects: { ok: true, value: [{ do: "set", state: "servings", value: 3 }] }, rejected: ["E_UNDECLARED"] },
+          ]);
+        }
+      } finally {
+        rmSync(work, { recursive: true, force: true });
+      }
+    },
+    180_000,
+  );
   // 两个消费者。判据同形，理由见下面 coding 那条。
   // examples 是第三个：它们不是 workspace 成员，走的路不同，本门不覆盖。
   //

@@ -54,6 +54,10 @@
       "bilingual": false
     },
     {
+      "path": "packages/genui/README.md",
+      "bilingual": false
+    },
+    {
       "path": "packages/tui/README.md",
       "bilingual": false
     },
@@ -79,6 +83,10 @@
     },
     {
       "path": "docs/design/tui.md",
+      "bilingual": false
+    },
+    {
+      "path": "docs/design/generative-ui.md",
       "bilingual": false
     },
     {
@@ -551,6 +559,10 @@
     },
     {
       "path": "docs/decisions/proposed/2026-11-03-observation-white-box.md",
+      "bilingual": false
+    },
+    {
+      "path": "docs/decisions/proposed/2026-12-19-generative-ui-in-echo.md",
       "bilingual": false
     },
     {
