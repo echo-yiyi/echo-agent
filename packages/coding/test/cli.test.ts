@@ -69,7 +69,7 @@ test("开着沙箱、关掉安全分类器：越出沙箱的那一条改问人�
 
 /* ─────────────────────────── 可执行文件本身 ─────────────────────────── */
 
-function spawnBin(args: string[], env: Record<string, string> = {}): { code: number; out: string; err: string } {
+function spawnBin(args: string[], env: Record<string, string> = {}): { code: number | null; out: string; err: string } {
   const r = Bun.spawnSync(["bun", BIN, ...args], {
     env: { ...process.env, ...env },
     stdin: new Blob([""]), // 立刻 EOF，免得管道形态挂在等输入上
