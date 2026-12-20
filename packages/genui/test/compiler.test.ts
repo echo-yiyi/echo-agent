@@ -1,17 +1,19 @@
-// 编译器的判据（设计 docs/design/generative-ui.md §12 G1）：§2.1 每类写法都有通过夹具，§2.2 每种写法
-// 都有拒绝夹具且报错码固定，超预算报错。报错码是契约；报错文字给模型看，只断言关键词。
+// 编译器的判据（设计 docs/design/generative-ui.md §12 G1、G2）：§2.1 每类写法都有通过夹具，§2.2 每种写法
+// 都有拒绝夹具且报错码固定，超预算报错；给了产品声明时按 §3、§5、§6.1 查组件、属性、出处、来源种类与能力。
+// 报错码是契约；报错文字给模型看，只断言关键词。
 
 import { describe, expect, test } from "bun:test";
 import { compile, LIMITS, PROBLEM_CODES, type CardProgram, type Expr, type Problem, type ProblemCode } from "../src/compiler/index.ts";
+import { checkDeclarations, validateValue, type CardDeclarations } from "../src/declarations.ts";
 
-function ok(source: string): CardProgram {
-  const r = compile(source);
+function ok(source: string, declarations?: CardDeclarations): CardProgram {
+  const r = compile(source, declarations);
   if (!r.ok) throw new Error(`应编译通过，却报了：${JSON.stringify(r.problems, null, 2)}`);
   return r.program;
 }
 
-function problems(source: string): readonly Problem[] {
-  const r = compile(source);
+function problems(source: string, declarations?: CardDeclarations): readonly Problem[] {
+  const r = compile(source, declarations);
   if (r.ok) throw new Error("应编译失败，却通过了");
   return r.problems;
 }
@@ -19,8 +21,8 @@ function problems(source: string): readonly Problem[] {
 /** 拒绝夹具出现过的报错码：最后核对每个码都有夹具。 */
 const covered = new Set<ProblemCode>();
 
-function rejects(source: string, code: ProblemCode): Problem {
-  const all = problems(source);
+function rejects(source: string, code: ProblemCode, declarations?: CardDeclarations): Problem {
+  const all = problems(source, declarations);
   covered.add(code);
   expect(all.map((p) => p.code)).toContain(code);
   return all.find((p) => p.code === code)!;
@@ -388,6 +390,172 @@ describe("§2.3 预算", () => {
     rejects(longChain, "E_LIMIT_DEPTH");
     const deepParens = `const a = ${"(".repeat(5000)}1${")".repeat(5000)}\nexport default <Card />`;
     rejects(deepParens, "E_LIMIT_DEPTH");
+  });
+});
+
+
+/** 一一式的小目录：读数只接受数据来源，列表只收行，按钮有 onPress，步进器有 onChange(value)。 */
+const DECLARATIONS: CardDeclarations = {
+  catalog: {
+    id: "test.cards",
+    version: 2,
+    components: [
+      { name: "Card", description: "A card.", props: { title: { schema: { type: "string" } } }, children: "any" },
+      { name: "Text", description: "Text.", props: { tone: { schema: { enum: ["plain", "muted"] } } }, children: "any" },
+      {
+        name: "Metric",
+        description: "A measured number.",
+        props: { label: { schema: { type: "string" }, required: true }, value: { required: true, accepts: ["source"] }, unit: { schema: { type: "string" } } },
+        children: "none",
+      },
+      { name: "List", description: "Rows.", children: ["Row"] },
+      { name: "Row", description: "A row.", props: { label: { schema: { type: "string" } } }, children: "any" },
+      { name: "Button", description: "A button.", props: { label: { schema: { type: "string" }, required: true } }, children: "none", events: { onPress: {} } },
+      {
+        name: "Stepper",
+        description: "A number stepper.",
+        props: { value: { schema: { type: "number" }, accepts: ["input", "literal"] }, max: { schema: { type: "integer" } } },
+        children: "none",
+        events: { onChange: { params: [{ name: "value", schema: { type: "number" } }] } },
+      },
+      {
+        name: "Compare",
+        description: "Compares two things; every row cites a source.",
+        props: { rows: { schema: { type: "array" } } },
+        children: "none",
+        check: (el, ctx) => (el.props.rows?.k === "ref" && ctx.sources[(el.props.rows as { name: string }).name] !== undefined ? [] : ["<Compare rows> must be a source so every row has a citation."]),
+      },
+    ],
+  },
+  sources: [
+    { kind: "record", description: "One record.", params: { type: "object", properties: { id: { type: "string" } }, required: ["id"], additionalProperties: false } },
+    { kind: "list", description: "Records.", params: { type: "object", properties: { limit: { type: "integer" } } } },
+  ],
+  capabilities: [{ name: "record.open", description: "Open a record.", input: { type: "object" }, confirm: "none" }],
+};
+
+const FEED = `const feed = source("record", { id: "6f1c" })\nconst feeds = source("list", { limit: 5 })\nconst [servings, setServings] = state(2)\n`;
+const okD = (body: string, declarations = ""): CardProgram => ok(card(body, FEED + declarations), DECLARATIONS);
+const rejectsD = (body: string, code: ProblemCode, declarations = ""): Problem => rejects(card(body, FEED + declarations), code, DECLARATIONS);
+
+describe("§3、§5、§6.1 按产品声明检查（G2）", () => {
+  test("通过：目录里的组件与属性、数据来源进只接受来源的属性、目录里的事件、注册过的能力", () => {
+    const p = okD(
+      `<Metric label="Last feed" value={feed.volumeMl} unit="ml" />
+       <List>{feeds.items.map(f => <Row label="Feed"><Metric label="Amount" value={f.volumeMl} /></Row>)}</List>
+       <Stepper value={servings} max={6} onChange={setServings} />
+       <Button label="Open" onPress={() => invoke("record.open", { id: feed.id })} />
+       <Compare rows={feeds} />`,
+      "const latest = feed.volumeMl\n",
+    );
+    expect(p.catalog).toEqual({ id: "test.cards", version: 2 });
+  });
+
+  test("不给声明时只查语法：没有 catalog 字段，未知组件照样通过", () => {
+    const p = ok(card("<Anything foo={1} />"));
+    expect(p.catalog).toBeUndefined();
+  });
+
+  test("E_COMPONENT：目录里没有的组件，报错里列出可用组件", () => {
+    expect(rejectsD("<Chart />", "E_COMPONENT").message).toContain("Available components: Card, Text, Metric");
+  });
+
+  test("E_COMPONENT：子节点不合要求——不收子节点、名单外的组件、文字；map 回调里的组件也查", () => {
+    expect(rejectsD(`<Metric label="a" value={feed.v}>x</Metric>`, "E_COMPONENT").message).toContain("takes no children");
+    expect(rejectsD(`<List><Text>hi</Text></List>`, "E_COMPONENT").message).toContain("cannot contain <Text>");
+    expect(rejectsD(`<List>hi</List>`, "E_COMPONENT").message).toContain("cannot contain text");
+    expect(rejectsD(`<List>{feeds.items.map(f => <Text>{f.v}</Text>)}</List>`, "E_COMPONENT").message).toContain("cannot contain <Text>");
+    rejectsD(`<List>{row}</List>`, "E_COMPONENT", "const row = <Text>x</Text>\n");
+    okD(`<List>{row}{servings > 1 ? <Row /> : null}</List>`, "const row = <Row />\n");
+    okD(`<List> <Row /> </List>`);
+    rejectsD(`<List>{null ?? <Text>x</Text>}</List>`, "E_COMPONENT");
+  });
+
+  test("E_PROP：未知属性、缺必填属性、字面量不合类型或枚举", () => {
+    expect(rejectsD(`<Metric label="a" value={feed.v} color="red" />`, "E_PROP").message).toContain('no prop "color"');
+    expect(rejectsD(`<Metric value={feed.v} />`, "E_PROP").message).toContain('needs the prop "label"');
+    expect(rejectsD(`<Metric label={3} value={feed.v} />`, "E_PROP").message).toContain("`label` must be a string");
+    expect(rejectsD(`<Stepper max={2.5} />`, "E_PROP").message).toContain("must be an integer");
+    expect(rejectsD(`<Text tone="loud">x</Text>`, "E_PROP").message).toContain('must be one of "plain", "muted"');
+    okD(`<Stepper max={-1} />`);
+  });
+
+  test("事件按目录认：目录外的 on 开头属性不是事件，给箭头函数报位置错", () => {
+    expect(rejectsD(`<Button label="a" onLongPress={() => reply("x")} />`, "E_FUNCTION_PLACEMENT").message).toContain("not an event of <Button>");
+  });
+
+  test("E_PROVENANCE：字面量写进只接受来源的属性（G2 判据），界面状态、混入字面量的运算也拒", () => {
+    expect(rejectsD(`<Metric label="a" value={120} />`, "E_PROVENANCE").message).toContain("Read the value from a source");
+    rejectsD(`<Metric label="a" value={servings} />`, "E_PROVENANCE");
+    rejectsD(`<Metric label="a" value={feed.volumeMl * 2} />`, "E_PROVENANCE");
+    rejectsD(`<Metric label="a" value={\`\${feed.volumeMl} ml\`} />`, "E_PROVENANCE");
+    rejectsD(`<Metric label="a" value={fake} />`, "E_PROVENANCE", "const fake = 120\n");
+    rejectsD(`<Button label="a" onPress={() => reply("x")} />{[1, 2].map(n => <Metric label="a" value={n} />)}`, "E_PROVENANCE");
+    // 字面实现 §5.2「运算结果取各操作数的并集」：下标与三元的条件也算操作数
+    rejectsD(`<Metric label="a" value={feeds.items[0].volumeMl} />`, "E_PROVENANCE");
+    rejectsD(`<Metric label="a" value={servings > 1 ? feed.a : feed.b} />`, "E_PROVENANCE");
+    okD(`<Metric label="a" value={feed.a ?? feed.b} />`);
+  });
+
+  test("E_SOURCE：来源种类没声明、参数不合它的 schema", () => {
+    expect(rejects(card("", `const x = source("weather", {})`), "E_SOURCE", DECLARATIONS).message).toContain("Declared kinds: record, list");
+    expect(rejects(card("", `const x = source("record", {})`), "E_SOURCE", DECLARATIONS).message).toContain("`id` is required");
+    expect(rejects(card("", `const x = source("record", { id: 1, extra: true })`), "E_SOURCE", DECLARATIONS).message).toContain("`id` must be a string");
+  });
+
+  test("E_CAPABILITY：invoke 了没注册的能力（G2 判据）", () => {
+    expect(rejectsD(`<Button label="a" onPress={() => invoke("record.delete", { id: feed.id })} />`, "E_CAPABILITY").message).toContain("Declared capabilities: record.open");
+  });
+
+  test("E_CHECK：产品的 check 拿到编译后的节点与已声明的来源，报的问题原样交给模型", () => {
+    expect(rejectsD(`<Compare rows={[1, 2]} />`, "E_CHECK").message).toBe("<Compare rows> must be a source so every row has a citation.");
+  });
+
+  test("产品 check 抛出的异常不算模型的错：原样抛给调用方", () => {
+    const broken: CardDeclarations = {
+      ...DECLARATIONS,
+      catalog: { ...DECLARATIONS.catalog, components: [{ name: "Card", description: "", children: "any", check: () => { throw new Error("bug"); } }] },
+    };
+    expect(() => compile(card(""), broken)).toThrow("bug");
+  });
+});
+
+describe("声明本身的检查与值校验", () => {
+  test("checkDeclarations：合法的声明没有问题", () => {
+    expect(checkDeclarations(DECLARATIONS)).toEqual([]);
+  });
+
+  test("checkDeclarations：重名、名字不合法、名单指向未声明组件、未知出处、确认级别不对", () => {
+    const out = checkDeclarations({
+      catalog: {
+        id: "",
+        version: 0,
+        components: [
+          { name: "card", description: "", children: "any" },
+          { name: "A", description: "", children: ["Nope"], props: { x: { accepts: ["model" as "literal"] } } },
+          { name: "A", description: "", children: "none", props: { onTap: {} }, events: { onTap: {} } },
+        ],
+      },
+      sources: [{ kind: "k", description: "", params: {} }, { kind: "k", description: "", params: {} }],
+      capabilities: [{ name: "c", description: "", input: {}, confirm: "maybe" as "none" }],
+    });
+    expect(out.join("\n")).toContain("id 不能为空");
+    expect(out.join("\n")).toContain("version 必须是正整数");
+    expect(out.join("\n")).toContain('组件名 "card" 不合法');
+    expect(out.join("\n")).toContain('组件 "A" 声明了两次');
+    expect(out.join("\n")).toContain('未声明的组件 "Nope"');
+    expect(out.join("\n")).toContain('未知出处 "model"');
+    expect(out.join("\n")).toContain('"onTap" 既是属性又是事件');
+    expect(out.join("\n")).toContain('来源种类 "k" 声明了两次');
+    expect(out.join("\n")).toContain("confirm 必须是");
+  });
+
+  test("validateValue：类型、枚举、数组元素、必填与未知字段，报错带路径", () => {
+    expect(validateValue({ a: [1, "x"] }, { type: "object", properties: { a: { type: "array", items: { type: "number" } } } }, "")).toEqual(["`a[1]` must be a number."]);
+    expect(validateValue({ b: 1 }, { type: "object", required: ["a"], additionalProperties: false }, "p")).toEqual(["`p.a` is required.", "`p.b` is not a known field. Known fields: none."]);
+    expect(validateValue(null, { type: "null" }, "x")).toEqual([]);
+    expect(validateValue(Number.NaN, { type: "number" }, "x")).toEqual(["`x` must be a number."]);
+    expect(validateValue({ k: [1] }, { enum: [{ k: [1] }] }, "x")).toEqual([]);
   });
 });
 

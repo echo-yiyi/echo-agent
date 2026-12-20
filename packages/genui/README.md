@@ -10,10 +10,10 @@ JavaScript sandbox.
 > The package ships compiled JavaScript with type declarations, and Bun resolves the TypeScript
 > source.
 
-> **Status: `0.x`, first batch.** The package has the parser, the compiler, the card program
-> format and the expression interpreter. Component catalogs, data source kinds, capabilities, the
-> model tool and the runtime core that applies actions come in later releases. Until `1.0`, a
-> minor version may contain breaking changes.
+> **Status: `0.x`.** The package has the parser, the compiler, the card program format, the
+> expression interpreter, and the declarations a product checks cards against: its component
+> catalog, data source kinds and capabilities. The model tool and the runtime core that applies
+> actions come in later releases. Until `1.0`, a minor version may contain breaking changes.
 
 ## Card source
 
@@ -79,3 +79,48 @@ them.
 | Steps in one evaluation | 10,000 | `evaluateCard()`, `resolveHandler()` |
 
 A step is one expression evaluated, one array item visited, or 100 characters of string built.
+
+## Product declarations
+
+A product declares what its cards may use, and `compile(source, declarations)` checks the card
+against it. Without declarations, `compile()` checks syntax and names only.
+
+```text
+import { checkDeclarations, compile, type CardDeclarations } from "@echo-agent/genui/compiler";
+
+const declarations: CardDeclarations = {
+  catalog: {
+    id: "acme.cards",
+    version: 1,
+    components: [
+      { name: "Card", description: "A card.", children: "any" },
+      {
+        name: "Metric",
+        description: "A measured number.",
+        props: { value: { required: true, accepts: ["source"] }, unit: { schema: { type: "string" } } },
+        children: "none",
+      },
+      { name: "Button", description: "A button.", props: { label: { schema: { type: "string" } } }, children: "none", events: { onPress: {} } },
+    ],
+  },
+  sources: [{ kind: "record", description: "One record.", params: { type: "object", required: ["id"] } }],
+  capabilities: [{ name: "record.open", description: "Open a record.", input: { type: "object" }, confirm: "none" }],
+};
+
+checkDeclarations(declarations); // [] when the declarations themselves are consistent
+```
+
+- **Components.** A card can use only catalog components and their declared props. With a catalog,
+  a component's event props are the ones its `events` lists. `children` is `"none"`, `"any"` or a
+  list of component names. A prop's `schema` is a JSON Schema subset (`type`, `enum`, `items`,
+  `properties`, `required`, `additionalProperties`); `compile()` checks literal values against it.
+- **Provenance.** Every value comes from a data source (`source`), from UI state or an event
+  (`input`), or from the card text itself (`literal`). An operation's result carries the provenance
+  of all its operands, including an index and a condition. A prop that `accepts: ["source"]`
+  rejects `value={120}` and `value={feed.volumeMl + 20}`, so the model cannot write a measured
+  number itself.
+- **Data sources and capabilities.** `source(kind, params)` must use a declared kind, and its
+  parameters must match the kind's schema. `invoke(name, input)` must name a declared capability.
+- **Product checks.** A component's optional `check(element, context)` returns English problems for
+  the model. If `check` throws, `compile()` throws: that is a product bug, not a card problem.
+- The compiled program records the catalog's `id` and `version`.

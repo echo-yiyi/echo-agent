@@ -80,6 +80,8 @@ export interface StateDeclaration {
 export interface CardProgram {
   readonly format: typeof IR_FORMAT;
   readonly version: typeof IR_VERSION;
+  /** 按哪份组件目录编译的（设计 §3）：渲染端不认识这个 id 或版本就只显示替代文字。只按语法编译时没有。 */
+  readonly catalog?: { readonly id: string; readonly version: number };
   readonly sources: { readonly [name: string]: SourceDeclaration };
   readonly state: { readonly [name: string]: StateDeclaration };
   readonly bindings: { readonly [name: string]: Expr };

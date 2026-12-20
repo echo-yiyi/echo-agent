@@ -4,14 +4,17 @@
 // 函数调用白名单、声明形状、禁用属性名，以及预算（长度、组件数、嵌套深度）。
 // 一处问题不中断检查，最多攒 MAX_PROBLEMS 条一起交给模型改。
 //
-// 本批（G1）还没有组件目录：只认「组件名首字母大写」，事件属性按 React 的习惯认
-//（`on` 加大写字母，如 onPress、onChange）。目录、来源种类与能力的注册检查随 G2 加。
+// 给了产品的声明（G2）时，再按组件目录查组件、属性、事件、子节点、出处与产品的 `check`，按来源种类查
+// `source()` 的参数，按能力清单查 `invoke`。没给声明时只查语法与名字：组件名首字母大写即可，
+// 事件属性按 React 的习惯认（`on` 加大写字母）。
 
-import { FORBIDDEN_PROPERTIES, IR_FORMAT, IR_VERSION, type CardProgram, type EffectExpr, type Expr, type Handler, type JsonValue, type MathFunction, type SourceDeclaration, type StateDeclaration } from "../ir.ts";
+import { validateValue, type CapabilityDeclaration, type CardDeclarations, type ComponentDeclaration, type SourceKindDeclaration } from "../declarations.ts";
+import { FORBIDDEN_PROPERTIES, IR_FORMAT, IR_VERSION, type CardProgram, type EffectExpr, type ElementExpr, type Expr, type Handler, type JsonValue, type MathFunction, type SourceDeclaration, type StateDeclaration } from "../ir.ts";
 import { LIMITS } from "../limits.ts";
 import type * as Ast from "./ast.ts";
 import { CompileFailure, positionOf, type Problem, type ProblemCode } from "./errors.ts";
 import { parse } from "./parser.ts";
+import { INPUT, LITERAL, provenanceMask, provenanceNames, provenanceOf, SOURCE } from "./provenance.ts";
 
 export type CompileResult = { readonly ok: true; readonly program: CardProgram } | { readonly ok: false; readonly problems: readonly Problem[] };
 
@@ -31,22 +34,94 @@ const PLACEHOLDER: Expr = { k: "lit", v: null };
 
 const ALLOWED_CALLS = "Only Math.round, Math.floor, Math.ceil, Math.min, Math.max, Math.abs and the array methods .map, .filter, .slice and .join can be called.";
 
+/** 顶层名字。`prov` 是它的出处（位表示，见 provenance.ts）。 */
 type TopName =
-  | { readonly kind: "source" | "binding"; readonly chain: number }
-  | { readonly kind: "state"; readonly chain: number }
+  | { readonly kind: "source" | "binding" | "state"; readonly chain: number; readonly prov: number }
   | { readonly kind: "setter"; readonly state: string };
+
+/** 产品声明按名字建好索引。 */
+interface Index {
+  readonly declarations: CardDeclarations;
+  readonly components: ReadonlyMap<string, ComponentDeclaration>;
+  readonly sources: ReadonlyMap<string, SourceKindDeclaration>;
+  readonly capabilities: ReadonlyMap<string, CapabilityDeclaration>;
+}
+
+function indexOf(d: CardDeclarations): Index {
+  return {
+    declarations: d,
+    components: new Map(d.catalog.components.map((c) => [c.name, c])),
+    sources: new Map(d.sources.map((s) => [s.kind, s])),
+    capabilities: new Map(d.capabilities.map((c) => [c.name, c])),
+  };
+}
+
+/** 列名字给模型看：太多时只列前面一些。 */
+function listNames(names: Iterable<string>): string {
+  const all = [...names];
+  if (all.length === 0) return "none";
+  return all.length <= 30 ? all.join(", ") : `${all.slice(0, 30).join(", ")} and ${all.length - 30} more`;
+}
+
+/** 字面量与由字面量组成的数组、对象：编译期就知道值，能按 schema 查。 */
+function staticValue(e: Expr): { readonly value: JsonValue } | undefined {
+  switch (e.k) {
+    case "lit":
+      return { value: e.v };
+    case "unary":
+      if ((e.op === "-" || e.op === "+") && e.arg.k === "lit" && typeof e.arg.v === "number") return { value: e.op === "-" ? -e.arg.v : e.arg.v };
+      return undefined;
+    case "arr": {
+      const items: JsonValue[] = [];
+      for (const x of e.items) {
+        const v = staticValue(x);
+        if (v === undefined) return undefined;
+        items.push(v.value);
+      }
+      return { value: items };
+    }
+    case "obj": {
+      const out: Record<string, JsonValue> = {};
+      for (const [k, x] of e.entries) {
+        const v = staticValue(x);
+        if (v === undefined) return undefined;
+        out[k] = v.value;
+      }
+      return { value: out };
+    }
+    default:
+      return undefined;
+  }
+}
+
+/** 子节点里的文字（与组件名区分）。 */
+const TEXT = Symbol("text");
+
+const PROVENANCE_WORDS: Readonly<Record<string, string>> = {
+  source: "data read from a source",
+  input: "UI state the user changes",
+  literal: "values written in the card",
+};
 
 class Compiler {
   readonly problems: Problem[] = [];
   private readonly seen = new Set<string>();
   private readonly top = new Map<string, TopName>();
-  /** 回调与事件处理的参数，内层在后。 */
-  private readonly locals: (readonly string[])[] = [];
+  /** 回调与事件处理的参数及其出处，内层在后。 */
+  private readonly locals: ReadonlyMap<string, number>[] = [];
   /** 正在编译的那条声明引用到的顶层 const 与界面状态，用来算引用链深度。 */
   private deps = new Set<string>();
   private nodes = 0;
+  private readonly sources: Record<string, SourceDeclaration> = {};
+  private readonly bindings: Record<string, Expr> = {};
+  private readonly index: Index | undefined;
 
-  constructor(private readonly src: string) {}
+  constructor(
+    private readonly src: string,
+    declarations?: CardDeclarations,
+  ) {
+    this.index = declarations === undefined ? undefined : indexOf(declarations);
+  }
 
   report(code: ProblemCode, message: string, at: number): void {
     const key = `${code}\u0000${message}`;
@@ -58,7 +133,7 @@ class Compiler {
   /* ───────── 名字 ───────── */
 
   private isLocal(name: string): boolean {
-    return this.locals.some((frame) => frame.includes(name));
+    return this.locals.some((frame) => frame.has(name));
   }
 
   /** 顶层名字；被回调或事件处理的参数遮住时不算。 */
@@ -100,14 +175,24 @@ class Compiler {
     return names;
   }
 
-  private withLocals<T>(names: readonly string[], run: () => T): T {
-    this.locals.push(names);
+  private withLocals<T>(frame: ReadonlyMap<string, number>, run: () => T): T {
+    this.locals.push(frame);
     try {
       return run();
     } finally {
       this.locals.pop();
     }
   }
+
+  /** 名字的出处：先找回调与事件处理的参数，再找顶层。 */
+  private readonly resolveProv = (name: string): number => {
+    for (let i = this.locals.length - 1; i >= 0; i--) {
+      const p = this.locals[i]!.get(name);
+      if (p !== undefined) return p;
+    }
+    const t = this.top.get(name);
+    return t !== undefined && t.kind !== "setter" ? t.prov : LITERAL;
+  };
 
   private undeclared(name: string, at: number): void {
     const hint = name === "undefined" ? " Use null for a missing value." : "";
@@ -136,9 +221,8 @@ class Compiler {
   /* ───────── 顶层 ───────── */
 
   program(ast: Ast.Program): CardProgram {
-    const sources: Record<string, SourceDeclaration> = {};
+    const { sources, bindings } = this;
     const state: Record<string, StateDeclaration> = {};
-    const bindings: Record<string, Expr> = {};
     let root: Expr | undefined;
     const last = ast.body.length - 1;
 
@@ -166,7 +250,10 @@ class Compiler {
     });
 
     if (root === undefined) this.report("E_EXPORT", "The card must end with export default and its JSX, such as export default (<Card>...</Card>).", this.src.length);
-    return { format: IR_FORMAT, version: IR_VERSION, sources, state, bindings, root: root ?? PLACEHOLDER };
+    const program: CardProgram = { format: IR_FORMAT, version: IR_VERSION, sources, state, bindings, root: root ?? PLACEHOLDER };
+    if (this.index === undefined) return program;
+    const { id, version } = this.index.declarations.catalog;
+    return { ...program, catalog: { id, version } };
   }
 
   /** 引用链深度：本条声明 1 层，加上它引用的顶层 const / 界面状态里最深的那条。 */
@@ -215,7 +302,7 @@ class Compiler {
         return;
       }
       if (!this.declarable(value.name, value.at) || !this.declarable(setter.name, setter.at)) return;
-      this.top.set(value.name, { kind: "state", chain });
+      this.top.set(value.name, { kind: "state", chain, prov: INPUT });
       this.top.set(setter.name, { kind: "setter", state: value.name });
       state[value.name] = { setter: setter.name, initial };
       return;
@@ -225,7 +312,7 @@ class Compiler {
     if (callee === "source" && call !== undefined) {
       const declaration = this.source(call);
       if (declaration && this.declarable(name, target.at)) {
-        this.top.set(name, { kind: "source", chain: 0 });
+        this.top.set(name, { kind: "source", chain: 0, prov: SOURCE });
         sources[name] = declaration;
       }
       return;
@@ -237,7 +324,7 @@ class Compiler {
     const value = this.expr(init, 1);
     const chain = this.chainDepth(stmt.at);
     if (this.declarable(name, target.at)) {
-      this.top.set(name, { kind: "binding", chain });
+      this.top.set(name, { kind: "binding", chain, prov: provenanceOf(value, this.resolveProv) });
       bindings[name] = value;
     }
   }
@@ -259,7 +346,18 @@ class Compiler {
       return undefined;
     }
     const params = this.json(paramsArg);
-    return params === undefined ? undefined : { kind, params };
+    if (params === undefined) return undefined;
+    if (this.index !== undefined) {
+      const declared = this.index.sources.get(kind);
+      if (declared === undefined) {
+        this.report("E_SOURCE", `Unknown source kind "${kind}". Declared kinds: ${listNames(this.index.sources.keys())}.`, kindArg.at);
+        return undefined;
+      }
+      const problems = validateValue(params, declared.params, "");
+      for (const p of problems) this.report("E_SOURCE", `source("${kind}") parameters: ${p}`, paramsArg.at);
+      if (problems.length > 0) return undefined;
+    }
+    return { kind, params };
   }
 
   /** `source()` 的参数只能是字面量：字符串、数字、布尔、null，以及由它们组成的数组和对象。 */
@@ -431,7 +529,9 @@ class Compiler {
       }
       const params = this.params(fn.params, 2, `The .${method} callback`, fn.at);
       const obj = this.expr(callee.object, d);
-      const body = this.withLocals(params, () => this.expr(fn.body as Ast.Expression, d + 1));
+      // 回调参数（元素与下标）的出处取数组的出处
+      const receiver = provenanceOf(obj, this.resolveProv);
+      const body = this.withLocals(new Map(params.map((p) => [p, receiver])), () => this.expr(fn.body as Ast.Expression, d + 1));
       return { k: "iter", name: method, obj, params, body, opt: callee.optional };
     }
     if (method === "slice" || method === "join") {
@@ -466,18 +566,128 @@ class Compiler {
     });
     if (e.type === "JSXFragment") return { k: "frag", children };
 
+    const component = this.index?.components.get(e.name);
+    if (this.index !== undefined && component === undefined) {
+      this.report("E_COMPONENT", `<${e.name}> is not an available component. Available components: ${listNames(this.index.components.keys())}.`, e.at);
+    }
     const props: Record<string, Expr | Handler> = {};
     for (const a of e.attributes) {
       if (FORBIDDEN_PROPERTIES.has(a.name)) {
         this.report("E_JSX", `"${a.name}" cannot be used as an attribute name.`, a.at);
         continue;
       }
-      if (EVENT_PROP.test(a.name)) props[a.name] = this.handler(a, d);
+      const isEvent = component !== undefined ? Object.prototype.hasOwnProperty.call(component.events ?? {}, a.name) : EVENT_PROP.test(a.name);
+      if (isEvent) props[a.name] = this.handler(a, d);
       else if (a.value.type === "Arrow") {
-        this.report("E_FUNCTION_PLACEMENT", `Arrow functions are only allowed in event props such as onPress; "${a.name}" is not an event.`, a.value.at);
-      } else props[a.name] = this.expr(a.value, d);
+        this.report("E_FUNCTION_PLACEMENT", `Arrow functions are only allowed in event props such as onPress; "${a.name}" is not an event${component === undefined ? "" : ` of <${e.name}>`}.`, a.value.at);
+      } else {
+        const value = this.expr(a.value, d);
+        props[a.name] = value;
+        if (component !== undefined) this.prop(component, a.name, value, a.at);
+      }
     }
-    return { k: "el", name: e.name, props, children };
+    const element: ElementExpr = { k: "el", name: e.name, props, children };
+    if (component !== undefined) this.component(component, element, e.at);
+    return element;
+  }
+
+  /** 属性对不对得上组件的声明：在不在、字面量的类型、出处。 */
+  private prop(component: ComponentDeclaration, name: string, value: Expr, at: number): void {
+    const declared = component.props?.[name];
+    if (declared === undefined || !Object.prototype.hasOwnProperty.call(component.props, name)) {
+      const props = Object.keys(component.props ?? {});
+      const events = Object.keys(component.events ?? {});
+      this.report(
+        "E_PROP",
+        `<${component.name}> has no prop "${name}". Props: ${listNames(props)}${events.length > 0 ? `; events: ${listNames(events)}` : ""}.`,
+        at,
+      );
+      return;
+    }
+    const fixed = declared.schema === undefined ? undefined : staticValue(value);
+    if (fixed !== undefined) {
+      for (const p of validateValue(fixed.value, declared.schema!, name)) this.report("E_PROP", `<${component.name}>: ${p}`, at);
+    }
+    if (declared.accepts === undefined) return;
+    const extra = provenanceOf(value, this.resolveProv) & ~provenanceMask(declared.accepts);
+    if (extra !== 0) {
+      const accepted = declared.accepts.map((x) => PROVENANCE_WORDS[x]).join(" or ");
+      const got = provenanceNames(extra).map((x) => PROVENANCE_WORDS[x]).join(" and ");
+      this.report(
+        "E_PROVENANCE",
+        `<${component.name} ${name}> only accepts ${accepted || "nothing"}, but this value also uses ${got}.${declared.accepts.includes("source") ? " Read the value from a source declared with source(...) instead of writing it yourself." : ""}`,
+        at,
+      );
+    }
+  }
+
+  /** 必填属性、子节点、产品的 `check`。 */
+  private component(component: ComponentDeclaration, element: ElementExpr, at: number): void {
+    for (const [name, p] of Object.entries(component.props ?? {})) {
+      if (p.required === true && !Object.prototype.hasOwnProperty.call(element.props, name)) {
+        this.report("E_PROP", `<${component.name}> needs the prop "${name}".`, at);
+      }
+    }
+    const rule = component.children;
+    if (rule !== "any") {
+      for (const child of this.childShapes(element.children)) {
+        if (rule === "none") {
+          this.report("E_COMPONENT", `<${component.name}> takes no children.`, at);
+          break;
+        }
+        if (child === TEXT) this.report("E_COMPONENT", `<${component.name}> cannot contain text; its children can only be ${listNames(rule)}.`, at);
+        else if (!rule.includes(child)) this.report("E_COMPONENT", `<${component.name}> cannot contain <${child}>; its children can only be ${listNames(rule)}.`, at);
+      }
+    }
+    if (component.check !== undefined) {
+      for (const message of component.check(element, { sources: this.sources, bindings: this.bindings })) this.report("E_CHECK", message, at);
+    }
+  }
+
+  /**
+   * 子节点里编译期看得出的组件名与文字：直接写的标签与文字，以及 map 回调、条件两支、`&&` / `||` / `??` 能显示的一边、
+   * 片段与引用的 const 里的。看不出的（比如引用一个算出来的值）留给渲染端查（G3）。
+   */
+  private childShapes(children: readonly Expr[], seen: ReadonlySet<string> = new Set()): (string | typeof TEXT)[] {
+    const out: (string | typeof TEXT)[] = [];
+    const visit = (e: Expr, seen: ReadonlySet<string>): void => {
+      switch (e.k) {
+        case "el":
+          out.push(e.name);
+          return;
+        case "frag":
+          for (const c of e.children) visit(c, seen);
+          return;
+        case "lit":
+          // 纯空白不算文字：标签之间的空格不该让「只收某些组件」的容器报错
+          if ((typeof e.v === "string" && e.v.trim() !== "") || typeof e.v === "number") out.push(TEXT);
+          return;
+        case "tpl":
+          out.push(TEXT);
+          return;
+        case "iter":
+          if (e.name === "map") visit(e.body, seen);
+          return;
+        case "cond":
+          visit(e.then, seen);
+          visit(e.else, seen);
+          return;
+        case "logic":
+          // `a && <X />` 的左边是条件；`||` 与 `??` 的左边也可能显示
+          if (e.op !== "&&") visit(e.left, seen);
+          visit(e.right, seen);
+          return;
+        case "ref": {
+          const bound = this.isLocal(e.name) || seen.has(e.name) ? undefined : this.bindings[e.name];
+          if (bound !== undefined) visit(bound, new Set([...seen, e.name]));
+          return;
+        }
+        default:
+          return;
+      }
+    };
+    for (const c of children) visit(c, seen);
+    return out;
   }
 
   private handler(a: Ast.JSXAttribute, depth: number): Handler {
@@ -503,7 +713,7 @@ class Compiler {
     }
     const params = this.params(v.params, Number.POSITIVE_INFINITY, "An event handler", v.at);
     const statements = v.body.type === "Block" ? v.body.body : [v.body];
-    const effects = this.withLocals(params, () =>
+    const effects = this.withLocals(new Map(params.map((p) => [p, INPUT])), () =>
       statements.map((s) => this.effect(s, depth + 1)).filter((x): x is EffectExpr => x !== undefined),
     );
     return { k: "handler", params, effects };
@@ -536,6 +746,9 @@ class Compiler {
         this.report("E_HANDLER", 'invoke takes the capability name as a string literal and its input, such as invoke("record.open", { id: item.id }).', e.at);
         return undefined;
       }
+      if (this.index !== undefined && !this.index.capabilities.has(capability)) {
+        this.report("E_CAPABILITY", `Unknown capability "${capability}". Declared capabilities: ${listNames(this.index.capabilities.keys())}.`, cap!.at);
+      }
       return { do: "invoke", capability, input: this.expr(input!, d) };
     }
     if (e.args.length !== 1) {
@@ -551,7 +764,12 @@ class Compiler {
  * 编译卡片源码。成功给出卡片程序；失败给出问题列表（英文、带行列，直接交给模型改）。
  * 不执行源码里的任何部分。
  */
-export function compile(source: string): CompileResult {
+/**
+ * 把卡片源码编译成卡片程序。给了 `declarations`（产品的组件目录、来源种类、能力）时按它们检查，
+ * 并把目录的 id 与版本写进程序；不给时只查语法与名字。
+ * 产品 `check` 抛出的异常原样抛出：那是产品的错，不是模型的。
+ */
+export function compile(source: string, declarations?: CardDeclarations): CompileResult {
   if (source.length > LIMITS.sourceLength) {
     return {
       ok: false,
@@ -572,7 +790,7 @@ export function compile(source: string): CompileResult {
     if (!(error instanceof CompileFailure)) throw error;
     return { ok: false, problems: [{ code: error.code, message: error.message, ...positionOf(source, error.offset) }] };
   }
-  const compiler = new Compiler(source);
+  const compiler = new Compiler(source, declarations);
   const program = compiler.program(ast);
   return compiler.problems.length > 0 ? { ok: false, problems: compiler.problems } : { ok: true, program };
 }
