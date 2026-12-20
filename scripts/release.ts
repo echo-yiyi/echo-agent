@@ -38,7 +38,7 @@
 //   · `--dry-run` 证明不了 OIDC 那一步：`repository.url` 是否与仓库精确匹配只在服务端比对，
 //     第一次由 CI 发版时才验。
 //   · core、mcp 与 genui 的 `dist/` 由各自的 `prepack`（`bun run build`）在打包时产出，本脚本不另外 build。
-//     mcp 的 build 读 core 的 dist 类型，所以 `ORDER` 里 core 排在它前面；genui 不依赖任何包。
+//     mcp 与 genui 的 build 读 core 的 dist 类型，所以 `ORDER` 里 core 排在它们前面。
 
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";

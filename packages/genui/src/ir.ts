@@ -89,5 +89,16 @@ export interface CardProgram {
   readonly root: Expr;
 }
 
+/**
+ * 交给客户端的一张卡片（设计 §4、§9）：卡片程序加上模型给的标识与替代文字。`present_ui` 成功时放进工具结果的 metadata。
+ * 回执要用的 `origin` 随运行时核心加（G3）。
+ */
+export interface PresentedCard extends CardProgram {
+  /** 同一 session 里同名的后一张替换前一张。 */
+  readonly cardId: string;
+  /** 卡片显示不了时显示的文字。 */
+  readonly altText: string;
+}
+
 /** 对象键与属性名的禁区：读、写、声明都拒（编译期查静态的，解释器查动态的）。 */
 export const FORBIDDEN_PROPERTIES: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);

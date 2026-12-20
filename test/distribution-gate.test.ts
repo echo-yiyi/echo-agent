@@ -702,36 +702,39 @@ describe("Distribution Gate：打包产物能被真实消费", () => {
     180_000,
   );
   test(
-    "genui：tarball 零依赖；Node 与 Bun 都能经 exports 的两个子路径 import 编译器和解释器，编译并求值一张卡片",
+    "genui：tarball 只依赖 core；Node 与 Bun 都能经 exports 的两个子路径 import 编译器和解释器、编译并求值一张卡片，经根入口造 present_ui 并执行",
     () => {
-      // 编译器与解释器要进浏览器和 React Native（docs/design/generative-ui.md §1），所以包本身零依赖、
-      // 两个子路径各自可 import。Node 走 dist 支、Bun 走 src 支，两条都要真跑一次，不只是文件在。
-      const work = mkdtempSync(join(tmpdir(), "echo-dist-genui-"));
+      // 编译器与解释器要进浏览器和 React Native（docs/design/generative-ui.md §1、§11），两个子路径不碰 core（portable.test.ts 守）；
+      // 根入口的模型工具依赖 core。Node 走 dist 支、Bun 走 src 支，两条都要真跑一次，不只是文件在。
+      const { work, tarball: coreTgz, cleanup } = packCore();
       try {
-        const tgz = packWorkspace(work, "packages/genui", {});
+        const core = { "@echo-agent/core": coreTgz };
+        const all = { ...core, "@echo-agent/genui": packWorkspace(work, "packages/genui", core) };
         const consumer = join(work, "genui-consumer");
         mkdirSync(consumer, { recursive: true });
         writeFileSync(
           join(consumer, "package.json"),
-          JSON.stringify({ name: "dist-gate-genui-consumer", private: true, type: "module", dependencies: pinAll({ "@echo-agent/genui": tgz }) }),
+          JSON.stringify({ name: "dist-gate-genui-consumer", private: true, type: "module", dependencies: pinAll(all), overrides: pinAll(all) }),
         );
         const installed = sh(["bun", "install"], consumer);
         expect([installed.ok, installed.out.slice(-400)]).toEqual([true, installed.out.slice(-400)]);
 
         const pkgDir = join(consumer, "node_modules", "@echo-agent", "genui");
         const manifest = JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf8")) as { dependencies?: Record<string, string> };
-        expect(manifest.dependencies ?? {}).toEqual({});
+        expect(Object.keys(manifest.dependencies ?? {})).toEqual(["@echo-agent/core"]);
         const { missing, checked } = distGaps(pkgDir);
         expect(missing).toEqual([]);
         expect(checked).toBeGreaterThan(0);
         expect(readFileSync(join(pkgDir, "dist", "compiler", "index.d.ts"), "utf8")).toContain("compile");
         expect(readFileSync(join(pkgDir, "dist", "runtime", "index.d.ts"), "utf8")).toContain("evaluateCard");
+        expect(readFileSync(join(pkgDir, "dist", "index.d.ts"), "utf8")).toContain("presentUiTool");
 
         writeFileSync(
           join(consumer, "run.mjs"),
           [
             'import { compile } from "@echo-agent/genui/compiler";',
             'import { evaluateCard, resolveHandler } from "@echo-agent/genui/runtime";',
+            'import { presentUiTool } from "@echo-agent/genui";',
             "",
             "const source = [",
             "  'const [servings, setServings] = state(2)',",
@@ -746,7 +749,16 @@ describe("Distribution Gate：打包产物能被真实消费", () => {
             "const [slider, text] = card.children;",
             "const effects = resolveHandler(compiled.program, input, slider.props.onChange, [3]);",
             'const rejected = compile("export default <Card>{window.location}</Card>");',
-            "console.log(JSON.stringify({ text: text.children, effects, rejected: rejected.ok ? [] : rejected.problems.map((p) => p.code) }));",
+            "const declarations = {",
+            '  catalog: { id: "gate", version: 1, components: [{ name: "Card", description: "A card.", children: "any" }, { name: "Text", description: "Text.", children: "any" }] },',
+            "  sources: [],",
+            "  capabilities: [],",
+            "};",
+            'const tool = presentUiTool({ declarations, design: "Be brief.", example: "export default (<Card><Text>Hi</Text></Card>)" });',
+            'const ctx = { runId: "r", turnId: "t", toolCallId: "c", workspace: "/", sessionId: null, iteration: 0 };',
+            'const shown = await tool.execute({ source: "export default (<Card><Text>Hello</Text></Card>)", cardId: "hello", altText: "Hello" }, ctx);',
+            "const tool_ = { name: tool.name, isError: shown.isError, cardId: shown.metadata?.cardId, catalog: shown.metadata?.catalog };",
+            "console.log(JSON.stringify({ text: text.children, effects, rejected: rejected.ok ? [] : rejected.problems.map((p) => p.code), tool: tool_ }));",
           ].join("\n"),
         );
         for (const runtime of ["node", "bun"]) {
@@ -755,11 +767,16 @@ describe("Distribution Gate：打包产物能被真实消费", () => {
           const line = run.out.split("\n").filter(Boolean).at(-1) ?? "{}";
           expect([runtime, JSON.parse(line)]).toEqual([
             runtime,
-            { text: ["Flour 250 g"], effects: { ok: true, value: [{ do: "set", state: "servings", value: 3 }] }, rejected: ["E_UNDECLARED"] },
+            {
+              text: ["Flour 250 g"],
+              effects: { ok: true, value: [{ do: "set", state: "servings", value: 3 }] },
+              rejected: ["E_UNDECLARED"],
+              tool: { name: "present_ui", isError: false, cardId: "hello", catalog: { id: "gate", version: 1 } },
+            },
           ]);
         }
       } finally {
-        rmSync(work, { recursive: true, force: true });
+        cleanup();
       }
     },
     180_000,

@@ -31,6 +31,7 @@ export type {
   JsonValue,
   LogicalOp,
   MathFunction,
+  PresentedCard,
   SourceDeclaration,
   StateDeclaration,
   UnaryOp,
