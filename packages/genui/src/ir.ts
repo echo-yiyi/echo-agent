@@ -1,7 +1,6 @@
 // 卡片程序：编译器的产物、解释器的输入（设计 §4）。平台无关、可 JSON 序列化。
 //
-// 表达式是白名单运算的语法树，不是 JS 源码字符串。本批（G1）只有程序本身；组件目录、
-// cardId、altText、origin、provenance 这些外层字段随 G2 / G3 加。
+// 表达式是白名单运算的语法树，不是 JS 源码字符串。出处不存进 IR：渲染端复核时按表达式重算（runtime/check.ts）。
 
 export const IR_FORMAT = "echo-genui";
 export const IR_VERSION = 1;
@@ -89,15 +88,23 @@ export interface CardProgram {
   readonly root: Expr;
 }
 
+/** 出这张卡片的那次工具调用（设计 §4、§6.2）：回执按它投回那段会话。 */
+export interface CardOrigin {
+  /** 没有会话的调用（如一次性的管道运行）为 null，这时卡片写入没有回执可投。 */
+  readonly sessionId: string | null;
+  readonly toolCallId: string;
+}
+
 /**
- * 交给客户端的一张卡片（设计 §4、§9）：卡片程序加上模型给的标识与替代文字。`present_ui` 成功时放进工具结果的 metadata。
- * 回执要用的 `origin` 随运行时核心加（G3）。
+ * 交给客户端的一张卡片（设计 §4、§9）：卡片程序加上模型给的标识与替代文字，以及出处调用。
+ * `present_ui` 成功时放进工具结果的 metadata。
  */
 export interface PresentedCard extends CardProgram {
   /** 同一 session 里同名的后一张替换前一张。 */
   readonly cardId: string;
   /** 卡片显示不了时显示的文字。 */
   readonly altText: string;
+  readonly origin: CardOrigin;
 }
 
 /** 对象键与属性名的禁区：读、写、声明都拒（编译期查静态的，解释器查动态的）。 */

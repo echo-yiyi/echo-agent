@@ -5,7 +5,7 @@
 // 比较两边须同为数字或同为字符串，读 null 的属性要写 `?.`——模型写错时报出来，
 // 不悄悄算出 "NaN" 或 "[object Object]" 显示给用户。
 //
-// 本批（G1）不应用动作、不读来源、不做重算：这些属于运行时核心（G3）。
+// 这里只求值，不应用动作、不读来源、不做重算：那些在运行时核心（card-runtime.ts）。
 
 import { FORBIDDEN_PROPERTIES, type CardProgram, type EffectExpr, type Expr, type Handler } from "../ir.ts";
 import { LIMITS } from "../limits.ts";
@@ -71,6 +71,11 @@ export interface CardInput {
   readonly sources: { readonly [name: string]: unknown };
   /** 界面状态的当前值，按名字；缺的用初值。 */
   readonly state?: { readonly [name: string]: unknown };
+  /**
+   * 给了它，引用了缺失来源的组件换成这段文字，其余照常（设计 §5.1「只影响引用它的节点」）；
+   * 不给，缺失来源让整次求值报 `E_SOURCE_UNAVAILABLE`。
+   */
+  readonly placeholder?: string;
 }
 
 /** 每产生这么多个字符的字符串算一步：不然几十次自我拼接就能造出上 GB 的字符串，而步数没涨几步。 */
@@ -238,19 +243,30 @@ class Evaluator {
         }
       }
       case "el": {
-        const props: Record<string, unknown> = {};
-        for (const key of Object.keys(e.props)) {
-          if (FORBIDDEN_PROPERTIES.has(key)) halt("E_INVALID_PROGRAM", `"${key}" cannot be a prop name.`);
-          const v = e.props[key]!;
-          props[key] = v.k === "handler" ? new BoundHandler(v, locals) : this.value(v, locals);
+        const placeholder = this.input.placeholder;
+        if (placeholder === undefined) return this.element(e, locals);
+        try {
+          return this.element(e, locals);
+        } catch (x) {
+          if (x instanceof Halt && x.error.code === "E_SOURCE_UNAVAILABLE") return placeholder;
+          throw x;
         }
-        return new CardElement(e.name, Object.freeze(props), this.children(e.children, locals));
       }
       case "frag":
         return this.children(e.children, locals);
       default:
         return halt("E_INVALID_PROGRAM", `Unknown expression kind "${String((e as { k: unknown }).k)}".`);
     }
+  }
+
+  private element(e: Extract<Expr, { k: "el" }>, locals: Locals): CardElement {
+    const props: Record<string, unknown> = {};
+    for (const key of Object.keys(e.props)) {
+      if (FORBIDDEN_PROPERTIES.has(key)) halt("E_INVALID_PROGRAM", `"${key}" cannot be a prop name.`);
+      const v = e.props[key]!;
+      props[key] = v.k === "handler" ? new BoundHandler(v, locals) : this.value(v, locals);
+    }
+    return new CardElement(e.name, Object.freeze(props), this.children(e.children, locals));
   }
 
   /** 成员访问链上的一环。接收者本身也是链上的一环时接着往里求，短路标记才能一路传出来。 */
@@ -430,7 +446,7 @@ export function evaluateCard(program: CardProgram, input: CardInput): Evaluation
   const evaluator = new Evaluator(program, input);
   return run(() => {
     const root = evaluator.value(program.root, NO_LOCALS);
-    if (root instanceof CardElement) return [root];
+    if (root instanceof CardElement || typeof root === "string") return [root];
     if (Array.isArray(root)) return root as CardNode[];
     return halt("E_INVALID_PROGRAM", "The card root must be a component or a fragment.");
   });

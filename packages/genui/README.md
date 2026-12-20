@@ -13,9 +13,9 @@ JavaScript sandbox.
 
 > **Status: `0.x`.** The package has the parser, the compiler, the card program format, the
 > expression interpreter, the declarations a product checks cards against (its component catalog,
-> data source kinds and capabilities) and the `present_ui` model tool. The runtime core that reads
-> sources and applies actions comes in a later release. Until `1.0`, a minor version may contain
-> breaking changes.
+> data source kinds and capabilities), the `present_ui` model tool, and the runtime core that reads
+> sources and applies actions, with a text renderer. Platform renderers belong to products. Until
+> `1.0`, a minor version may contain breaking changes.
 
 ## Card source
 
@@ -158,3 +158,49 @@ const entry = genuiEntry({
   line, column and code, so the model can fix the card and call again. If a product `check`
   throws, the model is told the error is not in its card, and the error text goes to `metadata` as
   `checkError`.
+
+## Runtime core
+
+On the client, `createCardRuntime()` runs one card. The product implements the ports, and its
+renderer maps each node to a platform component.
+
+```text
+import { createCardRuntime, renderViewText } from "@echo-agent/genui/runtime";
+
+const runtime = createCardRuntime(card, declarations, {
+  sources: { record: (params) => api.readRecord(params) },          // read with the user's own access
+  capabilities: {
+    "record.void": {
+      prepare: (input) => api.readRecord(input),                     // optional: current state
+      describe: (input, current) => ({ title: "Void this feed", rows: [{ label: "Amount", value: "120 ml" }] }),
+      execute: (input, ctx) => api.voidRecord(input, ctx),           // ctx.operationId, ctx.origin, ctx.cardId
+      refresh: ["record"],                                           // source kinds to read again after success
+    },
+  },
+  confirm: (request) => showConfirmation(request),                   // resolves true when the user confirms
+  openUrl: (url) => openLink(url),
+  draft: (text) => setComposerDraft(text),
+  newOperationId: () => uuid(),
+}, { placeholder: "Not available right now" });
+
+runtime.subscribe((view) => render(view));   // view: loading | ready (nodes) | fallback (altText)
+await runtime.start();
+// a renderer passes an event prop back: runtime.dispatch(node.props.onPress, [eventArgs])
+```
+
+- **Check before rendering.** The runtime first checks the card: its shape, the catalog id and
+  version, the declared source kinds and capabilities, the components and props, and provenance,
+  recomputed from the program. If any check fails, the view is `fallback` and shows only `altText`.
+- **Sources.** `start()` reads every source through the product's port for its kind. If one fails,
+  only the components that use it are replaced by the placeholder text.
+- **State.** A state change re-evaluates the card and notifies subscribers.
+- **Actions.** `dispatch()` applies a handler's actions in order. `reply` goes to the draft and
+  `openUrl` opens only https links. `invoke` checks the input against the capability's `input`,
+  calls `prepare` and `describe`, asks for confirmation unless the capability's `confirm` is
+  `none`, then calls `execute` with a new `operationId`. A failed check is reported without asking
+  for confirmation. If the result is unknown, nothing is retried automatically; the result's
+  `retry()` calls `execute` again with the same `operationId`. After a success, sources of the
+  kinds in `refresh` are read again. If an `invoke` does not succeed, the actions after it are not
+  applied.
+- **Text renderer.** `renderText(nodes)` and `renderViewText(view)` render a card as plain text,
+  one component per line with its props, for terminal shells and tests.
