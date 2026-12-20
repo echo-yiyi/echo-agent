@@ -153,7 +153,7 @@ const entry = genuiEntry({
   `genuiEntry()` throws if the declarations are inconsistent or the example does not compile.
 - **Result.** The tool compiles the card against the declarations. On success the text only says
   the card was delivered to the client, and the result's `metadata` is the card: the compiled
-  program plus `cardId` and `altText`. `metadata` never reaches the model; it is stored in the
+  program plus `cardId`, `altText` and `origin` (the `sessionId` and `toolCallId` of this call). `metadata` never reaches the model; it is stored in the
   transcript and passed to the client. On failure the result is an error listing the problems with
   line, column and code, so the model can fix the card and call again. If a product `check`
   throws, the model is told the error is not in its card, and the error text goes to `metadata` as
@@ -204,3 +204,30 @@ await runtime.start();
   applied.
 - **Text renderer.** `renderText(nodes)` and `renderViewText(view)` render a card as plain text,
   one component per line with its props, for terminal shells and tests.
+
+## Write receipts
+
+A card write does not go through the agent, but the agent must learn about it. After a write
+succeeds, the product's server turns it into an environment message and delivers it to the session
+that showed the card, through core's existing inbox:
+
+```text
+import { openSessionIngress } from "@echo-agent/core";
+import { cardReceiptMessage } from "@echo-agent/genui";
+
+// ctx is the ExecuteContext the runtime gave execute(); the client sends it with the write
+const message = cardReceiptMessage({ ...ctx, user: "Mom", at: Date.now() });
+const inbox = await openSessionIngress({ sessionId: ctx.origin.sessionId });
+await inbox.deliverDurable({ message, dedupeKey: ctx.operationId });
+```
+
+- The message tells the model that the user already did this in the app, that it must not do it
+  again, and that it should reply only if it has something useful to add. Field values are data,
+  not instructions.
+- A resident agent runs a turn for the receipt when it is idle; an agent that is not running
+  handles it when it next starts.
+- Send a receipt only after the write is known to have succeeded. A cancelled or failed write gets
+  no receipt.
+- Delivering the same `operationId` again while the first receipt is still waiting adds nothing.
+  Once the first has been handled, a second delivery adds a second message, so redeliver only when
+  the first delivery's result is unknown.
