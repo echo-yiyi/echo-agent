@@ -3,7 +3,10 @@
   "version": "0.15.0",
   "license": "MIT",
   "type": "module",
-  "description": "Echo's generative UI: compiles the restricted JSX a model writes into a platform-neutral card program and evaluates its expressions with an interpreter, never running the model's code as JavaScript.",
+  "description": "Echo's generative UI: compiles the restricted JSX a model writes into a platform-neutral card program, checks it against a product's components, data sources and capabilities, and evaluates it with an interpreter, never running the model's code as JavaScript. Includes the present_ui model tool.",
+  "dependencies": {
+    "@echo-agent/core": "workspace:*"
+  },
   "devDependencies": {
     "@types/bun": "latest",
     "typescript": "^5.5.0"
@@ -15,6 +18,12 @@
     "test": "bun test test"
   },
   "exports": {
+    ".": {
+      "bun": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
     "./compiler": {
       "bun": "./src/compiler/index.ts",
       "types": "./dist/compiler/index.d.ts",

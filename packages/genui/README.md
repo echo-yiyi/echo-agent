@@ -5,15 +5,17 @@ package compiles it into a platform-neutral card program and evaluates that prog
 interpreter. The model's code is never run as JavaScript: there is no `eval`, no `Function` and no
 JavaScript sandbox.
 
-> **Runs anywhere.** Both entry points are plain TypeScript with no dependencies and no use of Node,
-> Bun or DOM globals. They are meant to run on the agent side, in a browser and in React Native.
-> The package ships compiled JavaScript with type declarations, and Bun resolves the TypeScript
-> source.
+> **Runs anywhere.** The `compiler` and `runtime` entry points are plain TypeScript with no
+> dependencies and no use of Node, Bun or DOM globals. They are meant to run on the agent side, in a
+> browser and in React Native. The root entry, the `present_ui` model tool, runs on the agent side
+> and depends on `@echo-agent/core`. The package ships compiled JavaScript with type declarations,
+> and Bun resolves the TypeScript source.
 
-> **Status: `0.x`, first batch.** The package has the parser, the compiler, the card program
-> format and the expression interpreter. Component catalogs, data source kinds, capabilities, the
-> model tool and the runtime core that applies actions come in later releases. Until `1.0`, a
-> minor version may contain breaking changes.
+> **Status: `0.x`.** The package has the parser, the compiler, the card program format, the
+> expression interpreter, the declarations a product checks cards against (its component catalog,
+> data source kinds and capabilities) and the `present_ui` model tool. The runtime core that reads
+> sources and applies actions comes in a later release. Until `1.0`, a minor version may contain
+> breaking changes.
 
 ## Card source
 
@@ -79,3 +81,80 @@ them.
 | Steps in one evaluation | 10,000 | `evaluateCard()`, `resolveHandler()` |
 
 A step is one expression evaluated, one array item visited, or 100 characters of string built.
+
+## Product declarations
+
+A product declares what its cards may use, and `compile(source, declarations)` checks the card
+against it. Without declarations, `compile()` checks syntax and names only.
+
+```text
+import { checkDeclarations, compile, type CardDeclarations } from "@echo-agent/genui/compiler";
+
+const declarations: CardDeclarations = {
+  catalog: {
+    id: "acme.cards",
+    version: 1,
+    components: [
+      { name: "Card", description: "A card.", children: "any" },
+      {
+        name: "Metric",
+        description: "A measured number.",
+        props: { value: { required: true, accepts: ["source"] }, unit: { schema: { type: "string" } } },
+        children: "none",
+      },
+      { name: "Button", description: "A button.", props: { label: { schema: { type: "string" } } }, children: "none", events: { onPress: {} } },
+    ],
+  },
+  sources: [{ kind: "record", description: "One record.", params: { type: "object", required: ["id"] } }],
+  capabilities: [{ name: "record.open", description: "Open a record.", input: { type: "object" }, confirm: "none" }],
+};
+
+checkDeclarations(declarations); // [] when the declarations themselves are consistent
+```
+
+- **Components.** A card can use only catalog components and their declared props. With a catalog,
+  a component's event props are the ones its `events` lists. `children` is `"none"`, `"any"` or a
+  list of component names. A prop's `schema` is a JSON Schema subset (`type`, `enum`, `items`,
+  `properties`, `required`, `additionalProperties`); `compile()` checks literal values against it.
+- **Provenance.** Every value comes from a data source (`source`), from UI state or an event
+  (`input`), or from the card text itself (`literal`). An operation's result carries the provenance
+  of all its operands, including an index and a condition. A prop that `accepts: ["source"]`
+  rejects `value={120}` and `value={feed.volumeMl + 20}`, so the model cannot write a measured
+  number itself.
+- **Data sources and capabilities.** `source(kind, params)` must use a declared kind, and its
+  parameters must match the kind's schema. `invoke(name, input)` must name a declared capability.
+- **Product checks.** A component's optional `check(element, context)` returns English problems for
+  the model. If `check` throws, `compile()` throws: that is a product bug, not a card problem.
+- The compiled program records the catalog's `id` and `version`.
+
+## Model tool
+
+`genuiEntry()` gives the extension entry that registers the `present_ui` tool. Mount it in a
+product's `createEcho({ extensions })`, or return it from a `Product` preset's `extensions`.
+
+```text
+import { genuiEntry } from "@echo-agent/genui";
+
+const entry = genuiEntry({
+  declarations,                       // the CardDeclarations above
+  design: "Keep a card to one focus and one action.",
+  example: [
+    'const feed = source("record", { id: "6f1c" })',
+    'export default (<Card><Metric value={feed.volumeMl} unit="ml" /></Card>)',
+  ].join("\n"),
+});
+```
+
+- **Parameters.** The model passes `source` (the card source), `cardId` (a later card with the same
+  id in the session replaces the earlier one) and `altText` (text shown where the card cannot be
+  displayed).
+- **Description.** The tool description is generated: an English syntax reference, the catalog,
+  the data source kinds, the capabilities, the product's design requirements and its example card.
+  `genuiEntry()` throws if the declarations are inconsistent or the example does not compile.
+- **Result.** The tool compiles the card against the declarations. On success the text only says
+  the card was delivered to the client, and the result's `metadata` is the card: the compiled
+  program plus `cardId` and `altText`. `metadata` never reaches the model; it is stored in the
+  transcript and passed to the client. On failure the result is an error listing the problems with
+  line, column and code, so the model can fix the card and call again. If a product `check`
+  throws, the model is told the error is not in its card, and the error text goes to `metadata` as
+  `checkError`.

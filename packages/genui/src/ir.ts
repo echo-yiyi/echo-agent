@@ -80,11 +80,24 @@ export interface StateDeclaration {
 export interface CardProgram {
   readonly format: typeof IR_FORMAT;
   readonly version: typeof IR_VERSION;
+  /** 按哪份组件目录编译的（设计 §3）：渲染端不认识这个 id 或版本就只显示替代文字。只按语法编译时没有。 */
+  readonly catalog?: { readonly id: string; readonly version: number };
   readonly sources: { readonly [name: string]: SourceDeclaration };
   readonly state: { readonly [name: string]: StateDeclaration };
   readonly bindings: { readonly [name: string]: Expr };
   /** `export default` 的 JSX：组件节点或 Fragment。 */
   readonly root: Expr;
+}
+
+/**
+ * 交给客户端的一张卡片（设计 §4、§9）：卡片程序加上模型给的标识与替代文字。`present_ui` 成功时放进工具结果的 metadata。
+ * 回执要用的 `origin` 随运行时核心加（G3）。
+ */
+export interface PresentedCard extends CardProgram {
+  /** 同一 session 里同名的后一张替换前一张。 */
+  readonly cardId: string;
+  /** 卡片显示不了时显示的文字。 */
+  readonly altText: string;
 }
 
 /** 对象键与属性名的禁区：读、写、声明都拒（编译期查静态的，解释器查动态的）。 */

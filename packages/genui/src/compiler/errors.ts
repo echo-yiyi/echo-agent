@@ -24,7 +24,7 @@ export const PROBLEM_CODES = [
   "E_ACTION_OUTSIDE_HANDLER",
   /** 事件处理的函数体不合规。 */
   "E_HANDLER",
-  /** `source()` 的参数不合规。 */
+  /** `source()` 的参数不合规；给了声明时还有：来源种类未声明、参数不合它的 schema。 */
   "E_SOURCE",
   /** 缺少或多出 `export default`，或它导出的不是 JSX。 */
   "E_EXPORT",
@@ -36,6 +36,17 @@ export const PROBLEM_CODES = [
   "E_LIMIT_NODES",
   /** 嵌套过深。 */
   "E_LIMIT_DEPTH",
+  // 以下只在给了产品的声明时检查（G2）
+  /** 组件不在目录里，或子节点不合组件的要求。 */
+  "E_COMPONENT",
+  /** 属性不在组件的声明里、缺必填属性，或字面量不合属性的类型。 */
+  "E_PROP",
+  /** 属性值的出处不在它接受的范围里，例如模型把数字直接写进只接受数据来源的属性。 */
+  "E_PROVENANCE",
+  /** `invoke` 了没声明的能力。 */
+  "E_CAPABILITY",
+  /** 组件的产品检查（`check`）报的问题。 */
+  "E_CHECK",
 ] as const;
 
 export type ProblemCode = (typeof PROBLEM_CODES)[number];

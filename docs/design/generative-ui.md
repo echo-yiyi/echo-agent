@@ -2,7 +2,7 @@
 
 > 读者：要在 Echo 上给产品加生成式 UI 的人（产品作者、客户端与壳的作者），以及实现本设计的 agent。假设已读 [扩展、装配与所有权](extensions.md) 和 [客户端视图投影](../decisions/implemented/2026-09-20-client-view-projection.md)，不再解释 extension、service、工具结果 metadata<br>
 > 范围：卡片源码格式、编译器、IR、受限表达式、数据来源、卡片写入与确认、模型工具；渲染只定边界，不定实现<br>
-> 状态：方向与细节全部已拍板（2026-12-19，见 [决策记录](../decisions/proposed/2026-12-19-generative-ui-in-echo.md)）；G1 已实现（[`packages/genui`](../../packages/genui/README.md)），G2–G5 未开始
+> 状态：方向与细节全部已拍板（2026-12-19，见 [决策记录](../decisions/proposed/2026-12-19-generative-ui-in-echo.md)）；G1、G2 已实现（[`packages/genui`](../../packages/genui/README.md)），G3–G5 未开始；G2 实现中的三处口径见 §11 待拍板
 
 ## 导读
 
@@ -283,7 +283,11 @@ Echo 提供一条 extension（用 [`defineToolPack()`](../../packages/core/src/e
 | 一一迁移 | 迁移：先把一一的 `@echo-agent/core` 从 0.2.0 升到当前版本，再接入本包；旧聊天里的 A2UI 卡片只显示 `altText`；删掉一一的 A2UI 层，不长期保留两套渲染 |
 | 回执投递 | 用现有 inbox（§6.2 第 5 点），core 零改动。inbox 的语义是「外面发生了一件事」，常驻 agent 回到空闲就为它开一轮（`autoConsumeInbox`），代价见 §6.2。没采用的是在 core 新增「不开新一轮」的投递：不多花模型调用、顺序更好，但要改 core |
 
-待拍板：无。
+待拍板（G2 实现中发现，2026-12-20；实现已按下面「现状」落地，拍板后再改）：
+
+1. **出处的操作数算不算下标与条件。** 现状：按 §5.2 字面实现，下标、三元的条件、`.filter` 的条件、`.slice` 的参数都算操作数，所以 `feeds.items[0].volumeMl`、`showWeek ? week.total : today.total`（`showWeek` 是界面状态）都进不了只接受 `source` 的属性。另一种口径：只算「值从哪来」（对象、两个分支、`.map` 的结果），不算「选哪个」（下标、条件）。放宽后模型能用界面状态挑选显示哪个来源值，显示的仍是来源里的真值。改法：只动 [`provenanceOf()`](../../packages/genui/src/compiler/provenance.ts#symbol=provenanceOf) 里 `index`、`cond`、`iter` 三支。
+2. **IR 的 `provenance` 字段（§4）。** 现状：G2 不写。它的使用方是 §7 的渲染端复核（G3）；渲染端拿到的 IR 含全部表达式，可以直接重算出处，存一份标注反而要另外核对它没被改过。建议：G3 改成渲染端重算，从 §4 删掉这个字段。
+3. **`origin` 放在哪一批。** 现状：按 §12 放在 G3，G2 的工具只写 `cardId`、`altText`。§9 写的是工具执行时就写进 `origin`；G3 加的时候只改 [`presentUiTool()`](../../packages/genui/src/tool/present-ui.ts#symbol=presentUiTool) 一处。
 
 ## 12. 验收与实施批次
 

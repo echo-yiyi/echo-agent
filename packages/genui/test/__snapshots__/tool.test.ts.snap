@@ -1,0 +1,78 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`工具说明 快照：语法速查、组件目录、来源种类、能力、设计要求、示例 1`] = `
+"Show the user a card: a small native UI that the client renders from card source you write in restricted JSX. Use it when a card shows something better than text does, such as data to take in at a glance or an action to take with one tap.
+
+Parameters:
+- source: the card source, in the syntax below.
+- cardId: a short name for the card, such as "feeds-today". A later card with the same cardId in this session replaces the earlier one.
+- altText: plain text saying what the card shows, used wherever the card cannot be displayed.
+
+The card is checked before it is delivered. If it has problems, the result lists them with line and column: fix them and call present_ui again with the whole corrected source. On success the result only says the card was delivered to the client; it does not confirm that the user has seen it.
+
+# Card syntax
+
+- Top level: only const declarations, then one final export default with the JSX.
+  - Data: const name = source("kind", { ...params }). Use only the source kinds listed below, with literal parameters. The client reads the data with the user's own access; refer to it by name, such as name.field.
+  - UI state: const [value, setValue] = state(initial).
+  - Anything else: const name = expression.
+- Expressions: literals, template strings, arrays, objects, names, member access (\`.\`, \`?.\`, \`[i]\`), \`! - +\`, \`+ - * / %\`, \`=== !== < <= > >=\`, \`&& || ??\` and \`?:\`.
+- Calls: only Math.round, Math.floor, Math.ceil, Math.min, Math.max and Math.abs, and the array methods .map, .filter, .slice and .join (and .length). A .map or .filter callback is a single-expression arrow function.
+- Events: an event prop takes an arrow function whose body is one or more action calls, or a state setter directly, such as onChange={setValue}. The actions are a state setter, invoke("capability", input), reply("text"), which puts the text in the user's message box as a draft, and openUrl("https://..."). Actions can only be called inside an event handler.
+- Capabilities that need confirmation get it from the client. Do not add your own confirmation step, and do not say in the card that an action is done.
+- Not allowed: function, class, this, new, import, assignment, ++ and --, == and !=, loops, try, async and await, regular expressions, JavaScript globals such as window, fetch, Date or JSON, and __proto__, constructor and prototype.
+- Limits: 20000 characters, 300 components, nesting 32 levels deep.
+- Provenance: every value comes from a source, from UI state or an event (input), or from what you write in the card (literal). A computed value carries the provenance of all its operands. A prop marked "source only" takes only values read from a source: never write such a number yourself.
+
+# Components
+
+<Card> — A card. Children: any.
+  title: string
+<Text> — Text. Children: any.
+  tone: "plain" | "muted"
+<Metric> — A measured number. No children.
+  label: string, required
+  value: any, required, source only
+  unit: string
+<List> — Rows. Children: <Row>.
+<Row> — A row. Children: any.
+  label: string
+<Button> — A button. No children.
+  label: string, required
+  onPress()
+<Stepper> — A number stepper. No children.
+  value: number, input or literal only
+  max: integer
+  onChange(value: number)
+<Compare> — Compares two things; every row cites a source. No children.
+  rows: array
+
+# Data sources
+
+source("record", params) — One record.
+  id: string, required
+source("list", params) — Records.
+  limit: integer
+
+# Capabilities
+
+invoke("record.open", input) — Open a record. Runs when the user taps.
+  input: object
+
+# Design requirements
+
+Keep a card to one focus and one action. Write labels in the user's language.
+
+# Example
+
+\`\`\`jsx
+const feed = source("record", { id: "6f1c" })
+
+export default (
+  <Card title="Last feed">
+    <Metric label="Amount" value={feed.volumeMl} unit="ml" />
+    <Button label="Open" onPress={() => invoke("record.open", { id: feed.id })} />
+  </Card>
+)
+\`\`\`"
+`;
