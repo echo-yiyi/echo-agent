@@ -1,5 +1,6 @@
 // 模型工具 `present_ui`（设计 §9）：模型交卡片源码，工具按产品的声明编译、跑产品 check，
-// 通过就把卡片（卡片程序加 cardId、altText）放进结果的 metadata，经 transcript 与 clientEvent() 原样到客户端。
+// 通过就把卡片（卡片程序加 cardId、altText，以及取自执行上下文的 origin）放进结果的 metadata，
+// 经 transcript 与 clientEvent() 原样到客户端。
 // metadata 不进模型；给模型的文字只说「已交给客户端，是否显示未确认」。
 //
 // 这是包里唯一依赖 core 的部分，从根入口导出；编译器与运行时核心的子路径不碰 core（设计 §11）。
@@ -64,7 +65,7 @@ export function presentUiTool(options: PresentUiOptions): ModelTool<PresentUiPar
     label: "Show card",
     description: presentUiDescription(declarations, options),
     parameters: PARAMETERS,
-    async execute(params): Promise<AgentToolResult<PresentUiMetadata>> {
+    async execute(params, ctx): Promise<AgentToolResult<PresentUiMetadata>> {
       const bad = (["source", "cardId", "altText"] as const).filter((k) => typeof params[k] !== "string" || params[k].trim() === "");
       if (bad.length > 0) return toolError(`${bad.join(", ")} must be ${bad.length === 1 ? "a non-empty string" : "non-empty strings"}.`);
       let result: ReturnType<typeof compile>;
@@ -80,7 +81,7 @@ export function presentUiTool(options: PresentUiOptions): ModelTool<PresentUiPar
         const lines = result.problems.map((p) => `- line ${p.line}, column ${p.column} [${p.code}] ${p.message}`);
         return toolError(`The card has problems. Fix them and call ${PRESENT_UI} again with the whole corrected source.\n${lines.join("\n")}`);
       }
-      return toolOk(DELIVERED, { ...result.program, cardId: params.cardId, altText: params.altText });
+      return toolOk(DELIVERED, { ...result.program, cardId: params.cardId, altText: params.altText, origin: { sessionId: ctx.sessionId, toolCallId: ctx.toolCallId } });
     },
   };
 }

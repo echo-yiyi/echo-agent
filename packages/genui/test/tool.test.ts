@@ -57,12 +57,12 @@ describe("装配时的检查", () => {
 describe("执行", () => {
   const tool = presentUiTool(OPTIONS);
 
-  test("通过：metadata 是卡片（带目录、cardId、altText），文字只说已交给客户端", async () => {
+  test("通过：metadata 是卡片（带目录、cardId、altText、取自执行上下文的 origin），文字只说已交给客户端", async () => {
     const r = await tool.execute({ source: GOOD, cardId: "feed", altText: "Last feed: 120 ml" }, CTX);
     expect(r.isError).toBe(false);
     expect(r.content).toBe("The card was delivered to the client. Whether it is displayed is not confirmed.");
     const card = r.metadata as PresentedCard;
-    expect(card).toMatchObject({ format: "echo-genui", version: 1, catalog: { id: "test.cards", version: 2 }, cardId: "feed", altText: "Last feed: 120 ml" });
+    expect(card).toMatchObject({ format: "echo-genui", version: 1, catalog: { id: "test.cards", version: 2 }, cardId: "feed", altText: "Last feed: 120 ml", origin: { sessionId: "s1", toolCallId: "c1" } });
     expect(card.sources).toEqual({ feed: { kind: "record", params: { id: "6f1c" } } });
     expect(JSON.parse(JSON.stringify(card))).toEqual(card);
   });
@@ -162,5 +162,6 @@ test("createEcho({ extensions: [genuiEntry()] })：模型调 present_ui，第一
     [PRESENT_UI, false],
   ]);
   expect(toolResults[0]!.content).toContain("[E_PROVENANCE]");
-  expect(toolResults[1]!.metadata).toMatchObject({ format: "echo-genui", cardId: "feed", catalog: { id: "test.cards" } });
+  expect(toolResults[1]!.metadata).toMatchObject({ format: "echo-genui", cardId: "feed", catalog: { id: "test.cards" }, origin: { sessionId: echo.agent.state.sessionId, toolCallId: "c2" } });
+  expect(echo.agent.state.sessionId).toEqual(expect.any(String));
 });

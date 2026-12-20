@@ -1,0 +1,14 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`读来源、求值、文字渲染 start 读全部来源再出节点树；文字渲染快照 1`] = `
+"Card title="Last feed"
+  Metric label="Amount" value=120 unit="ml"
+  List
+    Row label="a"
+      Metric label="Feed" value=90 unit="ml"
+    Row label="b"
+      Metric label="Feed" value=110 unit="ml"
+  Stepper value=2 max=6 onChange
+  Text: Servings: 2
+  Button label="Void" onPress"
+`;

@@ -30,6 +30,7 @@ export type {
   Handler,
   JsonValue,
   LogicalOp,
+  CardOrigin,
   MathFunction,
   PresentedCard,
   SourceDeclaration,
