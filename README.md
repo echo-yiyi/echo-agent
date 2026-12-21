@@ -143,7 +143,6 @@ try {
 |---|---|
 | `@echo-agent/core` | Runtime, engine, provider adapters, persistence, memory, tasks, and the extension API |
 | `@echo-agent/mcp` | MCP client: connects MCP servers over stdio or Streamable HTTP and registers their tools on the agent, as the implementation of core's `AgentMcpPort`. Depends on core and the official MCP SDK only |
-| `@echo-agent/genui` | Generative UI: compiles the restricted JSX a model writes into a card program, checking it against a product's components, data sources and capabilities, and evaluates it with an interpreter, never running the model's code as JavaScript. Includes the `present_ui` model tool and the runtime core that runs cards on the client. Depends only on core |
 | `@echo-agent/base` | Assembly layer: the product contract, launcher parts, host capabilities (credentials, settings, project instructions, the observe panel) and the pipe shell. No terminal dependency |
 | `@echo-agent/tools` | Standard tool packs any product can mount: `echo:workspace` (files and search), `echo:shell` (bash, background jobs and the OS sandbox) and `echo:web` (fetch and search). Depends on core and base only |
 | `@echo-agent/tui` | Terminal shell: the interactive TUI and first-run setup, packaged as the terminal implementation of the shell port |
@@ -158,7 +157,6 @@ Runnable consumers live in [`examples/`](examples/): a real-provider hello world
 |---|---|
 | [`packages/core/`](packages/core/) | `@echo-agent/core` runtime and SDK |
 | [`packages/mcp/`](packages/mcp/) | `@echo-agent/mcp` MCP client |
-| [`packages/genui/`](packages/genui/) | `@echo-agent/genui` generative UI |
 | [`packages/base/`](packages/base/) | `@echo-agent/base` assembly layer |
 | [`packages/tools/`](packages/tools/) | `@echo-agent/tools` standard tool packs |
 | [`packages/tui/`](packages/tui/) | `@echo-agent/tui` terminal shell |

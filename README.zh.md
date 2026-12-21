@@ -143,7 +143,6 @@ try {
 |---|---|
 | `@echo-agent/core` | Runtime、engine、provider adapters、持久化、记忆、任务与 extension API |
 | `@echo-agent/mcp` | MCP 客户端：经 stdio 或 Streamable HTTP 连 MCP 服务器，把它们的工具注册到 agent 上，是 core 的 `AgentMcpPort` 的实现。只依赖 core 与官方 MCP SDK |
-| `@echo-agent/genui` | 生成式 UI：把模型写的受限 JSX 编译成卡片程序，并按产品的组件、数据来源和能力检查，用解释器求值，不把模型的代码当 JavaScript 执行。含模型工具 `present_ui`，以及在客户端运行卡片的运行时核心。只依赖 core |
 | `@echo-agent/base` | 装配层：产品契约、启动器部件、宿主能力（凭据、设置、项目指令、observe 面板）与管道壳。不依赖任何终端库 |
 | `@echo-agent/tools` | 任何产品都能挂的标准工具包：`echo:workspace`（文件与搜索）、`echo:shell`（bash、后台作业与操作系统沙箱）、`echo:web`（取网页与搜索）。只依赖 core 与 base |
 | `@echo-agent/tui` | 终端壳：交互 TUI 与首次运行引导，作为壳端口的终端实现打包 |
@@ -158,7 +157,6 @@ try {
 |---|---|
 | [`packages/core/`](packages/core/) | `@echo-agent/core` runtime 与 SDK |
 | [`packages/mcp/`](packages/mcp/) | `@echo-agent/mcp` MCP 客户端 |
-| [`packages/genui/`](packages/genui/) | `@echo-agent/genui` 生成式 UI |
 | [`packages/base/`](packages/base/) | `@echo-agent/base` 装配层 |
 | [`packages/tools/`](packages/tools/) | `@echo-agent/tools` 标准工具包 |
 | [`packages/tui/`](packages/tui/) | `@echo-agent/tui` 终端壳 |
