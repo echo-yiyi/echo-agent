@@ -225,6 +225,8 @@ function packStack(work: string, coreTgz: string): Record<string, string> {
   // MCP 客户端只依赖 core（外加 MCP SDK），排在 base 之前：base 依赖它（设置里配了服务器才动态 import）
   t["@echo-agent/mcp"] = packWorkspace(work, "packages/mcp", t);
   t["@echo-agent/base"] = packWorkspace(work, "packages/base", t);
+  // 生成式 UI 只依赖 core（外加 acorn 与 QuickJS），排在 tui 之前：终端壳依赖它把回答里的界面画出来
+  t["@echo-agent/genui"] = packWorkspace(work, "packages/genui", t);
   // 工具包只依赖 core 与 base，排在 base 之后；只有挂它的产品（coding）会真装到它，别的消费者多 pack 一个不碍事
   t["@echo-agent/tools"] = packWorkspace(work, "packages/tools", t);
   t["@echo-agent/tui"] = packWorkspace(work, "packages/tui", t);
@@ -713,7 +715,7 @@ describe("Distribution Gate：打包产物能被真实消费", () => {
     "tui 隔离消费：把 workspace 链接换成 tarball 之后，它的 typecheck 与全套单测仍绿",
     () => {
       // base、tools 与 tui 是它真实的依赖（启动器部件、文件 / shell / web 工具、终端壳），显式写出来——判据仍是「恰好等于」
-      isolatedConsumer("packages/cli", 3, ["@echo-agent/base", "@echo-agent/tools", "@echo-agent/tui"]);
+      isolatedConsumer("packages/cli", 3, ["@echo-agent/base", "@echo-agent/genui", "@echo-agent/tools", "@echo-agent/tui"]);
     },
     300_000,
   );
@@ -774,6 +776,95 @@ describe("Distribution Gate：打包产物能被真实消费", () => {
       // base 是它真实的依赖（read_file 读图片用 base 的图片加载），显式写出来——判据仍是「恰好等于」。
       // 它不依赖任何产品与壳：这条绿着，就是「工具不属于哪个产品」的机器判据
       isolatedConsumer("packages/tools", 5, ["@echo-agent/base"]);
+    },
+    300_000,
+  );
+
+  test(
+    "genui 隔离消费：把 workspace 链接换成 tarball 之后，它的 typecheck 与全套单测仍绿",
+    () => {
+      // 外部运行时依赖恰好三条：acorn 与 acorn-jsx（编译器）、quickjs-emscripten（沙箱），显式写出来——判据仍是「恰好等于」
+      isolatedConsumer("packages/genui", 5, ["acorn", "acorn-jsx", "quickjs-emscripten"]);
+    },
+    300_000,
+  );
+
+  test(
+    "genui：tarball 依赖恰好是 core + acorn + QuickJS；Node 与 Bun 都能经 exports 编译界面块、在 QuickJS 沙箱里渲染并响应事件",
+    () => {
+      // 编译器与运行时要进浏览器和 React Native（docs/design/generative-ui.md §2），不碰 core（compiler.test.ts 的可移植性用例守）；
+      // 根入口的 extension 依赖 core。Node 走 dist 支、Bun 走 src 支，两条都要真跑一次，不只是文件在。
+      const { work, tarball: coreTgz, cleanup } = packCore();
+      try {
+        const core = { "@echo-agent/core": coreTgz };
+        const all = { ...core, "@echo-agent/genui": packWorkspace(work, "packages/genui", core) };
+        const consumer = join(work, "genui-consumer");
+        mkdirSync(consumer, { recursive: true });
+        writeFileSync(
+          join(consumer, "package.json"),
+          JSON.stringify({ name: "dist-gate-genui-consumer", private: true, type: "module", dependencies: pinAll(all), overrides: pinAll(all) }),
+        );
+        const installed = sh(["bun", "install"], consumer);
+        expect([installed.ok, installed.out.slice(-400)]).toEqual([true, installed.out.slice(-400)]);
+
+        const pkgDir = join(consumer, "node_modules", "@echo-agent", "genui");
+        const manifest = JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf8")) as { dependencies?: Record<string, string> };
+        expect(Object.keys(manifest.dependencies ?? {}).sort()).toEqual(["@echo-agent/core", "acorn", "acorn-jsx", "quickjs-emscripten"]);
+        const { missing, checked } = distGaps(pkgDir);
+        expect(missing).toEqual([]);
+        expect(checked).toBeGreaterThan(0);
+        expect(readFileSync(join(pkgDir, "dist", "compiler", "index.d.ts"), "utf8")).toContain("compileBlock");
+        expect(readFileSync(join(pkgDir, "dist", "runtime", "index.d.ts"), "utf8")).toContain("createBlockRuntime");
+        expect(readFileSync(join(pkgDir, "dist", "web", "index.d.ts"), "utf8")).toContain("mountAnswer");
+        expect(readFileSync(join(pkgDir, "dist", "index.d.ts"), "utf8")).toContain("genuiEntry");
+
+        writeFileSync(
+          join(consumer, "run.mjs"),
+          [
+            'import { compileBlock, ECHO_BASE_CATALOG, stripUiBlocks } from "@echo-agent/genui/compiler";',
+            'import { createBlockRuntime } from "@echo-agent/genui/runtime";',
+            'import { createQuickJSEngine } from "@echo-agent/genui/quickjs";',
+            'import { genuiEntry, genuiInstructions } from "@echo-agent/genui";',
+            "",
+            "const source = [",
+            "  'const [people, setPeople] = useState(2)',",
+            "  '<Stack>',",
+            "  '  <Slider label=\"People\" value={people} min={1} max={8} onChange={setPeople} />',",
+            "  '  <Text>Flour {people * 125} g</Text>',",
+            "  '</Stack>',",
+            '].join("\\n");',
+            'const block = compileBlock(source, { blockId: "1-0", final: true, catalog: ECHO_BASE_CATALOG });',
+            "const engine = await createQuickJSEngine();",
+            'const rt = createBlockRuntime({ engine, blockId: "1-0", catalog: ECHO_BASE_CATALOG, host: { send() {}, note() {} } });',
+            "rt.update(block);",
+            'const texts = () => [...rt.snapshot().nodes.values()].filter((n) => n.type === "#text").map((n) => n.props.value);',
+            "const before = texts();",
+            'const slider = [...rt.snapshot().nodes.values()].find((n) => n.type === "Slider");',
+            'await rt.dispatch(slider.id, "onChange", [3]);',
+            "const after = texts();",
+            "rt.dispose();",
+            'const rejected = compileBlock("<div>hi</div>", { blockId: "1-1", final: true, catalog: ECHO_BASE_CATALOG }).problems.map((p) => p.code);',
+            'const stripped = stripUiBlocks("Hi.\\n\\n```ui\\n<Text>x</Text>\\n```\\n\\nBye.");',
+            "console.log(JSON.stringify({",
+            "  before, after, rejected,",
+            '  stripped: !stripped.includes("```") && stripped.includes("Bye."),',
+            '  prompt: genuiInstructions(ECHO_BASE_CATALOG).startsWith("# Generative UI"),',
+            "  entry: genuiEntry().entryId,",
+            "}));",
+          ].join("\n"),
+        );
+        for (const runtime of ["node", "bun"]) {
+          const run = sh([runtime, "run.mjs"], consumer);
+          expect(run.ok, `${runtime} 下 genui 跑失败：\n${run.out}`).toBe(true);
+          const line = run.out.split("\n").filter(Boolean).at(-1) ?? "{}";
+          expect([runtime, JSON.parse(line)]).toEqual([
+            runtime,
+            { before: ["Flour 250 g"], after: ["Flour 375 g"], rejected: ["html_tag"], stripped: true, prompt: true, entry: "echo:genui" },
+          ]);
+        }
+      } finally {
+        cleanup();
+      }
     },
     300_000,
   );

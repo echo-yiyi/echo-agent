@@ -1,0 +1,11 @@
+{
+  // 可移植性门：编译器、运行时、目录、QuickJS 适配器要进 React Native 与浏览器 worker（设计 §2）。
+  // 只给 ES 标准库，不给 Bun、Node、DOM 的类型——这几个目录里碰了它们的全局，这里当场红。
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "types": [],
+    "lib": ["ES2022"],
+    "noEmit": true
+  },
+  "include": ["src/compiler", "src/runtime", "src/catalog", "src/quickjs"]
+}

@@ -37,8 +37,8 @@
 //   · 守卫只看 tarball 的形状，不看代码对不对——那是 typecheck 与测试的事，CI 在调本脚本前跑。
 //   · `--dry-run` 证明不了 OIDC 那一步：`repository.url` 是否与仓库精确匹配只在服务端比对，
 //     第一次由 CI 发版时才验。
-//   · core 与 mcp 的 `dist/` 由各自的 `prepack`（`bun run build`）在打包时产出，本脚本不另外 build。
-//     mcp 的 build 读 core 的 dist 类型，所以 `ORDER` 里 core 排在它前面。
+//   · core、mcp 与 genui 的 `dist/` 由各自的 `prepack`（`bun run build`）在打包时产出，本脚本不另外 build。
+//     mcp 与 genui 的 build 读 core 的 dist 类型，所以 `ORDER` 里 core 排在它们前面；tui 依赖 genui，排在它后面。
 
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -47,7 +47,7 @@ import { join } from "node:path";
 const ROOT = join(import.meta.dir, "..");
 
 /** 发布顺序即依赖顺序：每个包只依赖排在它前面的。 */
-const ORDER = ["core", "mcp", "base", "tools", "tui", "cli", "coding"] as const;
+const ORDER = ["core", "mcp", "genui", "base", "tools", "tui", "cli", "coding"] as const;
 
 type Manifest = { name: string; version: string; dependencies?: Record<string, string> };
 type Packed = { name: string; version: string; tgz: string };

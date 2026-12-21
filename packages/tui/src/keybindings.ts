@@ -38,6 +38,14 @@ export const APP_KEYBINDINGS = {
   // 权限询问的答法。pi 没有这一对——它的权限 UI 是另一套；名字沿用 `app.*` 前缀只是为了归类。
   "app.permission.allow": { defaultKeys: "y", description: "放行待答的权限询问" },
   "app.permission.deny": { defaultKeys: "n", description: "拒绝待答的权限询问" },
+  // 回答里的界面（生成式 UI）。进入只在输入行为空时认 Tab；进入之后下面几个键归界面，Esc 回到输入行
+  "app.ui.focus": { defaultKeys: "tab", description: "输入行为空时操作回答里的界面" },
+  "app.ui.next": { defaultKeys: ["tab", "down"], description: "界面里：下一个控件" },
+  "app.ui.prev": { defaultKeys: ["shift+tab", "up"], description: "界面里：上一个控件" },
+  "app.ui.increase": { defaultKeys: "right", description: "界面里：滑块加一档 / 下一个选项" },
+  "app.ui.decrease": { defaultKeys: "left", description: "界面里：滑块减一档 / 上一个选项" },
+  "app.ui.activate": { defaultKeys: ["enter", "space"], description: "界面里：按下按钮 / 切换开关" },
+  "app.ui.leave": { defaultKeys: "escape", description: "界面里：回到输入行" },
 } as const satisfies Record<string, KeybindingDefinition>;
 
 /** 让 `KeybindingsManager.matches(data, "app.…")` 在类型上认得这几个名字（pi 也是这么扩的）。 */
@@ -52,6 +60,13 @@ declare module "@earendil-works/pi-tui" {
     "app.thinking.cycle": true;
     "app.permission.allow": true;
     "app.permission.deny": true;
+    "app.ui.focus": true;
+    "app.ui.next": true;
+    "app.ui.prev": true;
+    "app.ui.increase": true;
+    "app.ui.decrease": true;
+    "app.ui.activate": true;
+    "app.ui.leave": true;
   }
 }
 

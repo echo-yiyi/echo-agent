@@ -1,0 +1,21 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "declaration": true,
+    "declarationMap": true,
+    "sourceMap": true,
+    "outDir": "dist",
+    "rootDir": "src",
+    "module": "NodeNext",
+    "moduleResolution": "nodenext",
+    "rewriteRelativeImportExtensions": true,
+    // 构建时 `@echo-agent/core` 走它 exports 的 `types` 支（core 的 dist/*.d.ts），所以构建前 core 必须已经 build 过（同 mcp）
+    "customConditions": [],
+    // 构建不给 Bun / Node 的类型：源码一碰它们的全局，build 当场红。DOM 只给 src/web 用；
+    // 编译器、运行时、目录、QuickJS 适配器碰没碰 DOM 由 tsconfig.portable.json 另守。
+    "types": [],
+    "lib": ["ES2022", "DOM", "DOM.Iterable"]
+  },
+  "include": ["src"]
+}

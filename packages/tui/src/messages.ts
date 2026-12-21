@@ -35,8 +35,14 @@ export class UserMessage implements Component {
  * 流式：`update()` 用**权威 partial** 覆盖（`message_update` 带的就是此刻的完整 message），
  * 不自己攒 delta；`Markdown.setText()` 原地换文本，半截围栏它会自己补上。
  */
+/** 替换助手正文渲染的东西（回答里有界面块时，由 `genui.ts` 的 `TerminalAnswer` 接手正文）。 */
+export interface AssistantBody {
+  render(width: number): string[];
+}
+
 export class AssistantMessage implements Component {
   private readonly md = new Markdown("", 0, 0, MARKDOWN_THEME);
+  private body: AssistantBody | null = null;
   private text = "";
   private thinking = "";
   private streaming: boolean;
@@ -53,6 +59,11 @@ export class AssistantMessage implements Component {
     this.md.setText(text);
   }
 
+  /** 正文交给别的渲染（界面块）；thinking、流式省略号与结尾空行照旧。 */
+  setBody(body: AssistantBody | null): void {
+    this.body = body;
+  }
+
   render(width: number): string[] {
     // **空的助手条目不占地方**：只带 tool_use 的那一轮正文是空的，照直渲染会在工具行前面留出空白
     if (this.text === "" && this.thinking === "" && !this.streaming) return [];
@@ -62,7 +73,8 @@ export class AssistantMessage implements Component {
       if (this.text !== "") lines.push("");
     }
     // `Markdown` 把每行右侧补空格到宽度；去掉，免得空行变成一串空格、末尾多出看不见的东西
-    if (this.text !== "") for (const l of this.md.render(width)) lines.push(l.trimEnd());
+    if (this.body !== null) lines.push(...this.body.render(width));
+    else if (this.text !== "") for (const l of this.md.render(width)) lines.push(l.trimEnd());
     if (this.streaming) lines.push(dim("…"));
     lines.push("");
     return lines;

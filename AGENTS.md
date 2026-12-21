@@ -15,6 +15,7 @@
 | `packages/core/` | Runtime、engine、provider adapters、状态、记忆、任务与 extension API |
 | `packages/cli/` | `echo-agent`：通用 agent 产品，官方 CLI 与交互式 TUI；高层装配的消费者，不认识任何具体产品；挂上 `packages/tools` 的三条工具 extension |
 | `packages/mcp/` | `@echo-agent/mcp`：MCP 客户端，实现 core 的 `AgentMcpPort`——经 stdio 或 Streamable HTTP 连 MCP 服务器，把它们的工具注册到 agent 上。只依赖 `packages/core` 与 MCP SDK |
+| `packages/genui/` | `@echo-agent/genui`：生成式 UI——模型在回答里写 ```ui 块（JSX + JS），边收边编、在 QuickJS 沙箱里跑、把组件树补丁交给渲染端原生绘制；根入口是 agent 侧 extension（prompt 段、问题回传）与把用户操作送回会话的 `createUiSession`；`/compiler`、`/runtime` 不依赖 core、不碰平台全局，要能进浏览器与 React Native；`/quickjs` 是 QuickJS 引擎，`/web` 是网页参考渲染器。终端渲染端在 `packages/tui`。设计见 `docs/design/generative-ui.md` |
 | `packages/tools/` | `@echo-agent/tools`：对外部世界动手的标准工具包——`echo:workspace`（文件与搜索）、`echo:shell`（bash、后台作业、操作系统沙箱）、`echo:web`。不属于任何产品，产品按需挂；只依赖 `packages/core` 与 `packages/base` |
 | `packages/coding/` | `echo-coding`：coding agent 产品，与 `echo-agent` 平级、不依赖别的产品。自己拥有 prompt pack `echo:coding`、`echo:worktree` 与权限缺省，挂上 `packages/tools` 的 `echo:workspace` / `echo:shell` / `echo:web` |
 | `examples/` | 从 tarball 消费公共 API 的可运行示例 |
