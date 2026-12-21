@@ -182,7 +182,10 @@ function render(replay = false) {
     renderConversation(frame, c, t, log, replay);
   }
   stage.append(grid, log);
-  history.replaceState(null, "", `?case=${encodeURIComponent(state.caseKey)}&theme=${state.mode}`);
+  // 托管在沙箱框架里时改地址栏可能被拒；记不住选中项不影响显示。
+  try {
+    history.replaceState(null, "", `?case=${encodeURIComponent(state.caseKey)}&theme=${state.mode}`);
+  } catch {}
 }
 
 async function main() {
