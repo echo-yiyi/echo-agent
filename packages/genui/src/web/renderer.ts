@@ -266,7 +266,15 @@ export function mountBlock(container: El, runtime: UiBlockRuntime, options: Moun
       .filter((d) => Number.isFinite(d.value));
     const unit = str(p["unit"]);
     const kind = p["kind"] === "line" ? "line" : "bar";
-    el.replaceChildren(drawChart(data, kind, unit));
+    // 按容器的实际宽度画，字才不会跟着整张图缩小（窄屏上 520 宽的图缩到 300，11px 的字只剩 6px）。
+    // 元素刚建出来时还没挂进页面、量不到宽度，先按 520 画，挂上后的下一帧再按实际宽度重画一次。
+    const width = el.clientWidth;
+    el.replaceChildren(drawChart(data, kind, unit, width > 0 ? Math.min(960, Math.max(240, width)) : 520));
+    if (!(width > 0) && typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(() => {
+        if (el.clientWidth > 0 && el.isConnected) renderChart(el, p);
+      });
+    }
   };
 
   const syncChildren = (parent: El, n: UiNode) => {
@@ -346,9 +354,8 @@ function fmt(v: number): string {
  * 单序列图：柱宽 ≤ 24、顶端 4px 圆角、底端方角，从同一条基线长出；只给最大值直标，其余悬停看。
  * 颜色只用主题的 `--gx-series-1`，文字一律用文字色。
  */
-function drawChart(data: { label: string; value: number }[], kind: "bar" | "line", unit: string): DocumentFragment {
+function drawChart(data: { label: string; value: number }[], kind: "bar" | "line", unit: string, W: number): DocumentFragment {
   const frag = document.createDocumentFragment();
-  const W = 520;
   const H = 180;
   const padL = 8;
   const padR = 8;
