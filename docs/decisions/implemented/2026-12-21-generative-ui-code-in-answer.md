@@ -1,6 +1,6 @@
 # 生成式 UI 推倒重来：模型在回答里写 JSX 与 JS，Echo 流式编译、QuickJS 沙箱执行、渲染端原生绘制
 
-> 状态:proposed · 提出并拍板 2026-12-21（用户，设计对话中，原话见下）· 已实现、未合并（实现时与设计稿有 12 处出入，列在设计 §12，待拍板；拍完再移入 implemented/） · 设计见 [生成式 UI](../../design/generative-ui.md) · 取代 2026-12-19 的方案（已由 PR #69 整体回滚；旧设计稿与旧决策记录「生成式 UI 做进 Echo」的全文在 git 提交 `e55d9c1` 里）
+> 状态:implemented · 提出并拍板 2026-12-21（用户，设计对话中，原话见下）· 实现 2026-12-21（PR #71）· 实现时补的 12 条细化 2026-12-21 用户拍板，见「实现时补的细化」· 落地 `packages/genui/`、`packages/tui/src/genui.ts`、`packages/cli/src/product.ts`、`packages/base/src/observe/` · 设计见 [生成式 UI](../../design/generative-ui.md) · 取代 2026-12-19 的方案（已由 PR #69 整体回滚；旧设计稿与旧决策记录「生成式 UI 做进 Echo」的全文在 git 提交 `e55d9c1` 里）
 
 ## 现状（拍板前）
 
@@ -40,8 +40,26 @@
 - Echo 自己的产品先用上。
 - 验收能在本仓判定。
 
+## 实现时补的细化
+
+实现时有 12 处和设计初稿写法不同。2026-12-21 用户分三问作答：第 9 条 base 依赖 genui，「留着」；第 12 条 Claude 经命令行调用，「算」满足 R5；其余 10 条，「全部按实现接受」。都已改进设计正文：
+
+1. 流式中途块 id 是临时的 `pending-<序号>`，`message_end` 时换成 `<at>-<序号>`，状态不变。设计 §1。
+2. 模型怎么知道工具调用 id：extension 经 `postToolUse` 给带结构化数据的工具结果末尾加一行英文，写明调用 id 和数据形状，这一行写进 transcript。设计 §7.3。
+3. JSX 改写成保留名 `__echo_jsx` / `__echo_fragment`，不用 `h`（真模型会把 `h` 遮住）。设计 §4.1。
+4. 控制器多了 `blockId`、`snapshot()`、`failure`、`onFailure()`。设计 §5.2。
+5. 初稿没列的公开件：`createAnswerView()`、`createSourcePolicy()`、子路径 `/web` 与 `/assets`、`createQuickJSEngine({ wasmBinary })`。设计 §2。
+6. prompt 段开头明说没有 `ui` 工具。设计 §3。
+7. 终端键位：数字直达、Tab 进入，都是可改键的 `app.ui.*`。设计 §12.1。
+8. echo-agent 只在交互形态挂 extension，echo-coding 不挂。设计 §12.1。
+9. 包间依赖：tui、echo-agent、base 依赖 genui。base 是为了 observe 面板的界面预览，有页面来要渲染器时才动态 import。设计 §2。
+10. 没有待交的 note 时，`createUiSession()` 照常调 `prompt(text, images)`；有待交的 note 才用数组形式。设计 §7.1。
+11. observe 面板的界面预览放在 run 详情，只预览、不进会话。设计 §12.2。
+12. 第二家真实模型是 Claude Sonnet 5.5，经本机 `claude` 命令行调用：多轮写成文字记录、不能调 Echo 工具（2 个场景跳过）、输出里的邮箱换成 `[email]`。设计 §12.3。
+
 ## 后果
 
 - 包名 `@echo-agent/genui` 沿用，代码重写。npm 上的 0.15.0（旧方案）不撤，以后发新版本覆盖（用户 2026-12-21）。
 - 新依赖：`quickjs-emscripten`、`acorn`、`acorn-jsx`，三个都已拍板，实现时加进 `packages/genui`。
+- 新的包间依赖：`@echo-agent/tui`、`echo-agent`、`@echo-agent/base` 依赖 `@echo-agent/genui`（细化第 9 条）。
 - React Native 的 QuickJS 原生模块还没有选定，见设计稿 §5.3。一一作为第三方接入：渲染端和能力由它自己实现，React Native 适配器跟这条核实的结论走。
