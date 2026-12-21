@@ -17,6 +17,7 @@
       "version": "0.15.0",
       "dependencies": {
         "@echo-agent/core": "workspace:*",
+        "@echo-agent/genui": "workspace:*",
         "@echo-agent/mcp": "workspace:*",
       },
       "devDependencies": {

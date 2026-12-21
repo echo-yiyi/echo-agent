@@ -5,10 +5,10 @@ import { join } from "node:path";
 import { createEcho, createProvider, createProviderStreams, type AgentMessage, type Dialect, type Echo, type Provider } from "@echo-agent/core";
 import type { ProviderEvent } from "@echo-agent/core";
 import { textTurn, type ScriptedTurn } from "@echo-agent/core/testing";
-import { AnswerCompiler, ECHO_BASE_CATALOG } from "../src/compiler/index.ts";
+import { ECHO_BASE_CATALOG } from "../src/compiler/index.ts";
 import { answerText, createUiSession, genuiEntry, UI_MESSAGE_SOURCE } from "../src/index.ts";
 import { createQuickJSEngine } from "../src/quickjs/index.ts";
-import { createAnswerView, createBlockRuntime, type AnswerView, type UiBlockRuntime, type UiEngine, type UiNode } from "../src/runtime/index.ts";
+import { createAnswerView, type AnswerView, type UiBlockRuntime, type UiEngine, type UiNode } from "../src/runtime/index.ts";
 import { FIXTURES } from "./fixtures.ts";
 
 process.env["ECHO_HOME"] = mkdtempSync(join(tmpdir(), "echo-home-"));
@@ -75,7 +75,7 @@ async function start(script: ScriptedTurn[]) {
   });
   echos.push(echo);
   await echo.start();
-  return { echo, seen };
+  return { echo, seen, dir };
 }
 
 const ANSWER = `Two people need 125 g of flour.\n\n\`\`\`ui\n${FIXTURES["recipe"]}\n\`\`\`\n\nDrag the slider to change it.`;
@@ -175,16 +175,39 @@ describe("echo:genui with a scripted model", () => {
     expect(seen[2]!.messages.some((m) => textOf(m).includes("Unknown component"))).toBe(false);
   });
 
-  test("recompiling the stored answer rebuilds the same UI", async () => {
-    const { echo } = await start([chunkedTurn(ANSWER)]);
+  test("after the session is resumed from disk, the stored answer rebuilds the same UI", async () => {
+    const { echo, dir } = await start([chunkedTurn(ANSWER)]);
     const c = client(echo);
     await echo.send("flour?");
-    const stored = echo.agent.state.messages.find((m) => m.role === "assistant")!;
-    const again = new AnswerCompiler(ECHO_BASE_CATALOG, stored.at).update(answerText(stored), true).blocks[0]!;
-    const rt = createBlockRuntime({ engine, blockId: again.blockId, host: c.session.handlers });
-    rt.update(again);
     const live = c.runtimes()[0]!;
-    expect(live.blockId).toBe(again.blockId);
-    expect([...rt.snapshot().nodes.keys()].sort()).toEqual([...live.snapshot().nodes.keys()].sort());
+    const sessionId = echo.agent.state.sessionId!;
+    const tree = (rt: UiBlockRuntime) =>
+      [...rt.snapshot().nodes.values()].map((n) => JSON.stringify([n.id, n.type, n.props, n.events, n.children])).sort();
+    const before = tree(live);
+    await echo.stop();
+    echos.splice(echos.indexOf(echo), 1);
+
+    // 新进程那一侧：同一个状态目录、同一个会话 id，从盘上读回 transcript。
+    const resumed = await createEcho({
+      provider: scriptedProvider([], []),
+      allowNetwork: false,
+      stateDir: dir,
+      sessionId,
+      withoutMemory: true,
+      extensionDirs: [],
+      workspace: dir,
+      extensions: [genuiEntry()],
+    });
+    echos.push(resumed);
+    await resumed.start();
+    expect(resumed.agent.state.sessionId).toBe(sessionId);
+    const stored = resumed.agent.state.messages.find((m) => m.role === "assistant")!;
+    const view = createAnswerView({ engine, catalog: ECHO_BASE_CATALOG, host: createUiSession(resumed.agent).handlers, messageAt: stored.at });
+    view.update(answerText(stored), true, stored.at);
+    const again = view.blocks[0]!;
+    expect(again.blockId).toBe(live.blockId);
+    expect(again.failure).toBeNull();
+    expect(tree(again)).toEqual(before);
+    expect(before.length).toBeGreaterThan(3);
   });
 });

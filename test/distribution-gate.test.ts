@@ -224,9 +224,10 @@ function packStack(work: string, coreTgz: string): Record<string, string> {
   const t: Record<string, string> = { "@echo-agent/core": coreTgz };
   // MCP 客户端只依赖 core（外加 MCP SDK），排在 base 之前：base 依赖它（设置里配了服务器才动态 import）
   t["@echo-agent/mcp"] = packWorkspace(work, "packages/mcp", t);
-  t["@echo-agent/base"] = packWorkspace(work, "packages/base", t);
-  // 生成式 UI 只依赖 core（外加 acorn 与 QuickJS），排在 tui 之前：终端壳依赖它把回答里的界面画出来
+  // 生成式 UI 只依赖 core（外加 acorn 与 QuickJS），排在 base 与 tui 之前：observe 面板的界面预览
+  // （有页面要时才动态 import）与终端壳都依赖它
   t["@echo-agent/genui"] = packWorkspace(work, "packages/genui", t);
+  t["@echo-agent/base"] = packWorkspace(work, "packages/base", t);
   // 工具包只依赖 core 与 base，排在 base 之后；只有挂它的产品（coding）会真装到它，别的消费者多 pack 一个不碍事
   t["@echo-agent/tools"] = packWorkspace(work, "packages/tools", t);
   t["@echo-agent/tui"] = packWorkspace(work, "packages/tui", t);
@@ -817,6 +818,8 @@ describe("Distribution Gate：打包产物能被真实消费", () => {
         expect(readFileSync(join(pkgDir, "dist", "runtime", "index.d.ts"), "utf8")).toContain("createBlockRuntime");
         expect(readFileSync(join(pkgDir, "dist", "web", "index.d.ts"), "utf8")).toContain("mountAnswer");
         expect(readFileSync(join(pkgDir, "dist", "index.d.ts"), "utf8")).toContain("genuiEntry");
+        // 浏览器打包产物随包发出：observe 面板在 Node 下没法现场打包，靠的就是它
+        expect(existsSync(join(pkgDir, "dist", "browser", "genui-web.js"))).toBe(true);
 
         writeFileSync(
           join(consumer, "run.mjs"),
@@ -825,6 +828,7 @@ describe("Distribution Gate：打包产物能被真实消费", () => {
             'import { createBlockRuntime } from "@echo-agent/genui/runtime";',
             'import { createQuickJSEngine } from "@echo-agent/genui/quickjs";',
             'import { genuiEntry, genuiInstructions } from "@echo-agent/genui";',
+            'import { loadGenuiBrowserAssets } from "@echo-agent/genui/assets";',
             "",
             "const source = [",
             "  'const [people, setPeople] = useState(2)',",
@@ -850,6 +854,7 @@ describe("Distribution Gate：打包产物能被真实消费", () => {
             '  stripped: !stripped.includes("```") && stripped.includes("Bye."),',
             '  prompt: genuiInstructions(ECHO_BASE_CATALOG).startsWith("# Generative UI"),',
             "  entry: genuiEntry().entryId,",
+            "  assets: (() => { const a = loadGenuiBrowserAssets(); return /export\\s*\\{[^}]*\\bpreview\\b/.test(a.script) && a.wasm[1] === 0x61 && a.wasm[2] === 0x73 && a.wasm[3] === 0x6d; })(),",
             "}));",
           ].join("\n"),
         );
@@ -859,7 +864,7 @@ describe("Distribution Gate：打包产物能被真实消费", () => {
           const line = run.out.split("\n").filter(Boolean).at(-1) ?? "{}";
           expect([runtime, JSON.parse(line)]).toEqual([
             runtime,
-            { before: ["Flour 250 g"], after: ["Flour 375 g"], rejected: ["html_tag"], stripped: true, prompt: true, entry: "echo:genui" },
+            { before: ["Flour 250 g"], after: ["Flour 375 g"], rejected: ["html_tag"], stripped: true, prompt: true, entry: "echo:genui", assets: true },
           ]);
         }
       } finally {

@@ -26,7 +26,7 @@
 - 第一期不让界面直接调用 agent 侧的工具（§10）。
 - 不做出处类型推导。要事实可信，用 `ui.toolResult()` 绑定工具的真实结果（§7.3）。
 
-**待拍板。** 实现时有 11 处和本稿写法不同，集中列在 §12，逐条等拍板。编译器用 `acorn` 加 `acorn-jsx` 解析，2026-12-21 已拍板，见决策记录第 5 条。
+**待拍板。** 实现时有 12 处和本稿写法不同，集中列在 §12，逐条等拍板。编译器用 `acorn` 加 `acorn-jsx` 解析，2026-12-21 已拍板，见决策记录第 5 条。
 
 **待核实**（不影响方向，实现前要有结论）：
 - React Native 上用哪个 QuickJS 原生模块。候选有 `react-native-quickjs-sandbox`（1.0.1，2026-07）和 `@react-native-quickjs/quickjs`（1.0.0-alpha.0），成熟度都一般（§5.3）。
@@ -368,16 +368,17 @@ React Native 适配器跟 §5.3 的核实结论走，单独成批。
 
 ## 12. 实现时与本稿的出入（待拍板）
 
-实现时有 11 处和上文写法不同。下面每条写清楚：本稿原来怎么写、实现里实际怎么做、为什么这么做。拍板后，接受的改进正文，不接受的改回实现；这一节随之删掉，结论记进决策记录。
+实现时有 12 处和上文写法不同。下面每条写清楚：本稿原来怎么写、实现里实际怎么做、为什么这么做。拍板后，接受的改进正文，不接受的改回实现；这一节随之删掉，结论记进决策记录。
 
 1. **块 id 在流式中途是临时的。** §1 说块 id 是「回答的 `at` 加序号」。但 core 到 `message_end` 才给消息填 `at`，流式中途拿不到。实现里，回答写完之前块 id 是 `pending-<序号>`，`message_end` 时改成 `<at>-<序号>`，块的状态保留不动（[`blockIdOf()`](../../packages/genui/src/compiler/compile.ts#symbol=blockIdOf)、[`createAnswerView()`](../../packages/genui/src/runtime/answer-view.ts#symbol=createAnswerView)）。在临时 id 期间调用的 `ui.note()`，归在临时 id 下。
 2. **模型怎么知道工具调用的 id。** §7.3 让模型写 `ui.toolResult("call_7")`，但模型看到的工具结果正文里没有调用 id。实现里，agent 侧 extension 经 `postToolUse` 给带 `metadata.structuredContent` 的工具结果末尾加一行英文，写明调用 id 和数据的形状（[`toolResultHint()`](../../packages/genui/src/agent/extension.ts#symbol=toolResultHint)）。这一行会写进 transcript。真模型评测里，两个模型在 2 个工具场景中都用对了 id。
 3. **JSX 改写的目标名。** §4.1 第 3 步写的是改写成 `h(...)`。真模型会写 `const [h, setH] = useState()`、`.map((h) => …)`，把 `h` 遮住，界面就报 `not a function`（两个模型各碰到一次）。实现里改写成保留名 `__echo_jsx(...)` / `__echo_fragment`，在沙箱里设成不可改写（[`JSX_FACTORY`](../../packages/genui/src/compiler/transform.ts#symbol=JSX_FACTORY)）。
 4. **控制器接口多了三项。** §5.2 的 `UiBlockRuntime` 只有 `update` / `dispatch` / `subscribe` / `dispose`。实现加了三项：`snapshot()`，渲染端后挂上来时一次拿到当前整棵树；`failure` 和 `onFailure()`，渲染端据此换成后备文字（[`UiBlockRuntime`](../../packages/genui/src/runtime/block-runtime.ts#symbol=UiBlockRuntime)）。
-5. **本稿没列、实现里加的公开件。** 一是 `createAnswerView()`，把「一条回答 → Markdown 段加每块一个控制器」这段接线收在一处，终端、网页、评测共用；二是 `createSourcePolicy()`，即 §8 的来源策略；三是子路径 `@echo-agent/genui/web`，网页参考渲染器带四套主题；四是 `createQuickJSEngine({ wasmBinary })`，浏览器里直接交 wasm 字节，不必另外托管文件。
+5. **本稿没列、实现里加的公开件。** 一是 `createAnswerView()`，把「一条回答 → Markdown 段加每块一个控制器」这段接线收在一处，终端、网页、评测共用；二是 `createSourcePolicy()`，即 §8 的来源策略；三是子路径 `@echo-agent/genui/web`，网页参考渲染器带四套主题；四是 `createQuickJSEngine({ wasmBinary })`，浏览器里直接交 wasm 字节，不必另外托管文件；五是子路径 `@echo-agent/genui/assets`（[`loadGenuiBrowserAssets()`](../../packages/genui/src/assets.ts#symbol=loadGenuiBrowserAssets)），给提供网页的服务端拿浏览器打包产物（导出 `preview()`，构建时由 `bun build` 打进 `dist/browser/`）和 QuickJS 的 wasm，observe 面板就靠它。
 6. **prompt 段多了一句「不是工具」。** 评测第一轮里，`deepseek-flash` 有 3 个场景去调用一个叫 `ui` 的工具，其中 2 个因此没出界面。实现在 prompt 段开头加了一句：界面块是回答文字的一部分，没有 `ui` 工具（[`genuiInstructions()`](../../packages/genui/src/agent/prompt.ts#symbol=genuiInstructions)）。加上之后，最后一轮全量评测里 `deepseek-flash` 还剩 1 个场景（选餐厅）两轮都先调了一次 `ui` 工具，被拒后照样写出了界面块。
 7. **终端怎么操作界面。** 本稿只说「按编号点按钮」。实现里：数字键 1–9 直接按下对应的控件；输入行为空时按 Tab 进入界面；进入后 ↑↓ 或 Tab 换控件，←→ 调滑块或切选项，回车或空格按下，Esc 回到输入行；Ctrl+C 这类控制键照常生效。这些都是 tui 键位表里的 `app.ui.*`，用户可以改键（`packages/tui/src/keybindings.ts`）。
 8. **echo-agent 只在交互形态挂这个 extension。** 管道形态和 `--serve` 没有渲染端，挂上只会让模型白写界面块，所以不挂（`packages/cli/src/product.ts`）。echo-coding 没有挂。
-9. **新增的包间依赖。** `@echo-agent/tui` 依赖 genui（终端渲染端要用编译器和运行时），`echo-agent` 依赖 genui（要挂 extension）。base 和 tools 不依赖它。`docs/architecture.md` §1 已经按这个写。
+9. **新增的包间依赖。** `@echo-agent/tui` 依赖 genui（终端渲染端要用编译器和运行时），`echo-agent` 依赖 genui（要挂 extension），`@echo-agent/base` 依赖 genui（observe 面板的界面预览；有页面来要渲染器时才动态 import，面板启动不加载它）。tools 不依赖它。`docs/architecture.md` §1 已经按这个写。
 10. **session 的发消息入口。** 没有待交的 note 时，[`createUiSession()`](../../packages/genui/src/agent/session.ts#symbol=createUiSession) 的 `prompt()` 调用 `runtime.prompt(text, images)`，和不挂 genui 时完全一样；有待交的 note 时才改用 §7.1 的数组形式 `prompt([...notes, user])`。这样 tui 现有的测试一条没改。
-11. **验收没做到的两处。** 一是 R4 写的「挂在 observe 面板的会话页」没做：网页渲染器以 `@echo-agent/genui/web` 交付，效果用评测画廊页面（`packages/genui/eval/gallery.ts`）演示，没有接进 observe 面板。二是 R5 要求「至少两家真实模型」，实际只跑了 DeepSeek 一家的两个模型（`deepseek-flash`、`deepseek-v4-pro`），因为本机只有这一家的凭据。
+11. **observe 面板里的界面在 run 详情，只预览。** R4 写的是「挂在 observe 面板的会话页」。面板的会话页只列 run，回答正文在 run 详情里模型那一步的「回答」旁边，所以界面预览放在那里（`packages/base/src/observe/page.html` 的 `uiPreviewBlk`），只在 `content` 档记了正文时出现。这里只预览：按钮要发的话、要记的 note 只在预览下面列出来，不进会话；`ui.toolResult()` 一律取不到，绑定工具结果的块显示后备文字。
+12. **第二家模型经命令行调用。** R5 要求至少两家真实模型。本机只有 DeepSeek 的 API 凭据，第二家用的是 Anthropic 的 Claude Sonnet 5.5，经本机的 `claude` 命令行调用，评测里包成一个 provider（`packages/genui/eval/claude-cli-provider.ts`，不随包发布），照样走 Echo 的整条管线。和直连 API 的区别：多轮对话写成一段文字记录交给模型；它调不了 Echo 的工具，要工具的 2 个场景对它跳过；命令行会往上下文里放账户信息，所以输出里的邮箱地址一律换成 `[email]`（评测记录里一次也没出现）。

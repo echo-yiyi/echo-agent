@@ -1,0 +1,9 @@
+{
+  // 只编 src/assets.ts：它是给服务端用的，要 Node 的模块。单独编，tsconfig.build.json 对其余源码「不给 Bun / Node 类型」的守卫不受影响。
+  "extends": "./tsconfig.build.json",
+  "compilerOptions": {
+    "types": ["bun"]
+  },
+  "include": ["src/assets.ts"],
+  "exclude": []
+}

@@ -22,6 +22,7 @@ UI is rebuilt from that text whenever a client shows it.
 | `@echo-agent/genui/runtime` | The host side of the sandbox: one controller per block that keeps state across streamed versions, emits patches, dispatches events, and enforces limits (`createBlockRuntime`, `createAnswerView`, `createSourcePolicy`). Engine-agnostic | nothing |
 | `@echo-agent/genui/quickjs` | The QuickJS engine for the runtime (`createQuickJSEngine`), built on `quickjs-emscripten` | quickjs-emscripten |
 | `@echo-agent/genui/web` | A DOM reference renderer with four themes (`mountAnswer`, `GENUI_CSS`, `themeClass`) | nothing |
+| `@echo-agent/genui/assets` | For a server that hands pages a ready-made renderer: `loadGenuiBrowserAssets()` returns the browser bundle (an ES module exporting `preview(container, text, options)`) and the QuickJS wasm. The observe panel serves them to show a UI preview next to an answer. Node or Bun only | Node built-ins |
 
 `/compiler` and `/runtime` use no Node, Bun or DOM globals; `tsconfig.portable.json` type-checks
 them with the ES library only. The terminal renderer is part of `@echo-agent/tui`.

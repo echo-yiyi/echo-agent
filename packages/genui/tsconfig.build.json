@@ -17,5 +17,7 @@
     "types": [],
     "lib": ["ES2022", "DOM", "DOM.Iterable"]
   },
-  "include": ["src"]
+  "include": ["src"],
+  // 服务端专用、要 Node 模块的文件另由 tsconfig.assets.json 编
+  "exclude": ["src/assets.ts"]
 }

@@ -133,7 +133,7 @@ body:not([data-ready]) main::before { content: "正在加载 QuickJS…"; color:
 <body>
 <header>
   <h1>Echo 生成式 UI · 真实模型效果</h1>
-  <p>下面每个回答都是真实模型（DeepSeek）在 Echo 里写出的原文：Markdown 加 <code>\`\`\`ui</code> 界面块。打开这一页时，界面块在你的浏览器里由 QuickJS（wasm）沙箱现场编译、执行，再由网页参考渲染器画出来——滑块能拖、按钮能点，同一棵组件树可以切成四种长相。生成于 ${new Date().toISOString().slice(0, 16).replace("T", " ")} UTC。</p>
+  <p>下面每个回答都是真实模型（DeepSeek 两个模型；Anthropic 的 Claude Sonnet 经本机 claude 命令行调用，要 Echo 工具的两个场景对它跳过）在 Echo 里写出的原文：Markdown 加 <code>\`\`\`ui</code> 界面块。打开这一页时，界面块在你的浏览器里由 QuickJS（wasm）沙箱现场编译、执行，再由网页参考渲染器画出来——滑块能拖、按钮能点，同一棵组件树可以切成四种长相。生成于 ${new Date().toISOString().slice(0, 16).replace("T", " ")} UTC。</p>
   <div id="summary"></div>
 </header>
 <div class="g-layout">

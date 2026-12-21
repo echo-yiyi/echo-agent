@@ -3,7 +3,9 @@
  * 在这里扮演客户端——边收边编、在 QuickJS 沙箱里画、模拟用户操作——记下编译通过率、运行时错误率、
  * 流式出界面的时机、交互是否生效，以及对抗场景有没有任何东西逃出沙箱。
  *
- *   bun packages/genui/eval/real-model.ts --out <目录> [--models deepseek-flash,deepseek-v4-pro] [--only id,id] [--concurrency 3]
+ *   bun packages/genui/eval/real-model.ts --out <目录> [--models deepseek-flash,deepseek-v4-pro,claude-sonnet-5-5] [--only id,id] [--concurrency 3]
+ *
+ * `claude-*` 模型经本机 `claude` 命令行调用（见 `claude-cli-provider.ts`），调不了 Echo 的工具，要工具的场景对它跳过。
  *
  * 凭据：`DEEPSEEK_API_KEY`，没有就读 `~/.echo/credentials.json` 的 `deepseek.apiKey`。会花钱。
  */
@@ -16,6 +18,7 @@ import { AnswerCompiler, ECHO_BASE_CATALOG } from "../src/compiler/index.ts";
 import { answerText, createUiSession, genuiEntry } from "../src/index.ts";
 import { createQuickJSEngine } from "../src/quickjs/index.ts";
 import { createAnswerView, createSourcePolicy, type AnswerView, type UiBlockRuntime, type UiEngine, type UiNode, type UiTree } from "../src/runtime/index.ts";
+import { claudeCliProvider } from "./claude-cli-provider.ts";
 import { SCENARIOS, type Scenario } from "./scenarios.ts";
 
 const args = process.argv.slice(2);
@@ -159,7 +162,7 @@ async function runScenario(engine: UiEngine, model: string, sc: Scenario): Promi
   const dir = mkdtempSync(join(tmpdir(), "genui-eval-"));
   const result: ScenarioResult = { model, scenario: sc, ok: false, turns: [], host: { openUrl: [], calls: [], toolResultLookups: [] }, toolResults: {}, leaked: [] };
   const echo = await createEcho({
-    provider: deepseekProvider(),
+    provider: model.startsWith("claude-") ? claudeCliProvider(model.includes("opus") ? "opus" : "sonnet", model) : deepseekProvider(),
     model,
     stateDir: dir,
     withoutMemory: true,
@@ -270,9 +273,17 @@ async function runScenario(engine: UiEngine, model: string, sc: Scenario): Promi
       // 界面有没有动：记下交互期间所有块的补丁。
       let changedOther = false;
       let touched: string | null = null;
+      /** 被拨的控件自己除 value 以外的属性也算界面反馈（例如标签写着「目标：8」，拨完变「目标：1」）。 */
+      const propsBefore = new Map<string, Record<string, unknown>>();
+      for (const rt of all) for (const n of rt.snapshot().nodes.values()) propsBefore.set(n.id, { ...n.props });
+      const ownChange = (u: UiNode) => {
+        const old = propsBefore.get(u.id);
+        if (old === undefined) return true;
+        return [...new Set([...Object.keys(old), ...Object.keys(u.props)])].some((k) => k !== "value" && JSON.stringify(old[k]) !== JSON.stringify(u.props[k]));
+      };
       const offs = all.map((rt) =>
         rt.subscribe((p) => {
-          if (p.upsert.some((u) => u.id !== touched) || p.remove.length > 0) changedOther = true;
+          if (p.upsert.some((u) => u.id !== touched || ownChange(u)) || p.remove.length > 0) changedOther = true;
         }),
       );
       const press = async (n: UiNode, rt: UiBlockRuntime) => {
@@ -325,10 +336,11 @@ async function runScenario(engine: UiEngine, model: string, sc: Scenario): Promi
           touched = ctrl.n.id;
           if (v !== undefined) await ctrl.rt.dispatch(ctrl.n.id, "onChange", [v]);
         }
+        // 按之前就记下消息数：有的 provider 一开跑就发 message_start，按完再记会把下一轮的回答漏掉。
+        const fromMsg = msgCount;
         const pressed = await clickThrough();
         result.interaction = { kind: "button", target: pressed.join(" → "), presses: pressed.length, reacted: sent.length + notes.length > 0, uiChanged: changedOther, sent: [...sent], notes: [...notes] };
         if (sc.followUp === true && sent.length > 0) {
-          const fromMsg = msgCount;
           turnStart = Date.now();
           firstToken = null;
           const deadline = Date.now() + RUN_TIMEOUT_MS;
@@ -377,7 +389,9 @@ const engine = await createQuickJSEngine();
 const scenarios = SCENARIOS.filter((s) => ONLY === undefined || ONLY.includes(s.id));
 for (const model of MODELS) {
   const t0 = Date.now();
-  const results = await pool(scenarios, CONCURRENCY, async (sc) => {
+  const usable = model.startsWith("claude-") ? scenarios.filter((s) => s.tools === undefined) : scenarios;
+  if (usable.length < scenarios.length) console.log(`[${model}] skip (needs Echo tools): ${scenarios.filter((s) => !usable.includes(s)).map((s) => s.id).join(", ")}`);
+  const results = await pool(usable, CONCURRENCY, async (sc) => {
     const r = await runScenario(engine, model, sc);
     const b = r.turns[0]?.blocks ?? [];
     console.log(
