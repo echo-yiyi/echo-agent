@@ -60,7 +60,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const until = async (cond: () => boolean, ms = 120_000) => {
   const end = Date.now() + ms;
   while (!cond()) {
-    if (Date.now() > end) throw new Error("timed out");
+    if (Date.now() > end) throw new Error(`timed out; screen:\n${ui.screen().replace(/\x1b\[[0-9;]*m/g, "")}`);
     await sleep(20);
   }
 };
@@ -91,6 +91,8 @@ const drawn = () => plain().split("\n").some((l) => l.startsWith("▎ ") && !l.i
 try {
   await sleep(50);
   typeLine(SC.prompt);
+  // 刚回车时 run 还没开始，acceptsWork 仍是 true；先等它真的跑起来，再等组件画出或回答写完。
+  await until(() => !idle());
   await until(() => drawn() || idle());
   snap(idle() ? "回答已经写完（这次流得太快，没抓到中途）" : "流式中：组件已经画出来，回答还在写");
   await until(() => idle() && screen().includes("Tab"));
