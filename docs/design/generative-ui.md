@@ -202,6 +202,8 @@ interface UiIsolate {
 
 上限初值：每块内存 16 MB，每次渲染或事件 CPU 50 ms，每块 500 个节点，定时器最短 1 秒、最多 8 个。实现时写成常量，并配测试。
 
+CPU 期限只计沙箱自己在跑的时间：QuickJS 两次中断检查之间最多记 5 ms，隔得更久当作整个进程被系统挂起。另有一条墙上时间的硬上限，是期限的 10 倍。只看墙上时间的话，机器忙的时候一个按钮也会被误杀，而块一旦失败就不再恢复（`packages/genui/src/quickjs/deadline.ts#symbol=cpuDeadline`）。
+
 ### 5.2 迷你 React 与界面补丁
 
 每个沙箱启动时先注入一段 Echo 写的 JS：`__echo_jsx()` 与 `__echo_fragment`（§4.1）、`useState`、`useMemo`、`useEffect`、定时器、`format`，以及 `ui` 对象的沙箱一侧。界面块被包成一个函数组件。状态变化时重跑这个函数，得到新的组件树，和上一版比较后，只把变化以界面补丁交出去：
@@ -340,7 +342,7 @@ interface CapabilitySpec {
 | `Input` | `label`、`value`、`placeholder`、`onChange(text)` |
 | `Toggle` | `label`、`value`、`onChange(on)` |
 | `Select` | `label`、`value`、`options: { value, label }[]`、`onChange(value)` |
-| `Table` | `columns: { key, label }[]`、`rows: object[]` |
+| `Table` | `columns: { key, label }[]`、`rows: object[]`；单元格只放文字和数字，不放组件 |
 | `Chart` | `kind: "bar" \| "line"`、`data: { label, value }[]`、`unit`。R4 加入 |
 | `Image` | `src`、`alt`。`src` 受渲染端的来源策略约束（§8） |
 | `Divider` | 无 |
@@ -497,5 +499,5 @@ echo-agent 只在交互形态挂这个 extension（`packages/cli/src/product.ts`
 评测脚本是 `packages/genui/eval/real-model.ts`，画廊页面由 `eval/gallery.ts` 生成。本机只有 DeepSeek 的 API 凭据，第二家用的是 Anthropic 的 Claude Sonnet 5.5，经本机的 `claude` 命令行调用，评测里包成一个 provider（`packages/genui/eval/claude-cli-provider.ts`，不随包发布），照样走 Echo 的整条管线。和直连 API 的区别：
 
 - 多轮对话写成一段文字记录交给模型。
-- 它调不了 Echo 的工具，要工具的 2 个场景对它跳过。
+- 它调不了 Echo 的工具，要工具的场景（查天气、搜商品、存笔记）对它跳过。所以「界面调工具」只有 DeepSeek 两个模型的证据。
 - 命令行会往上下文里放账户信息，所以输出里的邮箱地址一律换成 `[email]`。

@@ -7,13 +7,13 @@ import {
   newQuickJSWASMModuleFromVariant,
   newVariant,
   RELEASE_SYNC,
-  shouldInterruptAfterDeadline,
   type QuickJSContext,
   type QuickJSHandle,
   type QuickJSRuntime,
   type QuickJSWASMModule,
 } from "quickjs-emscripten";
 import type { UiEngine, UiEvalResult, UiIsolate, UiLimits } from "../runtime/engine.ts";
+import { cpuDeadline } from "./deadline.ts";
 
 export interface QuickJSEngineOptions {
   /** 已经加载好的 QuickJS 模块；不给就加载 release-sync 变体。 */
@@ -84,7 +84,7 @@ class QuickJSIsolate implements UiIsolate {
     if (this.#disposed) return { ok: false, error: "The isolate was disposed." };
     if (this.#broken !== null) return { ok: false, error: this.#broken };
     const vm = this.#vm;
-    this.#rt.setInterruptHandler(shouldInterruptAfterDeadline(Date.now() + this.#limits.deadlineMs));
+    this.#rt.setInterruptHandler(cpuDeadline(this.#limits.deadlineMs));
     try {
       const r = vm.evalCode(code, "ui-block.js");
       let out: UiEvalResult;

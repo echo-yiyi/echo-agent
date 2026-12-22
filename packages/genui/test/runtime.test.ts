@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import { compileBlock, ECHO_BASE_CATALOG, mergeCatalogs, type UiCatalog } from "../src/compiler/index.ts";
+import { cpuDeadline } from "../src/quickjs/deadline.ts";
 import { createQuickJSEngine } from "../src/quickjs/index.ts";
 import { createBlockRuntime, createSourcePolicy, urlsIn, type UiBlockRuntime, type UiEngine, type UiHostHandlers, type UiNode } from "../src/runtime/index.ts";
 import { FIXTURES } from "./fixtures.ts";
@@ -187,6 +188,20 @@ describe("streaming keeps state", () => {
 });
 
 describe("limits", () => {
+  test("the deadline counts the time the sandbox ran, not the time the whole process was suspended", () => {
+    let t = 0;
+    const running = cpuDeadline(50, () => t);
+    let checks = 0;
+    while (!running()) (t += 1), checks++;
+    expect(checks).toBe(51); // running flat out: stopped right after 50 ms
+    t = 0;
+    const suspended = cpuDeadline(50, () => t);
+    t += 200; // one long stall on a busy machine
+    expect(suspended()).toBe(false);
+    t += 301; // but never past ten times the limit
+    expect(suspended()).toBe(true);
+  });
+
   test("an infinite loop in render is interrupted and fails the block", () => {
     const h = harness();
     const t0 = Date.now();

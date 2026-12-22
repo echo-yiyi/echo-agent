@@ -86,6 +86,9 @@ test("agent 忙的时候：只读的照样能调，别的当场拒；空闲下�
   expect((await agent.callTool({ name: "lookup", input: {}, ...auto })).content).toBe("found");
   const busy = await agent.callTool({ name: "write", input: {}, ...click });
   expect([busy.isError, busy.content]).toEqual([true, "The agent is busy: tool 'write' can be called once it has finished."]);
+  // 根本没有的工具不说「正忙」：等 agent 空闲也不会有
+  const missing = await agent.callTool({ name: "nope", input: {}, ...click });
+  expect([missing.isError, missing.content]).toEqual([true, "Unknown tool 'nope'"]);
   gate.open();
   await run;
   expect((await agent.callTool({ name: "write", input: {}, ...click })).content).toBe("wrote");

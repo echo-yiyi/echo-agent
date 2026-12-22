@@ -3570,8 +3570,9 @@ export class Agent {
       return toolError(model);
     };
     const tool = this.delegableTools().find((t) => t.name === call.name);
-    const readOnly = tool?.refreshable === true;
-    if (!call.gesture && tool !== undefined && !readOnly) {
+    // 菜单上没有这个名字的不等空闲、不排队：流水线会说清是没有这件工具，回「正忙」会让人以为等等就行
+    const readOnly = tool === undefined || tool.refreshable === true;
+    if (!call.gesture && !readOnly) {
       return refused("needs_gesture", `工具 '${call.name}' 没有标 refreshable，只能由用户的动作触发`, `Tool '${call.name}' can only be called from a user action such as onPress.`);
     }
     // 只读的查询在 agent 忙时也能调；别的要等空闲
