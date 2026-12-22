@@ -1,0 +1,33 @@
+/**
+ * 沙箱引擎接口（设计 §5.1）。平台适配器实现：网页、Bun、Node 用 quickjs-emscripten
+ * （`@echo-agent/genui/quickjs`）；React Native 用原生模块。
+ */
+export interface UiEngine {
+  createIsolate(limits: UiLimits): UiIsolate;
+}
+
+export interface UiLimits {
+  /** 每个界面块的内存上限，字节。 */
+  readonly memoryBytes: number;
+  /** 一次渲染或一次事件处理的 CPU 期限，毫秒。 */
+  readonly deadlineMs: number;
+  /** 一次渲染产出的节点数上限。 */
+  readonly maxNodes: number;
+}
+
+/** 上限初值（设计 §5.1）：每块 16 MB 内存，每次渲染或事件 50 ms，每块 500 个节点。 */
+export const DEFAULT_UI_LIMITS: UiLimits = {
+  memoryBytes: 16 * 1024 * 1024,
+  deadlineMs: 50,
+  maxNodes: 500,
+};
+
+export type UiEvalResult = { readonly ok: true; readonly value: unknown } | { readonly ok: false; readonly error: string };
+
+export interface UiIsolate {
+  /** 求值一段脚本，并跑完它排下的微任务。值以 JSON 跨越边界；超期、超内存、抛异常都返回错误，不抛出。 */
+  evaluate(code: string): UiEvalResult;
+  /** 把一个宿主函数暴露进沙箱的全局。参数与返回值以 JSON 跨越边界。 */
+  expose(name: string, fn: (...args: unknown[]) => unknown): void;
+  dispose(): void;
+}

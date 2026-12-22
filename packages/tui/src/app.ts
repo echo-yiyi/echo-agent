@@ -24,6 +24,8 @@ import {
   type TUI,
 } from "@earendil-works/pi-tui";
 import { Transcript, clean } from "./transcript.ts";
+import { createUiSession } from "@echo-agent/genui";
+import { TerminalUi } from "./genui.ts";
 import { wrap } from "./text.ts";
 import { wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { installKeybindings } from "./keybindings.ts";
@@ -292,6 +294,25 @@ export async function runTui(options: TuiAppOptions): Promise<number> {
   //
   // **键表先装、编辑器后造**：`Editor` 内部走 `getKeybindings()` 取键，装晚了它用的就是库缺省。
   const keys = installKeybindings();
+  // 回答里的界面（生成式 UI）：输入行的话也走 `uiSession.prompt`，界面攒下的 note 才会跟着这句话一起进去
+  const uiSession = createUiSession(agent);
+  const genui = new TerminalUi({
+    session: uiSession,
+    keys,
+    host: {
+      // 界面里的按钮发话 = 用户说话：空闲开一轮，在跑排队（收不下时输入行原样不动）
+      // 发出去之后焦点回到输入行：接下来要看的是回答
+      send: (text) => {
+        genui.blur();
+        void (busy() ? sendQueued("followUp", text, editor.getText()) : submit(text));
+      },
+      notice: (text) => {
+        transcript.push({ kind: "notice", text });
+        rerender();
+      },
+      rerender: () => rerender(),
+    },
+  });
   const editor = new Editor(ui, EDITOR_THEME, { paddingX: 1 });
   editor.onSubmit = (text: string): void => {
     const trimmed = text.trim();
@@ -547,6 +568,7 @@ export async function runTui(options: TuiAppOptions): Promise<number> {
         transcript.push({ kind: "notice", text: `[清空] 没清成：${result.reason}` });
       } else {
         transcript.clear();
+        genui.reset();
         transcript.push({ kind: "notice", text: "[清空] 对话已清；模型与 thinking 档位不动" });
       }
       rerender();
@@ -858,7 +880,10 @@ export async function runTui(options: TuiAppOptions): Promise<number> {
         // **用事件带的权威 partial，不自己攒 delta**：`message_update` 就带着此刻的完整 `message`。
         // 自己累加等于在 TUI 里维护第二份真相，重试 / 丢包 / 定稿修正时两边会分叉。
         if (streamingIndex === null) streamingIndex = transcript.push({ kind: "assistant", text: "", streaming: true });
-        transcript.setAssistantContent(streamingIndex, contentOf(event.message.content));
+        const content = contentOf(event.message.content);
+        transcript.setAssistantContent(streamingIndex, content);
+        const body = genui.stream(streamingIndex, content.text);
+        if (body !== null) transcript.setAssistantBody(streamingIndex, body);
         rerender();
         return;
       }
@@ -867,7 +892,11 @@ export async function runTui(options: TuiAppOptions): Promise<number> {
         // **无条件以定稿为准**，包括定稿为空（只带 tool_use 的那一轮、错误轮）：
         // 只发 done 的 provider 一个 delta 都没有，被修正的定稿也要覆盖旧 partial。
         if (streamingIndex === null) streamingIndex = transcript.push({ kind: "assistant", text: "", streaming: true });
-        transcript.finishAssistant(streamingIndex, contentOf(event.message.content));
+        const final = contentOf(event.message.content);
+        transcript.finishAssistant(streamingIndex, final);
+        // 定稿带着 `at`：界面块换成正式 id（设计 §4.1），state 跟着走
+        const finalBody = genui.finish(streamingIndex, final.text, event.message.at);
+        if (finalBody !== null) transcript.setAssistantBody(streamingIndex, finalBody);
         streamingIndex = null;
         rerender();
         return;
@@ -992,7 +1021,7 @@ export async function runTui(options: TuiAppOptions): Promise<number> {
       if (images !== undefined) rerender();
       // **`outcome` 里的错误不在这里显示**——`agent_end` 统一显示（见上面那支 case）。
       // 两边都显示 = 同一个错误在屏幕上出现两次（review 点名要避免的）。
-      await agent.prompt(text, images);
+      await uiSession.prompt(text, images);
     } catch (e) {
       // `prompt()` **自己抛**（被拒、已停）是另一回事：那种情况下 run 根本没开始，
       // 也就没有 `agent_end` 会来——不在这里显示就彻底没人显示了。
@@ -1096,6 +1125,16 @@ export async function runTui(options: TuiAppOptions): Promise<number> {
       // 数字**不**直答：以数字开头的自由文本（「2 weeks」）会被吞掉第一个字；序号也要回车才算数
       if (question !== null && questionList !== null && editor.getText() === "" && isListNavKey(keys, data)) {
         questionList.handleInput(data);
+        rerender();
+        return;
+      }
+      // 回答里的界面：焦点在界面上时按键先归它（Esc 回到输入行）；输入行为空时 Tab 进入
+      if (genui.focused && genui.handleInput(data)) {
+        rerender();
+        return;
+      }
+      if (keys.matches(data, "app.ui.focus") && editor.getText() === "" && question === null && pending === null && setup === null && modelPicker === null && genui.canFocus()) {
+        genui.focus();
         rerender();
         return;
       }
@@ -1232,6 +1271,7 @@ export async function runTui(options: TuiAppOptions): Promise<number> {
     detachAnnouncer?.();
     unsubscribeLifecycle();
     unsubscribe();
+    genui.dispose();
     // `setup` 只在闭包里被赋值，TS 在这个作用域把它收窄成了 null——显式标回类型再调
     (setup as CredentialSetup | null)?.dispose(); // 缓冲区里不留 key
     if (spinnerTimer !== null) clearInterval(spinnerTimer); // 停表：挂着 interval 进程收不了摊

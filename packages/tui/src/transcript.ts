@@ -13,7 +13,7 @@
 
 import type { AgentToolResult } from "@echo-agent/core";
 import { Container, type Component } from "@earendil-works/pi-tui";
-import { AssistantMessage, Notice, ToolExecution, UserMessage, type ToolState } from "./messages.ts";
+import { AssistantMessage, Notice, ToolExecution, UserMessage, type AssistantBody, type ToolState } from "./messages.ts";
 import { clean } from "./text.ts";
 
 export { clean } from "./text.ts";
@@ -94,6 +94,13 @@ export class Transcript {
     if (!(item instanceof AssistantMessage)) return;
     const content = typeof final === "string" ? { text: final } : final;
     item.update(clean(content.text), clean(content.thinking ?? ""), false);
+  }
+
+  /** 助手条目的正文换成别的渲染（回答里有界面块时）。 */
+  setAssistantBody(index: number, body: AssistantBody | null): void {
+    const item = this.items[index];
+    if (!(item instanceof AssistantMessage)) return;
+    item.setBody(body);
   }
 
   updateTool(index: number, patch: { name?: string; detail?: string; state?: ToolState; result?: AgentToolResult }): void {

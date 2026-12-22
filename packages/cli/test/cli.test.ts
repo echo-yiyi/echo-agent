@@ -811,8 +811,15 @@ test("preset：echo-agent 自带身份段、纪律段与工具包的三条；沙
   for (const interactive of [true, false]) {
     // 形态照装配层的缺省：分类器交互开、管道关；沙箱不包
     const preset = presetOf({ interactive, safetyClassifier: interactive, sandbox: false });
-    // 没有 echo:coding、没有 echo:worktree：那两条是 coding 产品自己的
-    expect(preset.extensions?.map((e) => e.entryId)).toEqual(["echo:identity", "echo:conduct", "echo:workspace", "echo:shell", "echo:web"]);
+    // 没有 echo:coding、没有 echo:worktree：那两条是 coding 产品自己的。回答里的界面只在交互形态挂（管道没地方画）
+    expect(preset.extensions?.map((e) => e.entryId)).toEqual([
+      "echo:identity",
+      "echo:conduct",
+      "echo:workspace",
+      "echo:shell",
+      "echo:web",
+      ...(interactive ? ["echo:genui"] : []),
+    ]);
     expect(preset.extensions?.find((e) => e.entryId === "echo:shell")?.config).toBeUndefined();
     // 产品不装策略；交给分类器的是形状，开不开不归它；没有沙箱就不提沙箱
     expect(preset.agent).toBeUndefined();

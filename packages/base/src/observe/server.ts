@@ -13,6 +13,9 @@
 //   GET /api/runs/<run-id>/records/<seq>/content
 //                                         那条记录引用的正文（`content` 档的 blob，`RecordContentResponse`）：点开时才读，不进 ViewModel
 //   GET /api/health                       会话根、每段的健康、会话清单读不出来的原因、读不了的会话
+//   GET /genui/web.js · /genui/quickjs.wasm
+//                                         回答里有界面块时，run 详情的「界面预览」按需加载的渲染器与 QuickJS（`@echo-agent/genui/assets`），
+//                                         同源、不出网；第一次请求时才加载 genui
 // reader 只读 rename 完成的观测文档，页面轮询与正在写的 agent 互不干扰。
 //
 // 观测库归 session（状态根 = session 目录，2026-09-03），agent 集群里几段并行——面板缺省列出会话根下**全部**有观测的段，
@@ -44,6 +47,16 @@ export type ObserveServer = Readonly<{
 }>;
 
 let pageCache: string | undefined;
+
+type GenuiAssets = { script: string; wasm: Uint8Array<ArrayBuffer> };
+let genuiAssets: Promise<GenuiAssets | { error: string }> | undefined;
+/** 界面预览的渲染器与 wasm：第一次有页面要时才加载 genui，之后进程内复用。加载失败如实回报，不影响面板其余部分。 */
+function loadGenuiAssets(): Promise<GenuiAssets | { error: string }> {
+  genuiAssets ??= import("@echo-agent/genui/assets")
+    .then((m) => m.loadGenuiBrowserAssets())
+    .catch((e: unknown) => ({ error: e instanceof Error ? e.message : String(e) }));
+  return genuiAssets;
+}
 
 /**
  * 页面 = page.html + 术语表 JSON。配色是页面自带的一组变量（2026-11-30 起不再注入设计系统的 token），
@@ -144,6 +157,13 @@ export function startObserveServer(opts: ObserveServerOptions): ObserveServer {
       try {
         if (url.pathname === "/") {
           return new Response(observePageHtml(), { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
+        }
+        if (url.pathname === "/genui/web.js" || url.pathname === "/genui/quickjs.wasm") {
+          const assets = await loadGenuiAssets();
+          if ("error" in assets) return new Response(`generative UI preview unavailable: ${assets.error}`, { status: 503, headers: { "content-type": "text/plain; charset=utf-8" } });
+          return url.pathname.endsWith(".js")
+            ? new Response(assets.script, { headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-store" } })
+            : new Response(assets.wasm, { headers: { "content-type": "application/wasm", "cache-control": "no-store" } });
         }
         if (url.pathname === "/api/health") {
           return json({

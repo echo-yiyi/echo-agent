@@ -54,6 +54,10 @@
       "bilingual": false
     },
     {
+      "path": "packages/genui/README.md",
+      "bilingual": false
+    },
+    {
       "path": "packages/tui/README.md",
       "bilingual": false
     },
@@ -558,7 +562,7 @@
       "bilingual": false
     },
     {
-      "path": "docs/decisions/proposed/2026-12-21-generative-ui-code-in-answer.md",
+      "path": "docs/decisions/implemented/2026-12-21-generative-ui-code-in-answer.md",
       "bilingual": false
     },
     {

@@ -257,6 +257,34 @@ test("content 档：/api/runs/<id> 的时间线带工具 params 与结果正文�
   for (const marker of ["argPreview", "eb.content", "b.thinking", "--observe content", "streamChunks"]) expect(html).toContain(marker);
 });
 
+test("content 档：回答里有 ```ui 界面块时 run 详情带界面预览；渲染器与 QuickJS 由本服务同源给出（/genui/web.js、/genui/quickjs.wasm）", async () => {
+  const answer = "Here you go.\n\n```ui\nconst [n, setN] = useState(2);\n<Slider label=\"People\" value={n} min={1} max={8} onChange={setN} />\n```\n";
+  const echo = await echoAt([textTurn(answer)], { observation: { capture: "content" } });
+  const r = await echo.send("make a slider");
+  await echo.observations.flush();
+  const reader = new SessionObservationReaders({ sessionsRoot: dir });
+  const server = startObserveServer({ readers: reader, port: 0 });
+  try {
+    const vm = (await (await fetch(`${server.url}/api/runs/${r.runId}`)).json()) as { timeline: { kind: string; name: string; body?: Record<string, unknown> }[] };
+    const end = vm.timeline.find((t) => t.kind === "span_end" && t.name === "model.generate");
+    expect(String(end?.body?.text)).toContain("```ui");
+    const js = await fetch(`${server.url}/genui/web.js`);
+    expect(js.status).toBe(200);
+    expect(js.headers.get("content-type")).toContain("text/javascript");
+    expect(await js.text()).toMatch(/export\s*\{[^}]*\bpreview\b/);
+    const wasm = await fetch(`${server.url}/genui/quickjs.wasm`);
+    expect(wasm.status).toBe(200);
+    expect(wasm.headers.get("content-type")).toBe("application/wasm");
+    expect([...new Uint8Array(await wasm.arrayBuffer()).slice(0, 4)]).toEqual([0x00, 0x61, 0x73, 0x6d]);
+  } finally {
+    await server.stop();
+    await reader.close();
+  }
+  // 页面侧：认得出界面块、按需加载同源的渲染器（渲染在浏览器里跑，这里只验接线没被删）
+  const html = observePageHtml();
+  for (const marker of ["UI_FENCE", "uiPreviewBlk", "/genui/web.js", "/genui/quickjs.wasm"]) expect(html).toContain(marker);
+}, 60_000);
+
 test("页面读的术语表分区都在：LEX.<分区> 每一个都是 lexicon() 的键", () => {
   // 2026-11-09 实测：页面读 LEX.persistence[vm.health.persistence]，术语表早没了这个分区、ViewModel 也没这个字段——
   // undefined[undefined] 抛错，面板任何一条 run 的详情都打不开。页面逻辑在浏览器里跑，这里只能按名字对表
