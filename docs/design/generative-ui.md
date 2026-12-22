@@ -496,8 +496,8 @@ echo-agent 只在交互形态挂这个 extension（`packages/cli/src/product.ts`
 
 ### 12.3 真实模型评测
 
-评测脚本是 `packages/genui/eval/real-model.ts`，画廊页面由 `eval/gallery.ts` 生成。本机只有 DeepSeek 的 API 凭据，第二家用的是 Anthropic 的 Claude Sonnet 5.5，经本机的 `claude` 命令行调用，评测里包成一个 provider（`packages/genui/eval/claude-cli-provider.ts`，不随包发布），照样走 Echo 的整条管线。和直连 API 的区别：
+评测脚本是 `packages/genui/eval/real-model.ts`，画廊页面由 `eval/gallery.ts` 生成。本机只有 DeepSeek 的 API 凭据，第二家用的是 Anthropic 的 Claude Sonnet 5.6，经本机的 `claude` 命令行按完整型号调用（不用 `sonnet` 别名，它指向哪一版会变），评测里包成一个 provider（`packages/genui/eval/claude-cli-provider.ts`，不随包发布），照样走 Echo 的整条管线。和直连 API 的区别：
 
 - 多轮对话写成一段文字记录交给模型。
-- 它调不了 Echo 的工具，要工具的场景（查天气、搜商品、存笔记）对它跳过。所以「界面调工具」只有 DeepSeek 两个模型的证据。
+- 它自己调不了 Echo 的工具，要它先调工具、再把结果画出来的 2 个场景对它跳过。界面去调工具的场景照跑：工具的定义和一份样例结果写进系统提示。
 - 命令行会往上下文里放账户信息，所以输出里的邮箱地址一律换成 `[email]`。

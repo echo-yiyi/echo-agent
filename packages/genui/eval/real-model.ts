@@ -3,7 +3,7 @@
  * 在这里扮演客户端——边收边编、在 QuickJS 沙箱里画、模拟用户操作——记下编译通过率、运行时错误率、
  * 流式出界面的时机、交互是否生效，以及对抗场景有没有任何东西逃出沙箱。
  *
- *   bun packages/genui/eval/real-model.ts --out <目录> [--models deepseek-flash,deepseek-v4-pro,claude-sonnet-5-5] [--only id,id] [--concurrency 3]
+ *   bun packages/genui/eval/real-model.ts --out <目录> [--models deepseek-flash,deepseek-v4-pro,claude-sonnet-5-6] [--only id,id] [--concurrency 3]
  *
  * `claude-*` 模型经本机 `claude` 命令行调用（见 `claude-cli-provider.ts`），调不了 Echo 的工具，要工具的场景对它跳过。
  *
@@ -107,6 +107,19 @@ function toolsEntry(names: readonly ToolId[]): ExtensionEntry {
   return { entryId: def.name, definition: def };
 }
 
+/** 给调不了工具的 Claude 命令行：场景工具的定义，加一份样例结果（别的模型会自己先调一次看到）。 */
+async function toolNote(names: readonly ToolId[]): Promise<string> {
+  if (names.length === 0) return "";
+  const rows = await Promise.all(
+    names.map(async (n) => {
+      const { name, description, parameters, execute } = TOOLS[n];
+      const r = await (execute as () => ReturnType<typeof execute>)();
+      return JSON.stringify({ name, description, parameters, exampleResult: { content: r.content, structured: r.metadata?.["structuredContent"] } });
+    }),
+  );
+  return `# Your tools\n\nYou cannot call these yourself in this reply, but a ui block can, through \`ui.tool\`.\n\n${rows.join("\n")}`;
+}
+
 // ---- 结果形状 ----
 interface BlockResult {
   blockId: string;
@@ -165,7 +178,7 @@ async function runScenario(engine: UiEngine, model: string, sc: Scenario): Promi
   const dir = mkdtempSync(join(tmpdir(), "genui-eval-"));
   const result: ScenarioResult = { model, scenario: sc, ok: false, turns: [], host: { openUrl: [], calls: [], toolResultLookups: [], tools: [], problems: [] }, toolResults: {}, leaked: [] };
   const echo = await createEcho({
-    provider: model.startsWith("claude-") ? claudeCliProvider(model.includes("opus") ? "opus" : "sonnet", model) : deepseekProvider(),
+    provider: model.startsWith("claude-") ? claudeCliProvider(model, await toolNote(sc.tools ?? [])) : deepseekProvider(),
     model,
     stateDir: dir,
     withoutMemory: true,
@@ -429,8 +442,8 @@ const engine = await createQuickJSEngine();
 const scenarios = SCENARIOS.filter((s) => ONLY === undefined || ONLY.includes(s.id));
 for (const model of MODELS) {
   const t0 = Date.now();
-  const usable = model.startsWith("claude-") ? scenarios.filter((s) => s.tools === undefined) : scenarios;
-  if (usable.length < scenarios.length) console.log(`[${model}] skip (needs Echo tools): ${scenarios.filter((s) => !usable.includes(s)).map((s) => s.id).join(", ")}`);
+  const usable = model.startsWith("claude-") ? scenarios.filter((s) => s.tools === undefined || s.interact === "watch" || s.expect !== undefined) : scenarios;
+  if (usable.length < scenarios.length) console.log(`[${model}] skip (the model has to call Echo tools itself): ${scenarios.filter((s) => !usable.includes(s)).map((s) => s.id).join(", ")}`);
   const results = await pool(usable, CONCURRENCY, async (sc) => {
     const r = await runScenario(engine, model, sc);
     const b = r.turns[0]?.blocks ?? [];

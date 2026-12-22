@@ -4,7 +4,8 @@
  * 流式事件、客户端编译与沙箱）。只在评测里用，不随包发布。
  *
  * 限制，评测报告里要写明：
- * - 命令行里的模型调不了 Echo 的工具（`--tools ""`），所以要工具的场景跳过。
+ * - 命令行里的模型自己调不了 Echo 的工具（`--tools ""`），所以要它先调工具的场景跳过。界面去调工具的场景
+ *   照跑：工具的定义和一份样例结果由 `extraSystem` 写进系统提示。
  * - 命令行会往上下文里放一段账户信息（含邮箱）。为了不让它进评测记录，输出里的邮箱地址
  *   一律换成 `[email]`；按空白切分后再替换，所以被流式切开的地址也能整个换掉。
  * - 多轮对话写成一段文字记录交给模型（命令行不收助手消息）。
@@ -37,18 +38,19 @@ function promptOf(ctx: Ctx): string {
   return `<conversation_so_far>\n${history}\n</conversation_so_far>\n\nThe user now says:\n\n${last?.text ?? ""}`;
 }
 
-export function claudeCliProvider(modelAlias = "sonnet", modelId = "claude-sonnet-5-5"): Provider {
+/** `modelId` 要写完整型号，不用 `sonnet` 这类别名：别名指向哪一版会变，评测记录就对不上了。 */
+export function claudeCliProvider(modelId: string, extraSystem = ""): Provider {
   const work = mkdtempSync(join(tmpdir(), "genui-claude-cli-"));
   const dialect: Dialect = {
     api: "claude-cli",
     async *request(_model, ctx, options) {
       const sysFile = join(work, `system-${Date.now()}-${Math.random().toString(36).slice(2)}.txt`);
-      writeFileSync(sysFile, ctx.systemPrompt ?? "");
+      writeFileSync(sysFile, [ctx.systemPrompt ?? "", extraSystem].filter((s) => s !== "").join("\n\n"));
       const child = spawn(
         "claude",
         [
           "-p",
-          "--model", modelAlias,
+          "--model", modelId,
           "--tools", "",
           "--system-prompt-file", sysFile,
           "--output-format", "stream-json",
@@ -80,7 +82,8 @@ export function claudeCliProvider(modelAlias = "sonnet", modelId = "claude-sonne
           const line = buf.slice(0, nl);
           buf = buf.slice(nl + 1);
           if (line.trim() === "") continue;
-          const ev = JSON.parse(line) as { type: string; event?: { type: string; delta?: { type: string; text?: string } } };
+          const ev = JSON.parse(line) as { type: string; subtype?: string; model?: string; event?: { type: string; delta?: { type: string; text?: string } } };
+          if (ev.type === "system" && ev.subtype === "init" && ev.model !== modelId) throw new Error(`claude ran ${ev.model}, not ${modelId}`);
           if (ev.type !== "stream_event" || ev.event?.type !== "content_block_delta" || ev.event.delta?.type !== "text_delta") continue;
           if (!started) {
             started = true;
