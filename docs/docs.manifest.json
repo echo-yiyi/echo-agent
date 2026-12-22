@@ -566,6 +566,10 @@
       "bilingual": false
     },
     {
+      "path": "docs/decisions/implemented/2026-12-22-generative-ui-tools-refresh-style.md",
+      "bilingual": false
+    },
+    {
       "path": "docs/decisions/implemented/2026-12-08-correlation-one-home.md",
       "bilingual": false
     },

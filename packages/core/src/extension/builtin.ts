@@ -541,6 +541,7 @@ export function agentRuntimeOf(agent: RuntimeSource, assembly: RuntimeAssemblyOp
     prompt: async (input, images) => agent.prompt(input, images),
     steer: (m) => agent.steer(m),
     followUp: (m) => agent.followUp(m),
+    callTool: (call) => agent.callTool(call),
     answerPermission: (a) => agent.answerPermission(a),
     get pendingPermissions() {
       return agent.pendingPermissions;
@@ -593,6 +594,7 @@ export type RuntimeSource = Pick<
   | "subscribeLifecycle"
   | "steer"
   | "followUp"
+  | "callTool"
   | "answerPermission"
   | "pendingPermissions"
   | "answerQuestion"

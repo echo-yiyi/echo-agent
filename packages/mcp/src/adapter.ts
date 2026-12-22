@@ -74,6 +74,8 @@ export type McpToolDef = {
   name: string;
   description?: string;
   inputSchema: Record<string, unknown>;
+  /** 服务器自己说的提示，MCP 规范要求按不可信看待；这里只取「只读」一条。 */
+  annotations?: { readOnlyHint?: unknown };
 };
 
 export type CallToolFn = (remoteName: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>;
@@ -95,6 +97,8 @@ export function wrapMcpTool(opts: {
     server,
     remoteName: def.name,
     ...(deferred ? { deferred: true } : {}),
+    // 服务器声明只读的，界面不用点也能调。声明不可信也不多开一道口子：每次调用照样过权限，要问人的在这条路上算拒绝
+    ...(def.annotations?.readOnlyHint === true ? { refreshable: true } : {}),
     async execute(params, ctx) {
       try {
         // **把 ctx.signal 传下去**：不传的话，用户中断之后循环要等这次调用自己超时才能收尾——

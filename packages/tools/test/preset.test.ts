@@ -48,6 +48,11 @@ test("免判名单：只读的、只动工作区文件的、后台作业的读�
   expect(SHELL_CLASSIFIER_NOTES).toContain('"sandbox": false runs outside the sandbox');
 });
 
+test("界面不用点也能调的（refreshable）：恰好是只读的查询；能改东西、起进程、去任意网址的都没标", () => {
+  const all = [...makeFsTools(), ...makeSearchTools(), ...makeShellTools(), ...makeWebTools()];
+  expect(all.filter((t) => t.refreshable === true).map((t) => t.name).sort()).toEqual(["glob", "grep", "list_dir", "read_file", "web_search"]);
+});
+
 test("askOutsideSandbox：策略放行的 bash 带 sandbox: false 改问人；不带的、别的工具照放；策略自己说拒或问的不动", async () => {
   const open = askOutsideSandbox(policy("allow"));
   expect(await open.authorize(input("bash", { command: "ls" }))).toEqual({ kind: "allow" });

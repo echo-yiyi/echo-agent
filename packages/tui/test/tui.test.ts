@@ -185,6 +185,7 @@ function runtimeOf(echo: Echo, overrides: Partial<AgentRuntime> = {}): AgentRunt
     compact: (i) => base.compact(i),
     setWorkspace: (w) => base.setWorkspace(w),
     answerQuestion: (a) => base.answerQuestion(a),
+    callTool: (c) => base.callTool(c),
     reloadExtensions: () => base.reloadExtensions(),
   };
   // **不能用 `Object.assign`**：`state` / `acceptsWork` / `pendingPermissions` 是 getter-only，
@@ -1120,6 +1121,35 @@ test("同一个 permissionId 不重复摆：补发的与订阅收到的会合并
 
   const screen = ui.screen();
   expect(screen.split("[权限] 要用 bash").length - 1).toBe(1); // 只摆一次
+  quit(ui);
+  await done;
+});
+
+test("两条 ask 同时在等（模型的与界面调工具的）：后来的不顶掉正摆着的，答完接着摆下一条", async () => {
+  const ui = fakeTui();
+  const echo = await echoWith([textTurn("好")]);
+  const ask = (id: string, toolName: string) => ({ permissionId: id, runId: "r", turnId: "t", toolCallId: `c-${id}`, toolName, params: { cmd: id }, reason: "" });
+  const waiting = [ask("a1", "bash"), ask("a2", "write_file")];
+  const answered: string[] = [];
+  const runtime = runtimeOf(echo, {
+    pendingPermissions: waiting as never,
+    answerPermission: async (a) => {
+      answered.push(a.permissionId);
+      return { kind: "accepted" as const, permissionId: a.permissionId, runId: "r", toolCallId: "c", decision: a.decision };
+    },
+  });
+  const done = runTui({ agent: runtime, ui });
+  await flush();
+  expect(ui.screen()).toContain("允许 bash？");
+  expect(ui.screen()).not.toContain("允许 write_file？");
+  ui.feed("y");
+  await flush();
+  expect(ui.screen()).toContain("允许 write_file？");
+  waiting.shift(); // a1 已经答完，协议那边不再列它
+  ui.feed("n");
+  await flush();
+  expect(answered).toEqual(["a1", "a2"]);
+  expect(ui.screen()).not.toContain("[y/n]");
   quit(ui);
   await done;
 });

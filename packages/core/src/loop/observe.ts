@@ -56,12 +56,12 @@ export const TOOL_PRE_TOOL_USE = { id: "tool.preToolUse", reasons: ["blocked", "
 /**
  * 授权：拒绝 · `denied`（策略 / 人 / 超时说拒，`by` 是谁）/ `invalid_verdict`（裁决形状不对，fail-closed，2026-12-02）/
  * `authorize_threw`（authorize 抛了，fail-closed，2026-12-02）/ `cancelled`（等人时被撤掉）/ `aborted`（等授权时 run 被中止）/
- * `no_responder` / `no_subscriber` / `safety_classifier`（Agent 的 stage 替策略定的拒绝，裁决的 `cause` 带过来，by policy；
- * 2026-12-02 用户拍板「按推荐」给公开的 `PermissionVerdict` 加可选的 `cause`）。
+ * `no_responder` / `no_subscriber` / `safety_classifier` / `no_gesture`（Agent 的 stage 替策略定的拒绝，裁决的 `cause` 带过来，
+ * by policy；2026-12-02 用户拍板「按推荐」给公开的 `PermissionVerdict` 加可选的 `cause`，`no_gesture` 2026-12-22 加）。
  */
 export const TOOL_PERMISSION = {
   id: "tool.permission",
-  reasons: ["denied", "invalid_verdict", "authorize_threw", "no_responder", "no_subscriber", "safety_classifier", "cancelled", "aborted"],
+  reasons: ["denied", "invalid_verdict", "authorize_threw", "no_responder", "no_subscriber", "safety_classifier", "no_gesture", "cancelled", "aborted"],
   pass: "drop",
 } as const satisfies DecisionPoint;
 /** 启动前：run 停了、被中断、插话改了方向——系统没去跑它，记 `skip`。 */

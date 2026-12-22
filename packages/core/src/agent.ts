@@ -11,6 +11,7 @@
 import { ABORT_REASON, AbortReason, agentError, errText, type AgentError } from "./errors.ts";
 import type { AgentEvent, AgentEventInput, AgentListener, AgentOutcome } from "./events.ts";
 import { observationHostOf } from "./observability/host-wiring.ts";
+import type { RunStartedBy } from "./observability/draft.ts";
 import { AGENT_ENTRY_ID, builtinOwner, MEMORY_ENTRY_ID, SCHEDULER_ENTRY_ID, TASKS_ENTRY_ID, type ObservationRuntime } from "./observability/runtime.ts";
 import {
   MEMORY_DREAM,
@@ -71,7 +72,8 @@ import { EMPTY_COMPACTION, type CompactionFloor, type CompactionOptions, type Co
 import { defaultCompactionPack } from "./compaction/builtin.ts";
 import { calibrationFrom, fixedOverhead, runCompaction, type CompactionOutcome } from "./compaction/pipeline.ts";
 import { buildWorkingMessages, estimateTokens, prefixEstimate, projectRange } from "./compaction/view.ts";
-import type { CompactResult } from "./extension/runtime.ts";
+import type { CompactResult, HostToolCall } from "./extension/runtime.ts";
+import { createAskGate, runHostTool } from "./loop/run-turn.ts";
 import type { SessionEntryInput, SessionService } from "./session/service.ts";
 import type { SessionPhase } from "./session/status.ts";
 import type { Lease, StateLock } from "./storage/lock.ts";
@@ -799,6 +801,12 @@ export class Agent {
   readonly policySlots: AgentPolicySlots;
   /** 提问账本：只有 `answerQuestion()` 与 `ask_user` 工具碰它。 */
   private readonly questions = new QuestionLedger();
+  /** 替界面调着的工具（`callTool`，2026-12-22）：收摊、让位、丢锁时逐个叫停并等它们收完。 */
+  private readonly hostCalls = new Set<{ readonly abort: AbortController; readonly settled: Promise<void> }>();
+  /** 可能改东西的宿主调用排在这条链上，一次一个。 */
+  private hostCallTail: Promise<void> = Promise.resolve();
+  /** 宿主调用共用的授权闸：同一时刻最多挂一个问。 */
+  private readonly hostAskGate = createAskGate();
   /** 正在跑的那次 run 的 scope（模型绑定、runId）：工具里派子 agent 要复用父的绑定，从这里拿。run 之外为空。 */
   private activeScope?: AgentAdmissionExecuteScope;
   /**
@@ -1194,6 +1202,7 @@ export class Agent {
   get hasPendingWork(): boolean {
     if (this.activeRun !== undefined || this._state.status !== "idle" || this.inboxConsumeInFlight !== undefined) return true;
     for (const t of this.background.tasks.values()) if (t.kind === "subagent" && t.status === "running") return true;
+    if (this.hostCalls.size > 0) return true; // 替界面调着的工具（2026-12-22）
     // 记忆提取在跑或排着（2026-11-17）：它看的是这段对话，收摊前不等它，这段就可能没提取过。整理不算——它推迟到下次不丢东西
     if (this.extractChannel.busy) return true;
     // 投进 inbox 的消息只有在会被自动消费时才算：自动消费停了（失败、让位），等它也等不到
@@ -2311,6 +2320,7 @@ export class Agent {
       //    - Background：等 barrier 之前已登记任务各自的 `settled`（新的进不来，intake 已关）。
       if (this.schedule !== undefined) await settleTick(this.schedule);
       await this.settleDream();
+      await this.settleHostCalls(ABORT_REASON.handoff);
       await this.activeRun?.promise;
       // inbox run 结束之后还有一次 ack 写（先等 transcript 落定再写 marker）：等它裁决完，再关 business gate
       await this.inboxConsumeInFlight;
@@ -2606,6 +2616,7 @@ export class Agent {
         await settleTick(this.schedule);
       }
       await this.admission.close("lease-lost");
+      await this.settleHostCalls(ABORT_REASON.leaseLost);
       await this.settleDream();
       this.reportDiagnostic({ code: "lease_lost", message: `single-writer 租约丢失：${error.message}` }); // ④
     });
@@ -3025,6 +3036,14 @@ export class Agent {
       // 新 run 抢在那之前执行会把运行顺序弄坏。
       return { reason: "inbox_pending", text: "Inbox 的一批还在等 ack 裁决，暂不接受新工作——裁决出来之后再试" };
     }
+    return this.unavailableReason();
+  }
+
+  /**
+   * `refuseWorkReason()` 去掉「正忙」的两条：agent 还在不在、能不能干活。只读的宿主调用（`callTool`）忙的时候也收，
+   * 但收摊、丢锁、没激活时一样不收——判据只有这一份，分成两段。
+   */
+  private unavailableReason(): WorkRefusal | null {
     if (this.inboxFailure !== null) {
       return { reason: "inbox_failed", text: `Inbox 账本无法裁决，拒绝新工作：${this.inboxFailure.message}` };
     }
@@ -3512,6 +3531,7 @@ export class Agent {
     this.syncAvailability();
     this.activeRun?.abortController.abort(new AbortReason(ABORT_REASON.dispose));
     await this.activeRun?.promise;
+    await this.settleHostCalls(ABORT_REASON.dispose);
     await this.inboxConsumeInFlight;
   }
 
@@ -3523,6 +3543,120 @@ export class Agent {
     let n = 0;
     for (const t of this.background.tasks.values()) if (t.kind === "subagent" && t.status === "running") n++;
     return n;
+  }
+
+  /** 替界面调着的工具有几次（Host-internal：热部署用，理由同上——它们也拿着这一代的工具实例）。 */
+  get hostCallsInFlight(): number {
+    return this.hostCalls.size;
+  }
+
+  /**
+   * 替界面调一次工具（2026-12-22，`AgentRuntime.callTool` 的实现，语义见那里）。
+   *
+   * **不经 admission**：它不是一轮对话，不置 `activeRun`、不动运行态。与主循环并行跑工具这件事后台子 agent 早就有；
+   * 这里更保守——没标 `refreshable` 的（可能改东西）要等 agent 空闲才收，并且一次一个。
+   */
+  async callTool(call: HostToolCall): Promise<AgentToolResult> {
+    if (
+      typeof call !== "object" || call === null ||
+      typeof call.name !== "string" || call.name === "" ||
+      typeof call.gesture !== "boolean" ||
+      typeof call.ref !== "string" || call.ref === ""
+    ) {
+      return toolError("Invalid tool call: expected { name: string, input, gesture: boolean, ref: string }.");
+    }
+    const refused = (reason: RequestRefusalReason, text: string, model: string): AgentToolResult => {
+      this.noteRequestRefused("callTool", reason, text, { toolName: call.name });
+      return toolError(model);
+    };
+    const tool = this.delegableTools().find((t) => t.name === call.name);
+    const readOnly = tool?.refreshable === true;
+    if (!call.gesture && tool !== undefined && !readOnly) {
+      return refused("needs_gesture", `工具 '${call.name}' 没有标 refreshable，只能由用户的动作触发`, `Tool '${call.name}' can only be called from a user action such as onPress.`);
+    }
+    // 只读的查询在 agent 忙时也能调；别的要等空闲
+    const gate = (): AgentToolResult | null => {
+      const refusal = readOnly ? this.unavailableReason() : this.refuseWorkReason();
+      if (refusal === null) return null;
+      const busy = refusal.reason === "busy" || refusal.reason === "inbox_pending";
+      return refused(refusal.reason, refusal.text, busy ? `The agent is busy: tool '${call.name}' can be called once it has finished.` : `The agent is not available, so tool '${call.name}' was not called.`);
+    };
+    const refusedNow = gate();
+    if (refusedNow !== null) return refusedNow;
+    const abort = new AbortController();
+    // 排着队的，轮到时再看一次：等的这段里 agent 可能又忙起来、或者已经在收摊
+    const run = async (): Promise<AgentToolResult> => (abort.signal.aborted ? null : gate()) ?? this.runHostCall(call, abort.signal);
+    // 可能改东西的排队，一次一个；只读的各跑各的
+    const work = readOnly ? run() : this.hostCallTail.then(run);
+    if (!readOnly) this.hostCallTail = work.then(() => undefined, () => undefined);
+    const entry = { abort, settled: work.then(() => undefined, () => undefined) };
+    this.hostCalls.add(entry);
+    try {
+      return await work;
+    } catch (e) {
+      this.reportDiagnostic({ code: "host_tool_call_failed", message: `${call.name}：${errText(e)}` });
+      return toolError(`Tool '${call.name}' could not run: ${errText(e)}`);
+    } finally {
+      this.hostCalls.delete(entry);
+    }
+  }
+
+  /** 一次宿主调用本身：自己的 runId 与模型绑定（安全分类器要用），走 `runHostTool`，在观测里是一个完整的 run。 */
+  private async runHostCall(call: HostToolCall, signal: AbortSignal): Promise<AgentToolResult> {
+    if (signal.aborted) return toolError(`Tool '${call.name}' was not called: the agent is stopping.`);
+    const runId = `host-${crypto.randomUUID()}`;
+    const modelBinding = this.modelBinding({ source: { kind: "user" }, purpose: "foreground" });
+    const scope: AgentAdmissionExecuteScope = { runId, signal, modelBinding };
+    const base = this.createLoopConfig(scope);
+    const tools = this.delegableTools();
+    const config: AgentLoopConfig = {
+      ...base,
+      getTools: () => tools,
+      // 交不出去的那几件（`delegableTools`）对界面来说就是不存在：不留在「已知名字」里，免得报成「已卸载」
+      knownToolNames: () => base.knownToolNames().filter((n) => { const t = this.tools.get(n); return t === undefined || delegable(t); }),
+      permission: this.hostPermissionStage(scope, call.gesture),
+      saveToolOutput: undefined,
+      hookContext: { ...this.hookContext("host"), signal },
+    };
+    const rt = this.observationRuntime();
+    rt?.acceptRun({ runId, source: { kind: "host", ref: call.ref, gesture: call.gesture }, ...this.observationIdentity(), modelBinding });
+    this.observeRunStarted(runId, "host-call");
+    let outcome: AgentOutcome = { kind: "completed" };
+    try {
+      return await runHostTool(
+        { type: "tool_use", id: runId, name: call.name, input: (call.input ?? {}) as Record<string, unknown> },
+        { config, probe: loopProbeFor(this.loopProbesNow()?.loop, runId), signal, askGate: this.hostAskGate },
+      );
+    } catch (e) {
+      outcome = { kind: "error", error: { source: "internal", code: "internal", retryable: false, message: errText(e) } };
+      throw e;
+    } finally {
+      if (signal.aborted) outcome = abortedOutcome(signal);
+      this.permissions.closeRun(runId);
+      this.safetyHalts.delete(runId); // 判拦到上限要停的是循环；这里没有循环，记号不留给别人
+      if (rt !== undefined) rt.closeRun({ runId, outcome, finalState: this.observableState(rt, this.admittedRunId()) }, this.observationIdentity());
+    }
+  }
+
+  /** 宿主调用的授权 stage：与模型的同一份；只多一条——不是用户点出来的，策略要问人就当场拒（界面定时刷新不该每分钟弹一次确认）。 */
+  private hostPermissionStage(scope: AgentAdmissionExecuteScope, gesture: boolean): PermissionStage {
+    const stage = this.permissionStage(scope, scope.signal);
+    if (gesture) return stage;
+    return {
+      authorize: async (input) => {
+        const verdict = await stage.authorize(input);
+        if (verdict.kind !== "ask") return verdict;
+        return { kind: "deny", reason: `${verdict.reason} (this call was not triggered by a user action, so nobody was asked: ask counts as deny)`, cause: "no_gesture" };
+      },
+      ask: (input, signal) => stage.ask(input, signal),
+    };
+  }
+
+  /** 叫停所有替界面调着的工具并等它们真的收完：收摊、让位、丢锁共用——它们也可能在写状态根。 */
+  private async settleHostCalls(reason: string): Promise<void> {
+    const entries = [...this.hostCalls];
+    for (const e of entries) e.abort.abort(new AbortReason(reason));
+    await Promise.all(entries.map((e) => e.settled));
   }
 
   /**
@@ -4313,6 +4447,7 @@ export class Agent {
     // 于是 `stop()` 返回、lease 已释放、新 holder 已经拿到锁之后，旧 Agent 的 dream
     // 仍在往 memory 里写——单写者当场破（实测复现）。
     await this.settleDream();
+    await this.settleHostCalls(ABORT_REASON.dispose);
     this.stopInboxPoll(); // 轮询只读盘、不写，所以取消即可，没有「在飞的那一拍」要等
     if (this.schedule !== undefined) {
       // 取消 timer **并等在飞的那一拍**：`stopSchedule()` 只挡后续，挡不住已经开始的那次，
@@ -4383,14 +4518,14 @@ export class Agent {
    * loop 看到的授权 stage：policy 只裁决，ask 的登记/超时/中止/回答全在本 Agent 的 ledger。
    * `responder:"none"` 的策略若返回 ask，这里把它折成 policy deny——诚实缺席，不生成 ask、不等人。
    */
-  private permissionStage(scope: AgentAdmissionExecuteScope): PermissionStage {
+  private permissionStage(scope: AgentAdmissionExecuteScope, askSignal?: AbortSignal): PermissionStage {
     // 每次建 stage 时现读：扩展在 mount 期换掉策略之后，下一次 run 就该用新的那份
     const policy = this.policySlots.values.permission;
     const binding = scope.modelBinding;
     return {
       authorize: async (input) => {
         // 策略多看两样（2026-11-15）：用户本人说的话、一次用本会话模型的调用。params 仍是 loop 冻结的同一份对象
-        const policyInput = Object.freeze({ ...input, userIntent: this.userIntent(), askModel: (r: { system: string; prompt: string }) => this.askModel(binding, r) });
+        const policyInput = Object.freeze({ ...input, userIntent: this.userIntent(), askModel: (r: { system: string; prompt: string }) => this.askModel(binding, r, askSignal) });
         // 先验形再看 kind：策略返回 null/"bogus" 时，这里要给出「非法裁决」而不是 TypeError
         let verdict = normalizeVerdict(await policy.authorize(policyInput));
         // 安全分类器排在策略之后：策略拒或问照它的；放行的、又不在免判名单上的，再判一次（扩展换了策略也照样判）
@@ -4442,14 +4577,16 @@ export class Agent {
   /**
    * 一次不带工具的模型调用（`PermissionPolicyInput.askModel`）：用这个 run 冻结的模型装备，受 run 的 signal 管。
    * 出错或被中止 → reject，不返回半截文字。不进 transcript、不记观测——它是授权的一部分，不是对话。
+   * `own`：不属于当前 run 的调用（宿主发起的工具调用）自己的 signal；不给就用当前 run 的。
    */
-  private async askModel(binding: RunModelBinding, request: { system: string; prompt: string }): Promise<string> {
+  private async askModel(binding: RunModelBinding, request: { system: string; prompt: string }, own?: AbortSignal): Promise<string> {
+    const signal = own ?? this.signal;
     const model = binding.model as Model;
     const apiKey = await binding.getApiKey?.(model.provider);
     const stream = await binding.streamFunction(
       model,
       { systemPrompt: request.system, messages: [{ role: "user", content: [{ type: "text", text: request.prompt }] }], tools: [] },
-      { ...(this.signal !== undefined ? { signal: this.signal } : {}), ...(apiKey !== undefined ? { apiKey } : {}), thinkingLevel: "off" },
+      { ...(signal !== undefined ? { signal } : {}), ...(apiKey !== undefined ? { apiKey } : {}), thinkingLevel: "off" },
     );
     const final = await stream.result();
     if (final.stopReason === "error" || final.stopReason === "aborted") {
@@ -4794,7 +4931,7 @@ export class Agent {
    * 与结尾的 finalSnapshot 同形，一比就知道这个 run 改了什么。状态里的 `activeRunId` 是 Agent 此刻开着的 admission run：
    * 主循环就是它自己，隔离子循环是派出它的那个（或者没有）。
    */
-  private observeRunStarted(runId: string, startedBy: "permit-executor" | "subloop"): void {
+  private observeRunStarted(runId: string, startedBy: RunStartedBy): void {
     const rt = this.observationRuntime();
     if (rt === undefined) return;
     rt.startRun(runId, this.observationIdentity(), startedBy, this.observableState(rt, this.admittedRunId()));

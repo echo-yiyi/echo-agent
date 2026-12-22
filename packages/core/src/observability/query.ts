@@ -99,12 +99,12 @@ async function listRuns(store: ObservationReadPort, options: ListRunsOptions | u
   return { items: page.map((e) => e.header), nextCursor };
 }
 
-/** 最近一次顶层 run：按 run 列举顺序翻页，跳过隔离子循环（source 带 `parentRunId`）。 */
+/** 最近一次顶层 run：按 run 列举顺序翻页，跳过隔离子循环（source 带 `parentRunId`）与宿主的工具调用（`host`，不是一次问答）。 */
 async function lastRun(store: ObservationReadPort): Promise<RunLookupResult> {
   let after: RunIndexCursor | undefined;
   for (;;) {
     const entries = await store.listRunIndex({ limit: MAX_PAGE, ...(after === undefined ? {} : { after }) });
-    const top = entries.find((e) => !("parentRunId" in e.header.source));
+    const top = entries.find((e) => !("parentRunId" in e.header.source) && e.header.source.kind !== "host");
     if (top !== undefined) return lookupRun(store, top.runId);
     const last = entries[entries.length - 1];
     if (last === undefined || entries.length < MAX_PAGE) return { kind: "unknown" };
@@ -159,8 +159,9 @@ export class LiveEchoObservations implements EchoObservations {
     await this.deps.flush();
     const { health, committedSeq } = await this.deps.health();
     const phase = this.deps.phase();
-    // 只查 running 的 index 行会需要一个 status 索引；O3a 单 permit，activeRuns 至多一条，从最近几条里挑
-    const recent = await this.deps.reader.listRunIndex({ limit: 8 });
+    // 只查 running 的 index 行会需要一个 status 索引；从最近这些里挑。取满一页：后台子循环与界面发起的工具调用
+    // 都各是一个 run，一条长 run 跑着的时候后面能排上很多条
+    const recent = await this.deps.reader.listRunIndex({ limit: MAX_PAGE });
     return {
       schemaVersion: 1,
       runtimeId: this.deps.runtimeId,

@@ -77,6 +77,13 @@ type ToolBase<TParams, TMeta> = {
    */
   readonly delegable?: boolean;
   /**
+   * 没有人点也能由宿主调用（2026-12-22 用户拍板，缺省 undefined = 不能）。与上面几条同一条规矩：状态住在工具身上。
+   * 说的是 `AgentRuntime.callTool()` 那条路：界面定时重查数据、一画出来就取数时没有用户动作，这种调用只收标了 true 的工具；
+   * 没标的必须由用户的一次点击引起。**只给只读的查询标**：调用它不改任何东西，多调几次与调一次一样。
+   * 与 `concurrent` 是两件事——能并行的不一定只读（`subagent`），只读的也可能因为出网而不并行（`web_search`）。
+   */
+  readonly refreshable?: boolean;
+  /**
    * 结果正文最多内联多少 token（2026-11-02，与 Claude Code 每个工具的 `maxResultSizeChars` 同一个口子）。
    * 缺省 undefined = 用 core 的 `TOOL_OUTPUT_INLINE_TOKENS`；超了就在入账时外存全文、对话里只留头尾预览
    * （`tools/output.ts`）。**`Infinity` = 这件工具自己管尺寸，从不外存**——自己会分页的读文件、

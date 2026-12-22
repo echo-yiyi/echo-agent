@@ -97,7 +97,11 @@ class QuickJSIsolate implements UiIsolate {
       }
       // 求值排下的微任务（异步事件处理、能力调用的结算）在同一个期限内跑完。
       const jobs = this.#rt.executePendingJobs();
-      if (jobs.error !== undefined) jobs.error.dispose();
+      if (jobs.error !== undefined) {
+        const jobError = errorText(vm, jobs.error);
+        jobs.error.dispose();
+        if (out.ok) out = { ...out, jobError };
+      }
       if (!out.ok && /out of memory/i.test(out.error)) this.#broken = out.error;
       return out;
     } catch (e) {

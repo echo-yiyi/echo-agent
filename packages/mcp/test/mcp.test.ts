@@ -154,6 +154,16 @@ test("deferred: false 时注册成常驻工具", async () => {
   await port.dispose();
 });
 
+test("声明 readOnlyHint 的工具标上 refreshable（界面不用点也能调）；没声明的、声明 false 的都不标", async () => {
+  const annotations = { read: { readOnlyHint: true }, write: { readOnlyHint: false, destructiveHint: true } };
+  const port = createMcpRuntime({ fs: { create: () => liveTransport({ tools: ["read", "write", "other"], annotations }) } });
+  const h = bareHost();
+  port.attach(h.host);
+  await port.connectAll();
+  expect(["read", "write", "other"].map((n) => h.tools.get(`mcp__fs__${n}`)?.refreshable)).toEqual([true, undefined, undefined]);
+  await port.dispose();
+});
+
 test("调用：经注册的工具调到服务器，结果映射回来；被中断的调用 resolve 成 error 结果而不是 reject", async () => {
   const port = createMcpRuntime({ fs: { create: () => liveTransport({ tools: ["echo"], callDelayMs: 200 }) } });
   const h = bareHost();
@@ -997,6 +1007,8 @@ function liveTransport(
     pageSize?: number;
     /** tools/call 的响应延迟（ms）。 */
     callDelayMs?: number;
+    /** 每件工具带的 annotations（按名字）。 */
+    annotations?: Record<string, unknown>;
   } = {},
 ): McpTransportLike {
   const namesOf = (): string[] => (typeof opts.tools === "function" ? opts.tools() : (opts.tools ?? ["ping"]));
@@ -1024,7 +1036,7 @@ function liveTransport(
         const all = namesOf();
         const start = msg.params?.cursor === undefined ? 0 : Number(msg.params.cursor);
         const end = opts.pageSize === undefined ? all.length : Math.min(all.length, start + opts.pageSize);
-        const page = all.slice(start, end).map((n) => ({ name: n, description: "d", inputSchema: { type: "object" } }));
+        const page = all.slice(start, end).map((n) => ({ name: n, description: "d", inputSchema: { type: "object" }, ...(opts.annotations?.[n] !== undefined ? { annotations: opts.annotations[n] } : {}) }));
         const payload = { tools: page, ...(end < all.length ? { nextCursor: String(end) } : {}) };
         setTimeout(() => {
           opts.onListDone?.();

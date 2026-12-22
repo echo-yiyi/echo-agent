@@ -838,6 +838,12 @@ export async function createEcho(opts: CreateEchoOptions): Promise<Echo> {
         agent.noteRequestRefused("reload", "background_running", text);
         return { kind: "rejected", reason: text };
       }
+      // 替界面调着的工具（2026-12-22）同理：它拿着现在这一代的工具实例
+      if (agent.hostCallsInFlight > 0) {
+        const text = `有 ${agent.hostCallsInFlight} 次界面发起的工具调用还在跑（它们用着现在这一代的工具），等它们结束再热部署`;
+        agent.noteRequestRefused("reload", "background_running", text);
+        return { kind: "rejected", reason: text };
+      }
       // 记忆的提取或整理在跑或排着（2026-11-17）：它们写的是此刻这一代扩展注册的记忆模块，换代就是往卸掉的模块里写——同一个口径推迟
       if (agent.memoryWorkInFlight) {
         const text = "记忆提取或整理还在跑（它们写的是现在这一代扩展注册的记忆模块），等它们结束再热部署";

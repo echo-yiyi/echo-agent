@@ -224,12 +224,12 @@ describe("limits", () => {
 });
 
 describe("no ambient authority", () => {
-  test("fetch, timers, require, process, XMLHttpRequest and host functions are absent", () => {
+  test("fetch, require, process, XMLHttpRequest and host functions are absent", () => {
     const h = harness();
     h.run(
-      `<Text>{[typeof fetch, typeof setTimeout, typeof setInterval, typeof require, typeof process, typeof XMLHttpRequest, typeof __host_send, typeof __host_call, typeof Intl].join(",")}</Text>`,
+      `<Text>{[typeof fetch, typeof require, typeof process, typeof XMLHttpRequest, typeof __host_send, typeof __host_call, typeof __host_tool, typeof __host_timer, typeof __echo_limits, typeof Intl].join(",")}</Text>`,
     );
-    expect(h.text()).toBe(Array(9).fill("undefined").join(","));
+    expect(h.text()).toBe(Array(10).fill("undefined").join(","));
   });
 
   test("the Function constructor reaches only the sandbox's own global", () => {

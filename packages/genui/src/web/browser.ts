@@ -13,7 +13,8 @@ export type PreviewAction =
   | { readonly kind: "send"; readonly text: string }
   | { readonly kind: "note"; readonly data: unknown }
   | { readonly kind: "openUrl"; readonly url: string }
-  | { readonly kind: "call"; readonly capability: string };
+  | { readonly kind: "call"; readonly capability: string }
+  | { readonly kind: "tool"; readonly name: string };
 
 export interface PreviewOptions {
   /** QuickJS wasm 的地址。 */
@@ -48,6 +49,7 @@ export async function preview(container: HTMLElement, text: string, options: Pre
   const view = createAnswerView({
     engine: eng,
     catalog: ECHO_BASE_CATALOG,
+    visible: false, // 挂上页面之后由渲染器报告
     ...(options.messageAt !== undefined ? { messageAt: options.messageAt } : {}),
     host: {
       send: (t) => act({ kind: "send", text: t }),
@@ -58,6 +60,10 @@ export async function preview(container: HTMLElement, text: string, options: Pre
         throw new Error(`capability ${capability} is not available in this preview`);
       },
       toolResult: options.toolResult ?? (() => null),
+      tool: async ({ name }) => {
+        act({ kind: "tool", name });
+        throw new Error(`${name}: tools are not available in this preview`);
+      },
     },
   });
   const root = document.createElement("div");

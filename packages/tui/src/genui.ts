@@ -4,16 +4,19 @@
  * - 编译、沙箱、补丁都是 `@echo-agent/genui` 的；这里只做「节点 → 终端行」与按键。
  * - 组件只认 `echo.base`；图片在终端里只显示说明文字，从不去取。模型写出来的字符串一律先过 `clean()`，
  *   界面块里写进去的终端控制序列不会到达终端。
+ * - 样式（设计 §6.1）：模型写的 `style` 只认文字的颜色、粗体、斜体、下划线；布局和背景在终端里没有对应的东西。
+ * - 计时（设计 §5.4）：整块都在屏幕里才算看得见。滚到屏幕上方的内容一变，pi-tui 只能清屏、清回滚区再整篇重画，
+ *   定时刷新的界面会让终端每秒闪一次、把用户往回翻的位置冲掉。
  * - 操作：输入行为空时按 Tab 进入最近一个可操作的界面；↑↓ / Tab 换控件，←→ 调滑块与选项，
  *   回车 / 空格按下，数字键直达第 N 个控件（按钮直接按下），Esc 回到输入行。
  */
 import { ECHO_BASE_CATALOG, stripUiBlocks } from "@echo-agent/genui/compiler";
 import { createQuickJSEngine } from "@echo-agent/genui/quickjs";
-import { createAnswerView, type AnswerView, type UiBlockRuntime, type UiEngine, type UiNode } from "@echo-agent/genui/runtime";
+import { createAnswerView, type AnswerView, type UiBlockRuntime, type UiEngine, type UiNode, type UiStyle } from "@echo-agent/genui/runtime";
 import type { UiSession } from "@echo-agent/genui";
 import { decodeKittyPrintable, Markdown, truncateToWidth, visibleWidth, wrapTextWithAnsi, type KeybindingsManager } from "@earendil-works/pi-tui";
 import { clean } from "./text.ts";
-import { bold, cyan, dim, green, italic, MARKDOWN_THEME, red } from "./theme.ts";
+import { bold, cyan, dim, green, italic, magenta, MARKDOWN_THEME, red, underline, yellow } from "./theme.ts";
 
 /** 壳子交给终端界面的出口。 */
 export interface TerminalUiHost {
@@ -33,6 +36,7 @@ export interface TerminalUiOptions {
 }
 
 const FALLBACK = "（这部分界面没能显示）";
+const PROBLEM = "（这个操作没能执行）";
 const INTERACTIVE = new Set(["Button", "Slider", "Input", "Toggle", "Select"]);
 const SEGMENTED_MAX = 4;
 
@@ -73,9 +77,80 @@ function isEnabled(n: UiNode): boolean {
   return n.events.includes("onChange");
 }
 
+type Paint = (s: string) => string;
+
+/** 一段文字的样子。没写的是 undefined，由外层或组件缺省决定。 */
+interface TextStyle {
+  readonly color?: Paint;
+  readonly bold?: boolean;
+  readonly italic?: boolean;
+  readonly underline?: boolean;
+}
+
+/** 主题色在终端里的样子；`surface` / `line` 是底色与线，用在文字上没有意义，不认。 */
+const THEME_PAINT: Readonly<Record<string, Paint>> = { $accent: cyan, $ink: (s) => s, $muted: dim, $positive: green, $negative: red };
+/** 常见颜色名的色相；其余颜色名不认。 */
+const NAMED_HUES: Readonly<Record<string, number>> = {
+  red: 0, crimson: 348, tomato: 9, orange: 39, darkorange: 33, gold: 51, yellow: 60, lime: 120, green: 120, limegreen: 120, seagreen: 146,
+  teal: 180, cyan: 180, turquoise: 174, dodgerblue: 210, steelblue: 207, royalblue: 225, blue: 240, navy: 240, indigo: 275, purple: 300, violet: 300, magenta: 300, hotpink: 330, pink: 350,
+};
+
+/** 写死的颜色 → 色相（度）。认十六进制、`rgb()`、`hsl()` 与常见颜色名；接近黑白灰的、认不出的返回 null。 */
+function hueOf(css: string): number | null {
+  const v = css.trim().toLowerCase();
+  const hsl = /^hsla?\(\s*(-?[\d.]+)(?:deg)?[\s,]+([\d.]+)%/.exec(v);
+  if (hsl !== null) return Number(hsl[2]) < 20 ? null : ((Number(hsl[1]) % 360) + 360) % 360;
+  const hex = /^#([0-9a-f]{3,8})$/.exec(v)?.[1];
+  const rgb = /^rgba?\(\s*(\d+)[\s,]+(\d+)[\s,]+(\d+)/.exec(v);
+  let c: number[];
+  if (hex !== undefined && hex.length <= 4) c = [...hex.slice(0, 3)].map((d) => parseInt(d + d, 16));
+  else if (hex !== undefined) c = [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16));
+  else if (rgb !== null) c = rgb.slice(1, 4).map(Number);
+  else return NAMED_HUES[v] ?? null;
+  const [r, g, b] = c as [number, number, number];
+  const hi = Math.max(r, g, b);
+  const span = hi - Math.min(r, g, b);
+  if (hi === 0 || span / hi < 0.2 || span < 30) return null;
+  const h = hi === r ? ((g - b) / span) % 6 : hi === g ? (b - r) / span + 2 : (r - g) / span + 4;
+  return (h * 60 + 360) % 360;
+}
+
+/** 色相 → 终端里最接近的颜色（终端自己的配色决定具体深浅，深底浅底都看得清）。蓝归到青：很多终端的蓝在深底上看不清。 */
+function paintOf(css: string): Paint | undefined {
+  if (css.startsWith("$")) return THEME_PAINT[css];
+  const h = hueOf(css);
+  if (h === null) return undefined;
+  return h < 20 || h >= 345 ? red : h < 75 ? yellow : h < 165 ? green : h < 250 ? cyan : magenta;
+}
+
+/** 节点自己的 `style` 叠在外层之上（文字样式往里继承，同 CSS）。 */
+function textStyleOf(n: UiNode, outer: TextStyle): TextStyle {
+  const s = n.props["style"] as UiStyle | undefined;
+  if (s === undefined) return outer;
+  const color = typeof s["color"] === "string" ? paintOf(s["color"]) : undefined;
+  const weight = s["fontWeight"];
+  const deco = s["textDecoration"];
+  return {
+    ...outer,
+    ...(color !== undefined ? { color } : {}),
+    ...(weight !== undefined ? { bold: weight === "bold" || weight === "bolder" || Number(weight) >= 600 } : {}),
+    ...(s["fontStyle"] !== undefined ? { italic: s["fontStyle"] === "italic" } : {}),
+    ...(typeof deco === "string" ? { underline: deco.includes("underline") } : {}),
+  };
+}
+
+const paintText = (t: TextStyle): Paint => (s) => {
+  let out = t.color !== undefined ? t.color(s) : s;
+  if (t.underline === true) out = underline(out);
+  if (t.italic === true) out = italic(out);
+  return t.bold === true ? bold(out) : out;
+};
+
 interface RenderCtx {
   readonly focusedId: string | null;
   readonly badges: ReadonlyMap<string, number>;
+  /** 外层 `style` 传下来的文字样式。 */
+  readonly text: TextStyle;
 }
 
 /** 一个节点画成若干行（每行可见宽度 ≤ width）。 */
@@ -97,7 +172,8 @@ function renderNode(id: string, nodes: ReadonlyMap<string, UiNode>, width: numbe
     case "#text":
       return wrapTextWithAnsi(str(p["value"]), Math.max(1, width));
     case "Stack": {
-      const kids = n.children.map((c) => renderNode(c, nodes, width, ctx));
+      const inner = { ...ctx, text: textStyleOf(n, ctx.text) };
+      const kids = n.children.map((c) => renderNode(c, nodes, width, inner));
       if (p["direction"] === "row") {
         const sep = p["gap"] === "s" ? " " : "   ";
         if (kids.every((k) => k.length <= 1)) {
@@ -115,19 +191,18 @@ function renderNode(id: string, nodes: ReadonlyMap<string, UiNode>, width: numbe
     case "Text": {
       const variant = p["variant"];
       const tone = p["tone"];
-      const style = (s: string) => {
-        let t = s;
-        if (tone === "positive") t = green(t);
-        else if (tone === "negative") t = red(t);
-        else if (tone === "muted" || variant === "caption") t = dim(t);
-        return variant === "title" ? bold(t) : t;
+      const preset: TextStyle = {
+        ...(tone === "positive" ? { color: green } : tone === "negative" ? { color: red } : tone === "muted" || variant === "caption" ? { color: dim } : {}),
+        ...(variant === "title" ? { bold: true } : {}),
       };
-      return wrapTextWithAnsi(textOf(), Math.max(1, width)).map(style);
+      // 外层传下来的 < 组件自己的语义（tone / variant）< 自己的 style
+      return wrapTextWithAnsi(textOf(), Math.max(1, width)).map(paintText(textStyleOf(n, { ...ctx.text, ...preset })));
     }
     case "Button": {
       const t = `[ ${textOf()} ]`;
       const enabled = isEnabled(n);
-      const shown = !enabled ? dim(t) : focused ? inverse(bold(t)) : p["variant"] === "secondary" ? t : bold(cyan(t));
+      const preset: TextStyle = p["variant"] === "secondary" ? {} : { color: cyan, bold: true };
+      const shown = !enabled ? dim(t) : focused ? inverse(bold(t)) : paintText(textStyleOf(n, preset))(t);
       return [mark(shown)];
     }
     case "Slider": {
@@ -249,11 +324,27 @@ export class TerminalAnswer {
   final = false;
   at: number | undefined;
   private readonly md = new Map<number, Markdown>();
+  /** 正文第一行在文档里的行号，和每个块的内容从正文第几行开始（最近一次重画时）。 */
+  private top = 0;
+  private blockLines: (number | undefined)[] = [];
 
   constructor(private readonly ui: TerminalUi) {}
 
+  placed(line: number): void {
+    this.top = line;
+  }
+
+  /** 每一块的内容从文档第几行开始；这一次没画出来的块不在里面。 */
+  layout(): { rt: UiBlockRuntime; line: number }[] {
+    return (this.view?.blocks ?? []).flatMap((rt, i) => {
+      const at = this.blockLines[i];
+      return at === undefined ? [] : [{ rt, line: this.top + at }];
+    });
+  }
+
   render(width: number): string[] {
     const lines: string[] = [];
+    this.blockLines = [];
     const markdown = (i: number, text: string) => {
       let m = this.md.get(i);
       if (m === undefined) {
@@ -281,11 +372,13 @@ export class TerminalAnswer {
         const tree = rt.snapshot();
         if (tree.root === null) body = [dim(seg.closed ? FALLBACK : "正在生成界面…")];
         else {
-          const ctx: RenderCtx = focusOwner && this.ui.focused ? { focusedId: this.ui.focusedId, badges: this.ui.badges() } : { focusedId: null, badges: new Map() };
+          const ctx: RenderCtx = focusOwner && this.ui.focused ? { focusedId: this.ui.focusedId, badges: this.ui.badges(), text: {} } : { focusedId: null, badges: new Map(), text: {} };
           body = renderNode(tree.root, tree.nodes, inner, ctx);
+          if (rt.problem !== null) body.push(dim(italic(PROBLEM)));
         }
       }
       if (lines.length > 0 && lines[lines.length - 1] !== "") lines.push("");
+      this.blockLines[seg.index] = lines.length;
       for (const l of body) lines.push(gutter + truncateToWidth(l, inner, "…"));
       lines.push("");
     });
@@ -319,6 +412,8 @@ export class TerminalUi {
   private enginePromise: Promise<UiEngine> | null = null;
   private engine: UiEngine | null = null;
   engineFailed = false;
+  /** 最近一次画完时在屏幕里的块。 */
+  private onScreen = new Set<UiBlockRuntime>();
   focused = false;
   focusedId: string | null = null;
 
@@ -359,12 +454,26 @@ export class TerminalUi {
   reset(): void {
     for (const a of this.answers.values()) a.dispose();
     this.answers.clear();
+    this.onScreen.clear();
     this.focused = false;
     this.focusedId = null;
   }
 
   dispose(): void {
     this.reset();
+  }
+
+  /**
+   * 整篇画完后调一次：`total` 是总行数，`rows` 是终端高度。终端总是贴着底部显示，所以从最后 `rows` 行里开始的块
+   * 就是整块都在屏幕里的。报告放到这次重画之后：重新看得见的块会马上补跑定时器，不能在画到一半时改内容。
+   */
+  drawn(total: number, rows: number): void {
+    const now = new Set<UiBlockRuntime>();
+    for (const a of this.answers.values()) for (const { rt, line } of a.layout()) if (line >= total - rows) now.add(rt);
+    const before = this.onScreen;
+    this.onScreen = now;
+    const changed = [...now].filter((rt) => !before.has(rt)).concat([...before].filter((rt) => !now.has(rt)));
+    if (changed.length > 0) queueMicrotask(() => changed.forEach((rt) => rt.setVisible(this.onScreen.has(rt))));
   }
 
   /** 焦点归最近一条有可操作控件的回答。 */
@@ -513,12 +622,16 @@ export class TerminalUi {
         send: (text) => host.send(text),
         note: (data, blockId) => session.handlers.note(data, blockId),
         toolResult: (id) => session.handlers.toolResult(id),
+        tool: (call, blockId) => session.handlers.tool(call, blockId),
+        problem: (message, blockId) => session.handlers.problem(message, blockId),
         openUrl: (url) => host.notice(`[链接] 界面请求打开 ${clean(url)}——终端不自动打开，需要的话自己点开`),
       },
+      visible: false, // 画到屏幕上之后由 `drawn()` 报告
       // 每个新块一出现就订阅：补丁与失败都只需要重画（渲染时现读快照）。
       onBlock: (rt) => {
         rt.subscribe(() => host.rerender());
         rt.onFailure(() => host.rerender());
+        rt.onProblem(() => host.rerender());
       },
     });
     a.view.update(a.text, a.final, a.at);

@@ -222,6 +222,41 @@ test("run 摘要与异常：重试、工具出错、工具被拦各记 seq；ses
   }
 });
 
+test("界面发起的工具调用（来源 host）：摘要带工具名（被拦下的也有）；不占列表的条数、不当最近一条 run；页面缺省收起、有开关", async () => {
+  const lookup: ModelTool = {
+    kind: "model", name: "lookup", label: "lookup", description: "查", parameters: { type: "object", properties: {} }, refreshable: true,
+    execute: async () => toolOk("ok"),
+  };
+  const echo = await echoAt([textTurn("一"), textTurn("二")], {
+    agent: {
+      tools: [lookup, { ...lookup, name: "danger", label: "danger" }],
+      permission: { askTimeoutMs: 1000, authorize: (input: { toolName: string }) => (input.toolName === "danger" ? { kind: "deny", reason: "不许" } : { kind: "allow" }) },
+    },
+  });
+  const first = await echo.send("第一句");
+  const second = await echo.send("第二句");
+  for (let i = 0; i < 3; i++) expect((await echo.agent.callTool({ name: "lookup", input: {}, gesture: false, ref: "1-0" })).isError).toBe(false);
+  expect((await echo.agent.callTool({ name: "danger", input: {}, gesture: true, ref: "1-0" })).isError).toBe(true);
+  await echo.observations.flush();
+  const sessionId = echo.agent.state.sessionId!;
+  const readers = new SessionObservationReaders({ sessionsRoot: dir });
+  try {
+    // 只要 2 条：四次界面调用排在最前面，两条真正的 run 仍然都在
+    const page = (await readers.sessionRuns(sessionId, { limit: 2 }))!;
+    const hosts = page.items.filter((x) => x.header.source.kind === "host");
+    expect(page.items.filter((x) => x.header.source.kind !== "host").map((x) => x.header.runId)).toEqual([second.runId, first.runId]);
+    expect(hosts.map((x) => x.digest?.hostTool)).toEqual(["danger", "lookup", "lookup", "lookup"]);
+    expect(hosts.map((x) => (x.header.source.kind === "host" ? [x.header.source.ref, x.header.source.gesture] : []))).toEqual([["1-0", true], ["1-0", false], ["1-0", false], ["1-0", false]]);
+    expect((await readers.runDigest(first.runId))?.hostTool).toBeNull();
+    const [row] = await readers.sessionRows();
+    expect(row?.readable === true ? row.last?.runId : null).toBe(second.runId);
+  } finally {
+    await readers.close();
+  }
+  const html = observePageHtml();
+  for (const marker of ["showHost: false", "显示界面调用（"]) expect(html).toContain(marker);
+});
+
 test("content 档：/api/runs/<id> 的时间线带工具 params 与结果正文，页面有对应的分段渲染", async () => {
   const grep: ModelTool = {
     kind: "model",
@@ -361,7 +396,7 @@ test("旧账本（2026-11-30 之前的六种决定记录，不迁移）：摘要
     "context.compact.evaluated": { reason: "auto", decision: "below_target" },
   };
   const records = OLD.map((name, i) => ({ seq: i + 1, name, kind: "event", attributes: attrs[name], body: {}, occurredAt: 1000 + i }));
-  const old = { runId: "r-old", acceptedAt: 1000, outcome: null, gaps: [], records, summary: { model: { calls: 0, inputTokens: 0, outputTokens: 0 }, tools: [] } } as unknown as RunObservation;
+  const old = { runId: "r-old", source: { kind: "user" }, acceptedAt: 1000, outcome: null, gaps: [], records, summary: { model: { calls: 0, inputTokens: 0, outputTokens: 0 }, tools: [] } } as unknown as RunObservation;
   const d = digestRun(old);
   expect(anomalyCount(d)).toBe(0);
   expect(d.steps).toEqual([]);

@@ -361,8 +361,9 @@ export async function runTui(options: TuiAppOptions): Promise<number> {
    * 上一版 TUI **根本没订阅 lifecycle**，于是每一次 `ask` 都因为无人回答被折成 deny——
    * 用户看到「工具被拒」却不知道为什么。那不是设计，是壳子少实现了协议的一半。
    *
-   * 交互形态的答法：把待答的那条摆在屏幕上，`y` / `n` 一键回答。**不排队**——
-   * core 一次只会有一个 ask 等着（工具执行是串行的），多的那些由 core 自己管。
+   * 交互形态的答法：把待答的那条摆在屏幕上，`y` / `n` 一键回答，**一次摆一条**。模型那边 core 保证一次只有一个 ask
+   * 等着，但回答里的界面也会调工具（`callTool`，2026-12-22），两边的可能同时在等：后来的不顶掉正摆着的，
+   * 答完（或撤掉）这条再从 `agent.pendingPermissions` 取下一条。
    */
   // **整条 ask 都留着**，不只留工具名（2026-08-31 review 二轮 P0）：
   // `PermissionAsk` 带的是 transform hooks 完成、重新校验并**冻结后的最终参数**——
@@ -375,7 +376,7 @@ export async function runTui(options: TuiAppOptions): Promise<number> {
    * 这是模型主动调的工具；回答只能来自 `answerQuestion()`。摆法：问题压在输入行上方，
    * 单选有选项时用选择器（↑/↓、回车），或在输入行打序号 / 自己的话再回车；多选打序号串。数字不直答——
    * 以数字开头的自由文本会被吞掉第一个字。
-   * 一次只有一条（工具执行串行）；Esc 仍是中断那一轮，不是撤问题——撤了模型还在等。
+   * 一次摆一条，多的那条怎么等同上面的权限询问；Esc 仍是中断那一轮，不是撤问题——撤了模型还在等。
    */
   type PendingQuestion = { questionId: string; question: string; options: readonly { label: string; description?: string }[]; multiSelect: boolean };
   let question: PendingQuestion | null = null;
@@ -743,7 +744,7 @@ export async function runTui(options: TuiAppOptions): Promise<number> {
   const answer = (decision: "allow" | "deny"): void => {
     const ask = pending;
     if (ask === null) return;
-    pending = null;
+    dropAsk(ask.permissionId);
     rerender();
     void agent.answerPermission({ permissionId: ask.permissionId, decision }).then(
       (result) => {
@@ -761,9 +762,17 @@ export async function runTui(options: TuiAppOptions): Promise<number> {
     );
   };
 
-  /** 收下一条 ask（新来的、或订阅之前就欠着的）。按 `permissionId` 合并，不重复摆。 */
+  /** 正摆着的这条有结果了：撤掉，还有别的在等就摆下一条。 */
+  const dropAsk = (permissionId: string): void => {
+    if (pending?.permissionId !== permissionId) return;
+    pending = null;
+    const next = agent.pendingPermissions.find((a) => a.permissionId !== permissionId);
+    if (next !== undefined) takeAsk(next);
+  };
+
+  /** 收下一条 ask（新来的、或订阅之前就欠着的）。已经摆着一条时先不动，见 `dropAsk`。 */
   const takeAsk = (ask: { permissionId: string; toolName: string; params: unknown; reason?: string }): void => {
-    if (pending?.permissionId === ask.permissionId) return;
+    if (pending !== null) return;
     pending = { permissionId: ask.permissionId, toolName: ask.toolName, params: ask.params };
     transcript.push({ kind: "notice", text: `[权限] 要用 ${ask.toolName}${ask.reason === undefined ? "" : `：${ask.reason}`}` });
     rerender();
@@ -772,9 +781,8 @@ export async function runTui(options: TuiAppOptions): Promise<number> {
   const answerQuestion = (selected: readonly string[], text?: string): void => {
     const q = question;
     if (q === null) return;
-    question = null;
-    questionList = null;
     transcript.push({ kind: "notice", text: `[回答] ${[...selected, ...(text === undefined ? [] : [text])].join("、")}` });
+    dropQuestion(q.questionId);
     rerender();
     void agent.answerQuestion({ questionId: q.questionId, selected, ...(text === undefined ? {} : { text }) }).then(
       (result) => {
@@ -814,9 +822,18 @@ export async function runTui(options: TuiAppOptions): Promise<number> {
     answerQuestion([], text);
   };
 
-  /** 收下一条提问（新来的、或订阅之前就欠着的）。按 `questionId` 合并，不重复摆。 */
+  /** 正摆着的提问有结果了：撤掉，还有别的在等就摆下一条。 */
+  const dropQuestion = (questionId: string): void => {
+    if (question?.questionId !== questionId) return;
+    question = null;
+    questionList = null;
+    const next = agent.pendingQuestions.find((q) => q.questionId !== questionId);
+    if (next !== undefined) takeQuestion(next);
+  };
+
+  /** 收下一条提问（新来的、或订阅之前就欠着的）。已经摆着一条时先不动，见 `dropQuestion`。 */
   const takeQuestion = (q: PendingQuestion): void => {
-    if (question?.questionId === q.questionId) return;
+    if (question !== null) return;
     question = { questionId: q.questionId, question: q.question, options: q.options, multiSelect: q.multiSelect };
     questionList = null;
     if (q.options.length > 0 && !q.multiSelect) {
@@ -847,7 +864,7 @@ export async function runTui(options: TuiAppOptions): Promise<number> {
         return;
       case "permissionCancelled":
         // 那一轮没了（abort / 收摊）：把问题从屏幕上撤掉，别让用户对着一个死问题按键
-        if (pending?.permissionId === event.permissionId) pending = null;
+        dropAsk(event.permissionId);
         rerender();
         return;
       case "question":
@@ -855,13 +872,12 @@ export async function runTui(options: TuiAppOptions): Promise<number> {
         return;
       case "questionCancelled":
         // 没等到答案（超时 / 中止 / 收摊）：撤掉，同权限那边
-        if (question?.questionId === event.questionId) {
-          question = null;
-          questionList = null;
-        }
+        dropQuestion(event.questionId);
         rerender();
         return;
       case "toolUseDenied":
+        // 界面自己调的工具（`callTool`，id 以 `host-` 开头）不进对话：原因已经交回给界面了，定时刷新的每次被拒都写一行会刷屏
+        if (event.toolCallId.startsWith("host-")) return;
         transcript.push({ kind: "notice", text: `[拒绝] ${event.toolName}：${event.reason}` });
         rerender();
         return;
@@ -1053,10 +1069,16 @@ export async function runTui(options: TuiAppOptions): Promise<number> {
       editor.focused = value;
     },
     render: (width: number): string[] => {
+      const lines = root.document(width);
+      genui.drawn(lines.length, ui.terminal.rows);
+      return lines;
+    },
+    document: (width: number): string[] => {
       // 文档流：欢迎头 → 对话；然后输入行；最后状态栏。三段式（§一），P1 先按行拼，P2 换 Container。
       // 欢迎头也按宽度折：那几行是固定文案，但键位提示 95 列、cwd 可以任意长——
       // 终端比它窄时 pi-tui 的渲染门一样会抛，启动即崩（与工具折叠行同一类，2026-09-01）。
-      const lines = [...welcome.flatMap((l) => wrap(l, width)), ...transcript.render(width)];
+      const lines = welcome.flatMap((l) => wrap(l, width));
+      lines.push(...transcript.render(width, lines.length));
       // 待答的权限问题**压在输入行上方**，且提示语写清按什么键——
       // 「屏幕上有个问题但没说怎么答」和没问是一样的
       if (pending !== null) {
