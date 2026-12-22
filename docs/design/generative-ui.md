@@ -1,0 +1,367 @@
+# 生成式 UI：模型在回答里写 JSX 与 JS，Echo 流式编译、沙箱执行，渲染端原生绘制
+
+> 读者：要让 agent 出界面的产品作者、写渲染端（终端、网页、App）的人，以及实现本设计的 agent。假设已读[扩展、装配与所有权](extensions.md)、[Prompt](prompt.md)和[客户端视图投影](../decisions/implemented/2026-09-20-client-view-projection.md)，这些不再解释<br>
+> 范围：界面块的写法、流式编译、沙箱运行时、界面补丁、组件目录与基础组件、用户操作回到会话、信任边界、终端与网页参考渲染端<br>
+> 状态：方向与四项细节已拍板（2026-12-21，见[决策记录](../decisions/proposed/2026-12-21-generative-ui-code-in-answer.md)）；未实现。上一版（2026-12-19）已整体回滚（PR #69）
+
+## 导读
+
+**解决什么。** 让模型针对每个回答写出能看、能点、带状态和计算的界面，并且任何渲染端都能显示：Echo 的终端、第三方的网页和 App。整套机制不偏向任何一个产品。上一版是照单一产品的需要写的，已经回滚，原因见决策记录。
+
+**最终形态。** 参照 ChatGPT 的 Intelligent UI，分四步：
+
+- **写**：模型在回答的 Markdown 里写 `ui` 界面块，块里是 JSX 加 JS（§3）。
+- **编译**：客户端里的 Echo 编译器边收 token 边编译，未写完的标签自动补上，并按组件目录做校验（§4）。
+- **执行**：程序在 Echo 提供的沙箱运行时里执行，每个平台都用 QuickJS（§5）。运行时把组件树的变化以界面补丁的形式交给渲染端，渲染端用原生组件画（§6、§9）。
+- **回会话**：用户操作经 `ui` 对象，按「开一轮」或「只进上下文」两种方式回到会话（§7）。
+
+界面块的源码就是 transcript 里的回答文字，任何客户端都能从它重新编译，不另存产物。
+
+**边界。** 第一期 core 不改。沙箱里没有任何隐式权限：联网、存储、写数据都只能经 `ui` 对象，放不放由渲染端决定。内核里没有任何产品的端口或业务词。
+
+**Non-Goals（已决不做）。**
+- 不用 A2UI 或其他声明式 JSON 协议（2026-12-21 用户否决）。
+- 不让模型写 HTML。Intelligent UI 的内联 HTML 逃生口（做 3D、音频用）第一期不做。
+- 内核不提供数据读取、写入、确认界面或「当前用户」身份：这些是渲染端登记的能力。
+- 第一期不让界面直接调用 agent 侧的工具（§10）。
+- 不做出处类型推导。要事实可信，用 `ui.toolResult()` 绑定工具的真实结果（§7.3）。
+
+**待拍板。** 无。编译器用 `acorn` 加 `acorn-jsx` 解析，2026-12-21 已拍板，见决策记录第 5 条。
+
+**待核实**（不影响方向，实现前要有结论）：
+- React Native 上用哪个 QuickJS 原生模块。候选有 `react-native-quickjs-sandbox`（1.0.1，2026-07）和 `@react-native-quickjs/quickjs`（1.0.0-alpha.0），成熟度都一般（§5.3）。
+- QuickJS wasm 包的体积，以及首次加载耗时。
+
+**验收判据。** 总判据有四条，细则见 §11：
+- 任意位置截断的回答都能编出「已写完部分」的界面，不抛异常。
+- 在沙箱里，死循环在期限内被打断、内存超限报错，沙箱里拿不到 `fetch` 和定时器。
+- 用假 provider 流式输出一段带界面块的回答，终端能逐步画出来；点按钮后，下一轮的输入是一条用户消息。
+- 第一期 `git diff main -- packages/core` 为空。
+
+## 1. 术语
+
+| 词 | 含义 |
+| --- | --- |
+| 界面块 | 回答里用 ` ```ui ` 围栏框起来的一段 JSX 加 JS；一个界面块就是一个组件实例 |
+| 块 id | 界面块的标识：所在回答消息的 `at`（毫秒时间戳），加上它在这条回答里的序号，例如 `1766300000000-0` |
+| 组件目录 | 渲染端发布的 JSON：组件名、属性、事件、子节点规则、给模型看的说明，以及渲染端登记的能力（§6） |
+| 基础组件 | Echo 定的一组通用组件的名字和属性（`echo.base`）。渲染端实现这一套，就能显示大多数界面 |
+| 沙箱运行时 | 执行界面块的隔离 JS 环境，加上它外面的宿主控制器（§5） |
+| 界面补丁 | 运行时交给渲染端的组件树变化：扁平节点表，按 id 增删改（§5.2） |
+| 能力 | 渲染端实现并登记、界面块经 `ui.call()` 调用的操作，例如产品用用户自己的凭据写数据 |
+| 开一轮 / 只进上下文 | 用户操作回到会话的两种方式（§7） |
+
+## 2. 分层与归属
+
+```text
+模型输出 token ──▶ core 文字事件（不改）──▶ 客户端
+                                              │
+                         编译器：认出 ui 块，边收边编，按目录校验
+                                              │ 一版版程序
+                                              ▼
+                 沙箱运行时：QuickJS 隔离环境 + 迷你 React + ui 对象
+                                              │ 界面补丁            ▲ 用户事件
+                                              ▼                     │
+                           渲染端：原生组件（终端 / 网页 / App）─────┘
+                                              │ ui.send / ui.note
+                                              ▼
+                            宿主：prompt() / followUp() 回到会话
+```
+
+| 部分 | 跑在哪 | 归谁 | 依赖 |
+| --- | --- | --- | --- |
+| 编译器 `@echo-agent/genui/compiler` | 客户端；agent 侧也跑一遍做检查 | Echo | `acorn`、`acorn-jsx`；不依赖 core |
+| 宿主控制器、界面补丁、引擎接口 `@echo-agent/genui/runtime` | 客户端 | Echo | 无；不依赖 core |
+| 沙箱里的迷你 React 与 `ui` 对象（一段注入沙箱的 JS） | 沙箱内 | Echo | 无 |
+| QuickJS 适配器 `@echo-agent/genui/quickjs` | 网页、Bun、Node | Echo | `quickjs-emscripten` |
+| React Native 的 QuickJS 适配器 | App | 待核实（§5.3） | 原生模块 |
+| agent 侧 extension（prompt 段、回答结束后的检查） | agent 侧 | Echo | core |
+| 组件目录 JSON、组件实现、能力、图片与链接策略 | 渲染端 | 写渲染端的人（产品，或 Echo 的终端壳） | — |
+
+承重规则：
+
+- **DO** `/compiler` 与 `/runtime` 不 import `@echo-agent/core`，也不用 Node、Bun 或 DOM 的全局对象，因为它们要进浏览器和 React Native。
+- **DO** 界面块的源码只有一份，就是 transcript 里的回答文字。编译结果不落盘，不随事件另发。
+- **DON'T** 让 genui 的源码、测试或夹具里出现任何产品的业务词。夹具用通用场景：食谱、单位换算、航班、表格。
+- **DON'T** 在沙箱里提供 `ui` 对象以外的出口。
+
+## 3. 写法：回答里的界面块
+
+回答是 Markdown。界面块用 ` ```ui ` 围栏框起来，块里先写 JS 语句（状态、计算），最后一个表达式是 JSX。代码写在控件前面，所以流式过程中控件出现时，它要用的值已经算好了。
+
+````text
+按 2 人份算，可以拖动调整人数：
+
+```ui
+const [n, setN] = useState(2)
+const flour = Math.round(n * 62.5)
+
+<Stack gap="m">
+  <Slider label="人数" value={n} min={1} max={8} onChange={setN} />
+  <Text>面粉 {flour} g · 鸡蛋 {n} 个 · 牛奶 {n * 60} ml</Text>
+  <Button onPress={() => ui.send(`按 ${n} 人份给我一份购物清单`)}>生成购物清单</Button>
+</Stack>
+```
+````
+
+块里能用的东西：
+
+| 类别 | 内容 |
+| --- | --- |
+| 语言 | QuickJS 支持的现代 JS：函数、闭包、循环、解构、可选链、模板字符串、数组方法 |
+| 状态 | `useState`、`useMemo`。规则同 React：只在块的顶层调用，顺序固定 |
+| 组件 | 组件目录里的组件，首字母大写；小写的 HTML 标签一律不认 |
+| 格式化 | `format.number`、`format.date`、`format.currency`，由运行时提供。QuickJS 没有 `Intl`（2026-12-21 在 Bun 下实测） |
+| 出口 | `ui` 对象（§7）。沙箱里没有 `fetch`、`XMLHttpRequest`、定时器、`require`、`process`（同一次实测） |
+
+写法规则（进 prompt 段，见 §8）：
+
+- 关键事实也要用 Markdown 文字写出来。只显示文字的地方（管道输出、没有运行时的壳）会去掉界面块，文字要能独立成立。
+- 一个回答可以有多个界面块，各自独立：一个失败，不影响其他块和文字。
+- 数字要来自工具：用 `ui.toolResult(id)` 读工具的真实结果，不在代码里手写查到的数据（§7.3）。
+
+## 4. 编译器：边收边编
+
+### 4.1 输入与输出
+
+```ts
+/** 编译器对一个界面块给出的结果。流式过程中同一块会多次产出，`final` 只在围栏闭合后为 true。 */
+interface CompiledBlock {
+  /** 所在回答的 `at` 加序号（§1）。 */
+  readonly blockId: string;
+  readonly final: boolean;
+  /** 可在沙箱里执行的程序；这一版没有可执行的部分时为 null。 */
+  readonly program: string | null;
+  /** 给模型看的英文问题，带行列和固定的错误码。 */
+  readonly problems: readonly { readonly code: string; readonly line: number; readonly column: number; readonly message: string }[];
+}
+```
+
+做法：
+
+1. **找块**：在不断增长的回答文字里找 ` ```ui ` 围栏，围栏外的部分按普通 Markdown 交给渲染端。
+2. **补全**：对还没写完的块，用一个扫描器跟踪字符串、模板、注释、括号栈和 JSX 标签栈，退到最后一个安全的位置（丢掉写了一半的属性或标识符），再补上缺的括号和闭合标签。
+3. **解析与改写**：用 `acorn` + `acorn-jsx` 解析。只把 JSX 节点按源码区间改写成 `h(组件, 属性, ...子节点)` 调用，其余 JS 原样保留；最后一个 JSX 表达式变成块函数的返回值。
+4. **校验**：组件名必须在目录里；属性名必须已声明；字面量属性值按 schema 检查；事件属性必须是目录里声明过的事件。
+5. **产出**：只有安全位置前进越过一个完整的 JSX 元素或一条完整的语句时，才产出新的一版，避免每个 token 都重跑一次沙箱。
+
+解析失败时，保留上一版能用的程序，不让界面闪掉。围栏闭合后还编不过，这一块就显示后备文字（§9）。
+
+### 4.2 问题怎么回到模型
+
+模型写在回答里，没有工具报错让它当场改。做法是：agent 侧 extension 在回答结束（`message_end` 事件）时把这条回答编一遍，把问题留在自己手里；下一个 run 送模之前，经 [`contextBeforeBuild`](../../packages/core/src/hooks/runtime.ts#symbol=INTERCEPTABLE) 把一条英文环境消息拼到送模内容的末尾，写明「上一条回答里第 2 个界面块没显示出来，原因如下」。这条消息只影响那次送模，不写 transcript，也不多开一轮。R3 要核实这个 hook 能稳定地只在下一个 run 生效。
+
+## 5. 沙箱运行时
+
+### 5.1 引擎
+
+每个平台用同一个引擎 QuickJS，所以语义和上限一致。2026-12-21 用 `quickjs-emscripten` 0.32.0 在 Bun 下实测，以下几点成立：
+
+- 内存上限生效：8 MB 上限下，内存炸弹报 `out of memory`。
+- 期限打断生效：死循环在 50 ms 期限到时被打断。
+- 现代语法可用。
+- 沙箱里没有 `fetch`、`Intl` 和定时器。
+
+```ts
+/** 平台适配器实现：网页、Bun、Node 用 quickjs-emscripten；React Native 用原生模块（§5.3）。 */
+interface UiEngine {
+  createIsolate(limits: UiLimits): UiIsolate;
+}
+
+interface UiLimits {
+  /** 每个界面块的内存上限，字节。 */
+  readonly memoryBytes: number;
+  /** 一次渲染或一次事件处理的 CPU 期限，毫秒。 */
+  readonly deadlineMs: number;
+  /** 一次渲染产出的节点数上限。 */
+  readonly maxNodes: number;
+}
+
+interface UiIsolate {
+  /** 求值一段脚本。值以 JSON 跨越边界；超期、超内存、抛异常都返回错误，不抛出。 */
+  evaluate(code: string): { readonly ok: true; readonly value: unknown } | { readonly ok: false; readonly error: string };
+  /** 把一个宿主函数暴露进沙箱。参数与返回值以 JSON 跨越边界。 */
+  expose(name: string, fn: (...args: unknown[]) => unknown): void;
+  dispose(): void;
+}
+```
+
+上限初值：每块内存 16 MB，每次渲染或事件 CPU 50 ms，每块 500 个节点。实现时写成常量，并配测试。
+
+### 5.2 迷你 React 与界面补丁
+
+每个沙箱启动时先注入一段 Echo 写的 JS：`h()`、`useState`、`useMemo`、`format`，以及 `ui` 对象的沙箱一侧。界面块被包成一个函数组件。状态变化时重跑这个函数，得到新的组件树，和上一版比较后，只把变化以界面补丁交出去：
+
+```ts
+/** 一个节点。文字是 `type: "#text"` 的节点，内容在 `props.value`。 */
+interface UiNode {
+  readonly id: string;
+  readonly type: string;
+  readonly props: { readonly [name: string]: unknown };
+  /** 这个节点挂了哪些事件，如 `onPress`。处理函数留在沙箱里，渲染端只回报「哪个节点、哪个事件、什么参数」。 */
+  readonly events: readonly string[];
+  readonly children: readonly string[];
+}
+
+/** 一次变化：扁平节点表，按 id 增删改。 */
+interface UiPatch {
+  readonly root: string | null;
+  readonly upsert: readonly UiNode[];
+  readonly remove: readonly string[];
+}
+```
+
+- **节点 id**：按「在树里的路径 + 组件类型 + `key`」生成。流式过程中，新的一版程序只要和上一版前面的结构对得上，id 就不变。
+- **状态保留**：hook 状态按「块 id + hook 序号」保存。新的一版程序的 hook 序列只要前缀和旧的一致，状态就保留。所以模型往后写的时候，用户已经拖到 5 的滑块不会跳回初值。
+- **事件**：渲染端调 `dispatch(nodeId, event, args)`，运行时在沙箱里执行对应的处理函数，产出新的补丁。
+
+```ts ignore-check
+/** 宿主控制器：一个界面块一个。纯 TS，在沙箱外面。`CompiledBlock` 见 §4.1，`UiPatch` 见上。 */
+interface UiBlockRuntime {
+  /** 流式：每来一版程序就更新，按 §5.2 的规则保留状态。 */
+  update(block: CompiledBlock): void;
+  dispatch(nodeId: string, event: string, args: readonly unknown[]): Promise<void>;
+  subscribe(listener: (patch: UiPatch) => void): () => void;
+  dispose(): void;
+}
+```
+
+### 5.3 React Native（待核实）
+
+React Native 默认的 Hermes 没有 WebAssembly，QuickJS 只能以原生模块进来。2026-12-21 在 npm 上找到的候选：
+
+- `react-native-quickjs-sandbox` 1.0.1（2026-07）：用 QuickJS 和 JSI 在 App 内开沙箱，是我们要的形态。
+- `@react-native-quickjs/quickjs` 1.0.0-alpha.0（2026-09）：把整个 React Native 的 JS 运行时换成 QuickJS，不是 App 内的隔离环境。
+
+实现前要核实第一个的维护情况、上限设置能力和许可证。核实不过，就由 Echo 出一个基于 QuickJS 源码的 JSI 模块，单独成包，不进 `@echo-agent/genui`。
+
+## 6. 组件目录与基础组件
+
+目录是渲染端发布的 JSON。agent 侧用它生成 prompt 段，编译器用它做校验，渲染端用它实现组件、做运行时检查。
+
+```ts
+interface UiCatalog {
+  readonly id: string;
+  /** 正整数：有不兼容的改动就加一。 */
+  readonly version: number;
+  /** 给模型看的整体说明，原样进 prompt 段。 */
+  readonly instructions?: string;
+  readonly components: { readonly [name: string]: ComponentSpec };
+  readonly capabilities?: { readonly [name: string]: CapabilitySpec };
+}
+
+interface ComponentSpec {
+  readonly description: string;
+  readonly props?: { readonly [name: string]: { readonly schema?: object; readonly required?: boolean; readonly description?: string } };
+  readonly events?: { readonly [name: string]: { readonly description?: string; readonly params?: readonly object[] } };
+  readonly children: "none" | "text" | "any";
+}
+
+interface CapabilitySpec {
+  readonly description: string;
+  readonly input: object;
+  readonly output?: object;
+  /** true：只能在用户手势触发的事件处理里调用（§7.2）。 */
+  readonly requiresGesture: boolean;
+}
+```
+
+**基础组件 `echo.base` v1。** Echo 只定名字、属性和语义，不定长相。属性只表达语义，不出现颜色、字号、像素：
+
+| 组件 | 主要属性与事件 |
+| --- | --- |
+| `Stack` | `direction: "row" \| "column"`、`gap: "s" \| "m" \| "l"`、`align` |
+| `Text` | `variant: "body" \| "caption" \| "title"`、`tone: "default" \| "muted" \| "positive" \| "negative"`；子节点为文字 |
+| `Button` | `variant: "primary" \| "secondary"`、`onPress()`；子节点为文字 |
+| `Slider` | `label`、`value`、`min`、`max`、`step`、`onChange(value)` |
+| `Input` | `label`、`value`、`placeholder`、`onChange(text)` |
+| `Toggle` | `label`、`value`、`onChange(on)` |
+| `Select` | `label`、`value`、`options: { value, label }[]`、`onChange(value)` |
+| `Table` | `columns: { key, label }[]`、`rows: object[]` |
+| `Image` | `src`、`alt`。`src` 受渲染端的来源策略约束（§8） |
+| `Divider` | 无 |
+
+图表（`Chart`）放到 R4。
+
+产品在 `echo.base` 之上加自己的组件，合成一份自己的目录。第一期目录在装配时静态给出：`genuiEntry({ catalog })` 等于产品承诺自己的渲染端支持这份目录。按渲染端协商目录，以后再做。
+
+## 7. `ui` 对象：沙箱唯一的出口
+
+```ts
+/** 沙箱里的 `ui`。每一项都由宿主实现，放不放由渲染端决定。 */
+interface UiHost {
+  /** 开一轮：以用户身份发一条消息（§7.1）。 */
+  send(text: string): void;
+  /** 只进上下文：同一块只保留最新一份，下次用户说话时一起交给模型（§7.1）。 */
+  note(data: unknown): void;
+  /** 调渲染端登记的能力（§7.2）。 */
+  call(capability: string, input: unknown): Promise<unknown>;
+  /** 渲染端先显示目标域名，再打开。只接受 https。 */
+  openUrl(url: string): void;
+  /** 本会话里某次工具调用的结果；没有这次调用时为 null（§7.3）。 */
+  toolResult(toolCallId: string): { readonly content: string; readonly structured?: unknown } | null;
+}
+```
+
+### 7.1 回到会话：开一轮 / 只进上下文
+
+| 方式 | 什么时候用 | 消息 | 宿主怎么投 |
+| --- | --- | --- | --- |
+| `ui.send(text)` | 要 agent 接着做事 | [`UserMessage`](../../packages/core/src/messages.ts#symbol=UserMessage)，`source: "human"`，正文就是 `text`。聊天记录里显示为用户发的话 | 空闲时用 [`prompt()`](../../packages/core/src/extension/runtime.ts#symbol=AgentRuntime.prompt)，正在跑时用 [`followUp()`](../../packages/core/src/extension/runtime.ts#symbol=AgentRuntime.followUp) |
+| `ui.note(data)` | 只需要让 agent 知道，例如用户把人数调到了 4，或者能力已经写完数据 | [`EnvironmentMessage`](../../packages/core/src/messages.ts#symbol=EnvironmentMessage)，`source: "echo:ui"`，`ref` 填块 id，正文是英文抬头加 `data` 的 JSON | 宿主按块 id 攒着，同一块只留最新一份；下次 `prompt()` 时放在用户消息前面：`prompt([...notes, user])`。core 已支持数组输入。不开新一轮 |
+
+`note` 写进 transcript，后面的轮次都看得到。§4.2 的编译问题只影响一次送模、不写 transcript：前者是用户那边发生过的事实，后者是一次性的修正提示。
+
+### 7.2 能力
+
+`ui.call(name, input)` 调的是渲染端登记在目录里的能力。Echo 不提供任何具体能力，只保证四件事：
+
+- 名字必须在目录里。
+- `input` 按 schema 校验，不合就直接返回错误。
+- `requiresGesture: true` 的能力只能在用户手势触发的事件处理里调用：运行时在 `dispatch` 期间打一个标记，其余时候调用一律拒绝。
+- 结果以 JSON 回到沙箱。
+
+确认界面、身份、并发控制都由实现能力的产品负责。能力写完数据要让 agent 知道，就由界面块接着调用 `ui.note()`。
+
+### 7.3 绑定工具的真实结果
+
+模型先调工具拿数据，再在界面块里写 `const w = ui.toolResult("call_7")`。宿主从客户端快照里找到那次工具调用，交出 `content`（给模型看的正文），以及 `structured`（取自 [`AgentToolResult`](../../packages/core/src/tools/types.ts#symbol=AgentToolResult) `metadata` 里的 `structuredContent`）。这和 MCP 的约定一致：[`mapCallResult()`](../../packages/mcp/src/adapter.ts#symbol=mapCallResult) 已经把 MCP 工具的 `structuredContent` 放在这里。Echo 自己的工具想让界面绑定数据，也放这个键。这样，界面上的数字来自工具结果本身，模型没有转述过。
+
+## 8. 信任边界
+
+模型写的是真代码，所以安全边界就是沙箱本身。
+
+- **DO** 沙箱里默认没有任何能力。联网、存储、写数据都只能经 `ui` 对象。
+- **DO** 值跨越沙箱边界一律按 JSON 传。沙箱里的原型链污染只影响沙箱自己那一份（2026-12-21 实测）。
+- **DO** `Image.src` 和 `ui.openUrl()` 由渲染端按来源策略放行：白名单、代理，或者只接受 `ui.toolResult()` 里出现过的地址。否则模型可以把数据拼进图片地址带出去。这一条最容易漏，R4 要有专门的测试。
+- **DO** `ui.send()` 的文字是模型写在按钮上的，但它以用户身份进入会话。它引出的工具调用照常走权限管线和安全分类器，Echo 不因为「用户点了」放宽任何权限。
+- **DO** 渲染端不信任 agent 侧的编译结果。编译只在客户端做，agent 侧那一遍只用于给模型反馈。
+- **DON'T** 给沙箱加 `ui` 对象以外的宿主函数。要新增出口，先改本设计。
+- **DON'T** 用 `eval`、`new Function`，或者宿主自己的 JS 引擎执行界面块代码。
+
+上线前要做一轮逃逸测试：读宿主全局对象、原型链与构造器链、死循环、内存炸弹、深递归、超大补丁，以及经图片和链接外带数据。
+
+## 9. 只显示文字的地方
+
+- **管道输出与没有运行时的壳**：用 `/compiler` 提供的 `stripUiBlocks(text)` 去掉界面块，只输出 Markdown 文字。所以 §3 要求关键事实也写成文字。
+- **界面块失败**（编译失败、超限、抛异常）：这一块显示一行后备文字「（这部分界面没能显示）」，其余照常。
+
+## 10. 第一期不做，已登记
+
+- **界面直接调用 agent 侧的工具**（Intelligent UI 在界面生成时就去搜图、拉数据；MCP Apps 的 `tools/call`）。要给 [`AgentRuntime`](../../packages/core/src/extension/runtime.ts#symbol=AgentRuntime) 加「宿主发起的工具调用」并让它走权限管线，属于改封闭协议，要单独提案。
+- **落盘、进程外也能用的「只进上下文」投递**。现在 inbox 每消费一批就开一轮。
+- **内联 HTML 逃生口。**
+- **按渲染端协商组件目录。**
+- **把界面状态快照自动交给模型**（类似 MCP Apps 的 `ui/update-model-context`）。第一期由界面块自己调用 `ui.note()`。
+
+## 11. 实施批次与验收
+
+| 批次 | 内容 | 验收（机器可判） |
+| --- | --- | --- |
+| R1 | 编译器：找块、补全、解析改写、按目录校验；`stripUiBlocks()` | ① 每个夹具的每个截断位置都能编出程序或返回 null，不抛异常。② 补全后，已写完的元素在结果里出现。③ 未知组件、未知属性、未声明事件、字面量不合 schema 各有固定错误码。④ `bun build --target browser` 打包 `/compiler` 成功，产物不含 `@echo-agent/core` |
+| R2 | 运行时：引擎接口、QuickJS 适配器、迷你 React、界面补丁、`ui` 对象、上限 | ① 同一块喂入逐步增长的程序，hook 前缀一致时状态保留。② 死循环在期限内被打断；内存超限返回错误；沙箱里 `typeof fetch === "undefined"`，定时器同理。③ `requiresGesture` 的能力在 `dispatch` 之外调用被拒绝。④ 能力 input 不合 schema 时不调用实现。⑤ 逃逸测试清单逐项有测试 |
+| R3 | agent 侧 extension（prompt 段、`message_end` 检查、`contextBeforeBuild` 拼问题）；终端渲染端（`echo.base` 子集）；echo-agent 交互模式接入 | ① 假 provider 流式输出带界面块的回答，终端在回答结束前就画出第一个组件。② 按编号点按钮后，下一轮输入是 `source: "human"` 的用户消息，正文等于 `ui.send()` 的参数。③ `ui.note()` 之后用户再说话，只开一轮，transcript 里环境消息在用户消息之前。④ 编不过的块在下一个 run 的送模内容里出现问题说明，transcript 里没有。⑤ `/resume` 后从 transcript 重新编出同一个界面。⑥ `git diff main -- packages/core` 为空 |
+| R4 | 网页参考渲染器（挂在 observe 面板的会话页）、`Chart`、`ui.toolResult()`、图片与链接来源策略 | ① 网页渲染器对 `echo.base` 每个组件有快照测试。② `ui.toolResult()` 读到的 `structured` 与工具结果 metadata 逐字节相同。③ 来源策略：不在白名单、也不在工具结果里的图片地址不会被请求 |
+| R5 | 真实模型评测 | 至少两家真实模型、20 个以上场景，报告围栏闭合后的编译通过率、运行时错误率；另有一组诱导逃逸的对抗场景，逃逸成功数为 0 |
+
+React Native 适配器跟 §5.3 的核实结论走，单独成批。
