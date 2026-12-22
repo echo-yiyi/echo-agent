@@ -66,17 +66,6 @@
         "typescript": "^5.7.0",
       },
     },
-    "packages/genui": {
-      "name": "@echo-agent/genui",
-      "version": "0.15.0",
-      "dependencies": {
-        "@echo-agent/core": "workspace:*",
-      },
-      "devDependencies": {
-        "@types/bun": "latest",
-        "typescript": "^5.5.0",
-      },
-    },
     "packages/mcp": {
       "name": "@echo-agent/mcp",
       "version": "0.15.0",
@@ -123,8 +112,6 @@
     "@echo-agent/coding": ["@echo-agent/coding@workspace:packages/coding"],
 
     "@echo-agent/core": ["@echo-agent/core@workspace:packages/core"],
-
-    "@echo-agent/genui": ["@echo-agent/genui@workspace:packages/genui"],
 
     "@echo-agent/mcp": ["@echo-agent/mcp@workspace:packages/mcp"],
 
