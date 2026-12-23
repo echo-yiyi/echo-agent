@@ -1,7 +1,7 @@
 // 五段 cron 子集(分 时 日 月 星期),纯函数。
 //
 // 支持:`*`、`N`、`N-M`、`*/S`、`N-M/S`、逗号列表;日与星期**同时**约束时 OR(标准语义);
-// 星期 0 和 7 都是周日;本地时区。不支持 `L`/`W`/`?`。
+// 星期 0 和 7 都是周日;时区由调用方给(`timeZone`),不给就是本进程的。不支持 `L`/`W`/`?`。
 // 手写子集的理由与 frontmatter 同一条:cron 是 50 年的通用语、模型都认识,
 // 而这里是我们自己消费的格式,不需要兼容外部解析器的边角。
 //
@@ -40,29 +40,46 @@ export function cronMatches(expr: string, d: Date): boolean {
   return fieldsMatch(f, d.getMinutes(), d.getHours(), d.getDate(), d.getMonth() + 1, d.getDay());
 }
 
+/** 本进程的时区（IANA 名）。建 cron 任务时写进条目。 */
+export function processTimeZone(): string {
+  return new Intl.DateTimeFormat().resolvedOptions().timeZone;
+}
+
+/** 合法返回 null，认不出的时区返回给模型看的错误说明。 */
+export function validateTimeZone(timeZone: unknown): string | null {
+  if (typeof timeZone !== "string" || timeZone === "") return "cron needs a time zone name, e.g. America/New_York";
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone });
+    return null;
+  } catch {
+    return `unknown time zone '${timeZone}'`;
+  }
+}
+
 /**
  * 严格晚于 `after` 的第一个触发时刻（分钟起点，夏令时语义见文件头）；往后 `maxYears` 年仍没有返回 null
  * （`0 0 30 2 *` 这类永不命中的表达式）。
  */
-export function nextMatchAfter(expr: string, after: number, maxYears = 5): number | null {
+export function nextMatchAfter(expr: string, after: number, timeZone?: string, maxYears = 5): number | null {
   const f = parseFields(expr);
   if (f === null) return null;
   const start = Math.floor(after / MINUTE) * MINUTE;
   const limit = new Date(start);
   limit.setFullYear(limit.getFullYear() + maxYears);
-  return nextFiring(f, start, limit.getTime());
+  return nextFiring(f, start, limit.getTime(), offsetsOf(timeZone));
 }
 
 /**
  * 不晚于 `now` 的最近一个触发时刻（含 now 所在分钟），最多回看 `scanMinutes` 分钟；没有返回 null。
  * 与 `nextMatchAfter` 同一套触发时刻——拨快日补在间隙之后的那一刻，回看也认它。
  */
-export function latestMatchBefore(expr: string, now: number, scanMinutes = 120): number | null {
+export function latestMatchBefore(expr: string, now: number, scanMinutes = 120, timeZone?: string): number | null {
   const f = parseFields(expr);
   if (f === null) return null;
   const end = Math.floor(now / MINUTE) * MINUTE;
+  const offsetAt = offsetsOf(timeZone);
   let last: number | null = null;
-  for (let t = nextFiring(f, end - scanMinutes * MINUTE, end); t !== null; t = nextFiring(f, t, end)) last = t;
+  for (let t = nextFiring(f, end - scanMinutes * MINUTE, end, offsetAt); t !== null; t = nextFiring(f, t, end, offsetAt)) last = t;
   return last;
 }
 
@@ -86,17 +103,46 @@ function isWildcard(f: Fields): boolean {
 }
 
 /** `start`(分钟起点)之后、不晚于 `limit` 的第一个触发时刻。 */
-function nextFiring(f: Fields, start: number, limit: number): number | null {
-  return isWildcard(f) ? nextWildcardFiring(f, start, limit) : nextFixedFiring(f, start, limit);
+function nextFiring(f: Fields, start: number, limit: number, offsetAt: OffsetAt): number | null {
+  return isWildcard(f) ? nextWildcardFiring(f, start, limit, offsetAt) : nextFixedFiring(f, start, limit, offsetAt);
 }
 
-/** 本地时区在 `t` 这一刻比 UTC 快多少毫秒(东正西负)。 */
-function offsetAt(t: number): number {
-  return -new Date(t).getTimezoneOffset() * MINUTE;
+/** 某个时区在 `t` 这一刻比 UTC 快多少毫秒(东正西负)。 */
+type OffsetAt = (t: number) => number;
+
+const processOffsetAt: OffsetAt = (t) => -new Date(t).getTimezoneOffset() * MINUTE;
+
+/** 每个时区一份:造 `Intl.DateTimeFormat` 比用它贵得多。条目上的时区就那么几个,不用淘汰。 */
+const zoneOffsets = new Map<string, OffsetAt>();
+
+/** 不给时区就是本进程的。时区名在建任务与读盘时已经验过,这里认不出就让 `Intl` 抛。 */
+function offsetsOf(timeZone: string | undefined): OffsetAt {
+  if (timeZone === undefined) return processOffsetAt;
+  let offsetAt = zoneOffsets.get(timeZone);
+  if (offsetAt === undefined) {
+    const format = new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      hourCycle: "h23",
+      year: "numeric",
+      month: "numeric",
+      day: "numeric",
+      hour: "numeric",
+      minute: "numeric",
+      second: "numeric",
+    });
+    offsetAt = (t) => {
+      const at: Record<string, number> = {};
+      for (const part of format.formatToParts(t)) if (part.type !== "literal") at[part.type] = Number(part.value);
+      const wall = Date.UTC(at.year!, at.month! - 1, at.day!, at.hour!, at.minute!, at.second!);
+      return Math.round((wall - t) / MINUTE) * MINUTE;
+    };
+    zoneOffsets.set(timeZone, offsetAt);
+  }
+  return offsetAt;
 }
 
-/** 墙上时间:`t` 时刻的本地字段当成 UTC 读出来的毫秒数。在它上面按字段跳没有夏令时。 */
-function wallOf(t: number): number {
+/** 墙上时间:`t` 时刻在那个时区的字段当成 UTC 读出来的毫秒数。在它上面按字段跳没有夏令时。 */
+function wallOf(t: number, offsetAt: OffsetAt): number {
   return t + offsetAt(t);
 }
 
@@ -104,20 +150,20 @@ function wallOf(t: number): number {
  * 固定时刻任务:每个墙上时刻只认一次。到真实时刻 `t` 为止「墙上时间走到过的最远一分钟」之后的第一个匹配,
  * 在墙上时间第一次够到它的那一刻触发——回拨时重复的那一小时够不着新的时刻,拨快时被跳过的时刻在间隙之后那一刻够到。
  */
-function nextFixedFiring(f: Fields, start: number, limit: number): number | null {
-  const m = nextWallMatch(f, frontier(start) + MINUTE, frontier(limit));
-  return m === null ? null : firstReaching(m);
+function nextFixedFiring(f: Fields, start: number, limit: number, offsetAt: OffsetAt): number | null {
+  const m = nextWallMatch(f, frontier(start, offsetAt) + MINUTE, frontier(limit, offsetAt));
+  return m === null ? null : firstReaching(m, offsetAt);
 }
 
 /** 通配任务:真实时间往前走,每一分钟看它的墙上时间。偏移不变的一段里按字段跳,碰到偏移变化就从变化那一分钟接着找。 */
-function nextWildcardFiring(f: Fields, start: number, limit: number): number | null {
+function nextWildcardFiring(f: Fields, start: number, limit: number, offsetAt: OffsetAt): number | null {
   let t = start;
   while (t < limit) {
     const from = t + MINUTE;
     const off = offsetAt(from);
     const m = nextWallMatch(f, from + off, limit + off);
     const candidate = m === null ? null : m - off;
-    const change = nextOffsetChange(from, candidate ?? limit, off);
+    const change = nextOffsetChange(from, candidate ?? limit, off, offsetAt);
     if (change === null) return candidate;
     t = change - MINUTE;
   }
@@ -125,32 +171,32 @@ function nextWildcardFiring(f: Fields, start: number, limit: number): number | n
 }
 
 /** 真实时刻 `t`(含)往回 `DST_WINDOW` 里墙上时间到过的最远一分钟:没有回拨就是 `t` 自己的墙上时间。 */
-function frontier(t: number): number {
+function frontier(t: number, offsetAt: OffsetAt): number {
   const early = t - DST_WINDOW;
-  if (offsetAt(early) <= offsetAt(t)) return wallOf(t);
-  return Math.max(wallOf(t), wallOf(firstChange(early, t) - MINUTE));
+  if (offsetAt(early) <= offsetAt(t)) return wallOf(t, offsetAt);
+  return Math.max(wallOf(t, offsetAt), wallOf(firstChange(early, t, offsetAt) - MINUTE, offsetAt));
 }
 
 /** 墙上时间第一次 ≥ `m` 的真实时刻。`m` 在回拨里出现两次取前一次;在拨快的间隙里不存在,取间隙之后那一刻。 */
-function firstReaching(m: number): number {
+function firstReaching(m: number, offsetAt: OffsetAt): number {
   const before = offsetAt(m - DAY);
   const after = offsetAt(m + DAY);
   const candidates = before === after ? [m - before] : [m - before, m - after].sort((a, b) => a - b);
-  for (const t of candidates) if (wallOf(t) === m) return t;
-  return firstChange(m - after, m - before);
+  for (const t of candidates) if (wallOf(t, offsetAt) === m) return t;
+  return firstChange(m - after, m - before, offsetAt);
 }
 
 /** `(from, to]` 里第一个偏移不是 `off` 的分钟;没有返回 null。按天探——一个时区一天之内不会变两次偏移。 */
-function nextOffsetChange(from: number, to: number, off: number): number | null {
+function nextOffsetChange(from: number, to: number, off: number, offsetAt: OffsetAt): number | null {
   for (let lo = from; lo < to; lo += DAY) {
     const hi = Math.min(lo + DAY, to);
-    if (offsetAt(hi) !== off) return firstChange(lo, hi);
+    if (offsetAt(hi) !== off) return firstChange(lo, hi, offsetAt);
   }
   return null;
 }
 
 /** `lo` 与 `hi` 偏移不同(之间只变一次):二分出偏移变化的那一分钟。 */
-function firstChange(lo: number, hi: number): number {
+function firstChange(lo: number, hi: number, offsetAt: OffsetAt): number {
   const o = offsetAt(lo);
   while (hi - lo > MINUTE) {
     const mid = lo + Math.floor((hi - lo) / 2 / MINUTE) * MINUTE;

@@ -31,6 +31,7 @@ import { InMemoryDir } from "../src/memory/in-memory-dir.ts";
 import { InMemoryDir as InMemoryStore } from "../src/storage/in-memory-dir.ts";
 import { FakeClock } from "../src/schedule/clock.ts";
 import { addSchedule, createAgentSchedule, tickSchedule } from "../src/schedule/harness.ts";
+import { inProcessSchedule } from "../src/schedule/backend.ts";
 import { makeScheduleTools } from "../src/schedule/tools.ts";
 import { scheduleFactDescriptor, type ScheduleFact } from "../src/schedule/observe.ts";
 import { EchoSessions } from "../src/session/sessions.ts";
@@ -127,7 +128,7 @@ test("① 定时工具的登记、取消与建不成的决定都挂在那次调�
   const ctx = createAgentSchedule(new InMemoryStore(), { clock });
   const { sink, handed } = projections<ScheduleFact>(scheduleFactDescriptor);
   ctx.observe = sink;
-  const tools = makeScheduleTools(ctx);
+  const tools = makeScheduleTools(inProcessSchedule(ctx));
   const create = tools.find((t) => t.name === "schedule_create")!;
   const cancel = tools.find((t) => t.name === "schedule_cancel")!;
   const made = await create.execute({ prompt: "看一眼", every_seconds: 3600 } as never, { toolCallId: "k1" } as never);

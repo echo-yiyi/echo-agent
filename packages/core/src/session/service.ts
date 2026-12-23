@@ -737,7 +737,15 @@ async function sessionIds(root: SessionStore): Promise<string[]> {
  * 解不开、形状不对、id 与目录名对不上都判红。只读这一个文件——给一段发消息不用列全部会话。
  */
 export async function readSessionInfo(root: SessionStore, id: string): Promise<SessionInfo | null> {
-  const raw = await root.read(`${id}/${META_FILE}`);
+  return parseSessionInfo(await root.read(`${id}/${META_FILE}`), id);
+}
+
+/** 同上，但 `store` 就是这一段自己的存储（`createEcho({ store })` 的那个），不是上一层（2026-12-23）。 */
+export async function readOwnSessionInfo(store: SessionStore, id: string): Promise<SessionInfo | null> {
+  return parseSessionInfo(await store.read(META_FILE), id);
+}
+
+function parseSessionInfo(raw: string | null, id: string): SessionInfo | null {
   if (raw === null) return null;
   let info: SessionInfo;
   try {
