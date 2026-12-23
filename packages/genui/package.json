@@ -1,6 +1,6 @@
 {
   "name": "@echo-agent/genui",
-  "version": "0.15.0",
+  "version": "0.16.0",
   "license": "MIT",
   "type": "module",
   "description": "Echo's generative UI: the model writes JSX and JavaScript in ```ui blocks inside its answer; Echo compiles them as they stream, runs them in a QuickJS sandbox, and hands component-tree patches to a renderer that draws them natively.",
