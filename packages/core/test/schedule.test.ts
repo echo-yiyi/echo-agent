@@ -27,7 +27,7 @@ import type { ScheduleDeps } from "../src/schedule/harness.ts";
 import { InMemoryDir } from "../src/storage/in-memory-dir.ts";
 import { FileDir } from "../src/storage/file-dir.ts";
 import type { StorageDir } from "../src/storage/types.ts";
-import { cronMatches, nextMatchAfter, validateCron } from "../src/schedule/cron.ts";
+import { cronMatches, nextMatchAfter, processTimeZone, validateCron } from "../src/schedule/cron.ts";
 import type { ScheduleFact } from "../src/schedule/observe.ts";
 import type { Decision } from "../src/observability/decision.ts";
 
@@ -40,6 +40,7 @@ import {
   startSchedule, stopSchedule, disposeSchedule, SCHEDULE_FILE, type AgentSchedule,
 } from "../src/schedule/harness.ts";
 import type { Schedule } from "../src/schedule/types.ts";
+import { inProcessSchedule } from "../src/schedule/backend.ts";
 import { localIso, makeScheduleTools } from "../src/schedule/tools.ts";
 import { FakeClock } from "../src/schedule/clock.ts";
 
@@ -63,7 +64,7 @@ function harness(dir: StorageDir = new InMemoryDir()) {
 }
 
 function sched(partial: Partial<Schedule> & { kind: Schedule["kind"] }, id = "j1"): Schedule {
-  return { id, prompt: "做点事", createdAt: T0, ...partial } as Schedule;
+  return { id, prompt: "做点事", createdAt: T0, ...(partial.kind === "cron" ? { timeZone: processTimeZone() } : {}), ...partial } as Schedule;
 }
 
 /* ───────────────────────── ① cron ───────────────────────── */
@@ -531,7 +532,7 @@ describe("调度工具的时间与状态", () => {
     const { host } = fakeHost();
     const h = createAgentSchedule(new InMemoryDir(), { clock });
     Object.assign(h, host);
-    const [create, list] = makeScheduleTools(h);
+    const [create, list] = makeScheduleTools(inProcessSchedule(h));
 
     const at = Date.parse("2026-08-05T10:30:00");
     const once = await create!.execute({ prompt: "看 CI", at: "2026-08-05T10:30:00" }, ctx);

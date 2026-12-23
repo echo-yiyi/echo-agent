@@ -109,7 +109,10 @@ import {
   startSchedule,
   stopSchedule,
   type AgentSchedule,
+  type ScheduleProbe,
 } from "./schedule/harness.ts";
+import { createScheduleProbe, externalSchedule, inProcessSchedule } from "./schedule/backend.ts";
+import type { AgentSchedulePort } from "./schedule/port.ts";
 import { makeScheduleTools } from "./schedule/tools.ts";
 import { assemblePrompt as assembleSections, type AssembleReport } from "./prompt/assemble.ts";
 import { promptSectionOwners } from "./extension/registries.ts";
@@ -313,6 +316,11 @@ export type AgentOptions = {
    * **不自动 start**——「agent 会自己醒」是强行为，`agent.schedule.start()` 显式开。
    */
   schedule?: AgentSchedule;
+  /**
+   * 外部调度系统（2026-12-23）。与 `schedule` 二选一：给了它，三个工具改走它，本 agent 没有定时器、不写 `schedules.json`，
+   * 到点由外部经 `openSessionIngress()` 投回来。
+   */
+  schedulePort?: AgentSchedulePort;
   /**
    * 回到 idle 时自动消费 inbox（外面发生的事 → 自动开一轮）。
    *
@@ -607,6 +615,8 @@ export class Agent {
   readonly memory?: AgentMemories;
   /** 定时任务的操作面：`agent.schedule?.start()`。undefined = 本 agent 没有闹钟。 */
   readonly schedule?: AgentSchedule;
+  /** 接了外部调度系统时的观测出口（进程内那套用 `this.schedule` 自己的）。 */
+  private readonly scheduleProbe?: ScheduleProbe;
   /** MCP 端口：`agent.mcp?.connectAll()`。undefined = 本 agent 没接 MCP。 */
   readonly mcp?: AgentMcpPort;
   /** 任务清单的落盘端口。不传 = 纯内存。 */
@@ -1006,14 +1016,19 @@ export class Agent {
         if (event.type === "reply_end") this.enqueueExtract();
       });
     }
+    if (opts.schedule !== undefined && opts.schedulePort !== undefined) throw new Error("schedule 与 schedulePort 只能给一个：两边都触发，同一条提醒会响两次");
     this.schedule = opts.schedule;
+    if (opts.schedulePort !== undefined) {
+      this.scheduleProbe = createScheduleProbe(opts.clock ?? systemClock);
+      scheduleTools = makeScheduleTools(externalSchedule(opts.schedulePort, { sessionId: () => this._state.sessionId, probe: this.scheduleProbe }));
+    }
     if (this.schedule !== undefined) {
       // 触发 = 投递进 inbox，不是执行。
       // **接的是有确认语义的那条**：schedule 要等 inbox 真的接受了才敢记 fired
       // （删一次性任务 / 刷 lastFiredAt），否则落盘失败时两边都不剩那个事实。
       this.schedule.deliver = (m: AgentMessage): Promise<string> => this.deliverForSchedule(m);
       this.schedule.report = report;
-      scheduleTools = makeScheduleTools(this.schedule);
+      scheduleTools = makeScheduleTools(inProcessSchedule(this.schedule));
     }
     // 每组带上它自己的 prompt 段（谁拥有工具，谁拥有讲它怎么用的段）：
     //   · skills：两段（格式归 skill/compose.ts）——规则段进 system；目录段是 `carrier: "messages"`，不进 system
@@ -4733,7 +4748,8 @@ export class Agent {
       this.memoryActivity = rt.capabilitySink(memoryFactDescriptor, builtinOwner(MEMORY_ENTRY_ID), () => this.observationIdentityScope());
     }
     attachTaskObserver(this.tasks, rt.capabilitySink(taskFactDescriptor, builtinOwner(TASKS_ENTRY_ID)));
-    if (this.schedule !== undefined) this.schedule.observe = rt.capabilitySink(scheduleFactDescriptor, builtinOwner(SCHEDULER_ENTRY_ID));
+    const scheduleProbe = this.schedule ?? this.scheduleProbe;
+    if (scheduleProbe !== undefined) scheduleProbe.observe = rt.capabilitySink(scheduleFactDescriptor, builtinOwner(SCHEDULER_ENTRY_ID));
     // inbox 没有自己的 tool pack，账本是 Agent 自己的一部分：owner 记 echo:agent，instrumentation（echo.inbox）区分它和 agent 事件
     this.inbox.observe = rt.capabilitySink(inboxFactDescriptor, builtinOwner(AGENT_ENTRY_ID));
     return this.observation;
@@ -4856,7 +4872,7 @@ export class Agent {
 
   /**
    * 各内建能力此刻的计数与状态的最小表示，挂在**真实装上的 Entry id** 下（`echo:tasks` / `echo:scheduler`；收件箱没有独立 extension，
-   * 是 `echo:agent` 的一部分）。**只放同步可读的**：记忆的状态在盘上要异步读，不接——不给它一个假的 0。
+   * 是 `echo:agent` 的一部分）。**只放同步可读的**：记忆的状态在盘上、外部调度系统的任务在别处，都要异步读，不接——不给它一个假的 0。
    * 状态表示取「能判断状态变没变」的最小形状（计数相同但哪件任务做完了变了，也看得出）；它的摘要在观测线程里算。
    */
   private capabilityStates(tasks: TaskSnapshot): ObservableStateInput["capabilities"] {

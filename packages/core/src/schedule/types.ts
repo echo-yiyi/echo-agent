@@ -18,9 +18,13 @@ export type OneShotSchedule = ScheduleBase & { readonly kind: "at"; readonly at:
 /** 周期:每 everyMs 一次(下限 60s,防空转)。 */
 export type IntervalSchedule = ScheduleBase & { readonly kind: "every"; readonly everyMs: number };
 
-/** 五段 cron(分 时 日 月 星期,本地时区)。 */
-export type CronSchedule = ScheduleBase & { readonly kind: "cron"; readonly cron: string };
+/**
+ * 五段 cron(分 时 日 月 星期),按 `timeZone` 解释（IANA 名，如 `America/New_York`；2026-12-23）。
+ * 时区跟着条目走：触发它的可能是另一台机器，不能看那台机器设的是哪个时区。
+ */
+export type CronSchedule = ScheduleBase & { readonly kind: "cron"; readonly cron: string; readonly timeZone: string };
 
+/** 一条定时任务的定义：三种触发方式按 `kind` 区分。纯 JSON，接外部调度系统时整个存下、到点原样传给 `scheduleDelivery()`。 */
 export type Schedule = OneShotSchedule | IntervalSchedule | CronSchedule;
 
 /**

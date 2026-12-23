@@ -41,6 +41,7 @@ import {
 import { AGENT_DEF_DIR } from "./agent-def/loader.ts";
 import { createAgentSchedule } from "./schedule/harness.ts";
 import type { Clock } from "./schedule/clock.ts";
+import type { AgentSchedulePort } from "./schedule/port.ts";
 import type { TaskStore } from "./task/types.ts";
 import { SessionService } from "./session/service.ts";
 import { newSessionId } from "./session/types.ts";
@@ -267,9 +268,9 @@ export type CreateAgentOptions = {
    * `sessionId` 也在 omit 之列：本函数在顶层收它、并据此定状态根，
    * 嵌套里再给一个只会被**静默覆盖**——写了没生效是最坏的一种参数。
    *
-   * `memory` / `taskStore` / `schedule` / `inboxStore` / `skillStore` / `toolOutputStore` 同理：本函数按状态根装配它们，
-   * 嵌套里给的会被 spread 顶掉。**接受配置又静默忽略是最坏的一种参数**——
-   * 实测传自定义 `schedule`，返回的不是那个实例。
+   * `memory` / `taskStore` / `inboxStore` / `skillStore` / `toolOutputStore` 同理：本函数按状态根装配它们，
+   * 嵌套里给的会被 spread 顶掉。**接受配置又静默忽略是最坏的一种参数**。
+   * `schedule` 收的是**外部调度系统的端口**（2026-12-23），不是进程内那套的实例，见 `EchoAgentOptions.schedule`。
    * 想在本函数下关掉记忆用 `withoutMemory: true`。
    */
   agent?: EchoAgentOptions;
@@ -279,7 +280,7 @@ export type CreateAgentOptions = {
  * `createEcho({ agent })` 收的那组选项：工具、skill、权限、hooks、执行预算、压缩等**装备与决策点**。
  *
  * 由 core 按状态根装配的端口不在这里——`model` / `sessionService` / `stateLock` / `memory` / `taskStore` /
- * `schedule` / `inboxStore` / `skillStore` / `toolOutputStore`，以及顶层已经收的 `sessionId` / `product` / `agent` / `preemptible` / `takeover` / `safetyClassifier`。
+ * `inboxStore` / `skillStore` / `toolOutputStore`，以及顶层已经收的 `sessionId` / `product` / `agent` / `preemptible` / `takeover` / `safetyClassifier`。
  * 嵌套里再给一个只会被**静默覆盖**，写了没生效是最坏的一种参数。
  *
  * 它有自己的名字，是因为 `Agent` 类在 core 内部（2026-09-17）：仓外念不出 `AgentOptions`，
@@ -299,6 +300,7 @@ export type EchoAgentOptions = Omit<
   | "memory"
   | "taskStore"
   | "schedule"
+  | "schedulePort"
   | "inboxStore"
   | "skillStore"
   | "toolOutputStore"
@@ -312,6 +314,11 @@ export type EchoAgentOptions = Omit<
    * 说了有默认值、类型却逼你传，是**写了没生效的反面**。
    */
   streamFunction?: AgentOptions["streamFunction"];
+  /**
+   * 把定时任务接到自己的调度系统上（2026-12-23）：实现建、列、取消三个方法，要守的规则见 `AgentSchedulePort`。
+   * 不给 = 进程内那一套：任务存在会话目录的 `schedules.json`，由会话自己的进程触发，进程不在就不响。
+   */
+  schedule?: AgentSchedulePort;
 };
 
 /**
@@ -542,7 +549,7 @@ export async function createAgent(opts: CreateAgentOptions): Promise<Agent> {
     // **装配期不再对 project 层做撞车检查**(2026-09-07):作用域现在是 `start()` 里 session
     // 加载完才解析的,只有那一个解析点,"早点判红比晚点好"这条理由不再成立——早的那一次
     // 查的是**可能不对**的 workspace。检查跟着解析走,见 `resolveMemoryScopes`。
-    const parts = prepareCapabilities({ assembly, shared, sharedUser, clock: opts.clock, withoutMemory: opts.withoutMemory, memoryBuiltin: opts.memory?.builtin, memoryTuning, workspace: memoryWorkspace });
+    const parts = prepareCapabilities({ assembly, shared, sharedUser, clock: opts.clock, withoutMemory: opts.withoutMemory, memoryBuiltin: opts.memory?.builtin, memoryTuning, workspace: memoryWorkspace, externalSchedule: opts.agent?.schedule !== undefined });
 
     // 形状到此为止。**seal 只冻结形状，不转移所有权**——转移发生在构造成功之后的 `adoptInto()`。
     assembly.seal();
@@ -559,6 +566,7 @@ export async function createAgent(opts: CreateAgentOptions): Promise<Agent> {
       assembly: builtinSlotContributions({
         customStore: opts.store !== undefined,
         withoutMemory: opts.withoutMemory === true,
+        externalSchedule: opts.agent?.schedule !== undefined,
         providerIds: [opts.provider.id, ...(opts.providers ?? []).map((p) => p.id)],
         modelId: model.id,
       }),
@@ -585,7 +593,9 @@ export async function createAgent(opts: CreateAgentOptions): Promise<Agent> {
       sessionService: parts.sessionService,
       stateLock: lock,
       taskStore: parts.taskStore,
+      // 二选一：接了外部调度系统就没有进程内那套（`parts.schedule` 是 undefined）
       schedule: parts.schedule,
+      schedulePort: opts.agent?.schedule,
       inboxStore: parts.inboxStore,
       skillStore: parts.skillStore,
       toolOutputStore: parts.toolOutputStore,
@@ -656,7 +666,7 @@ export async function createAgent(opts: CreateAgentOptions): Promise<Agent> {
  * `createAgent()` 直接构造的 builtin 槽（sealed AgentAssembly 的 O2a 最小形态）：只有槽名、Entry id、
  * 代与**安全**配置摘要输入。O2b 接上正式 Entry owner 后往同一 schema 填值，slot id 不漂移。
  */
-function builtinSlotContributions(input: { customStore: boolean; withoutMemory: boolean; providerIds: readonly string[]; modelId: string }): BuiltinSlotContribution[] {
+function builtinSlotContributions(input: { customStore: boolean; withoutMemory: boolean; externalSchedule: boolean; providerIds: readonly string[]; modelId: string }): BuiltinSlotContribution[] {
   const slot = (name: string, entryId: string, safeConfig: unknown): BuiltinSlotContribution => ({ slot: name, entryId, entryGeneration: BUILTIN_GENERATION, safeConfig });
   const persistence = { kind: input.customStore ? "custom" : "file" };
   return [
@@ -665,7 +675,7 @@ function builtinSlotContributions(input: { customStore: boolean; withoutMemory: 
     slot("session", "echo:session", {}),
     ...(input.withoutMemory ? [] : [slot("memory", "echo:memory", {})]),
     slot("task", "echo:task", {}),
-    slot("schedule", "echo:schedule", {}),
+    slot("schedule", "echo:schedule", input.externalSchedule ? { kind: "custom" } : {}),
     slot("inbox", "echo:inbox", {}),
     slot("skill", "echo:skill", {}),
     slot("models", "echo:models", { providers: [...input.providerIds], model: input.modelId }),
@@ -676,7 +686,8 @@ function builtinSlotContributions(input: { customStore: boolean; withoutMemory: 
 type AssembledCapabilities = Readonly<{
   memory: ReturnType<typeof createAgentMemories> | undefined;
   taskStore: TaskStore;
-  schedule: ReturnType<typeof createAgentSchedule>;
+  /** 接了外部调度系统就没有。 */
+  schedule: ReturnType<typeof createAgentSchedule> | undefined;
   inboxStore: InboxStore;
   sessionService: SessionService;
   skillStore: StorageDir;
@@ -708,6 +719,8 @@ function prepareCapabilities(input: {
   memoryTuning: { extract: ExtractSettings; dream: DreamSettings };
   /** project 层记忆**先**按它分目录(`projects/<hash>/`);`start()` 拿到盘上权威的 workspace 后重指一次。 */
   workspace: string;
+  /** 接了外部调度系统（`agent.schedule`）：不造进程内那套。 */
+  externalSchedule: boolean;
 }): AssembledCapabilities {
   const { assembly, shared, sharedUser } = input;
   // **写入资格在这里发**：composition root 建一个总闸，每个能力拿到的是它发的 authority 包过的
@@ -803,7 +816,7 @@ function prepareCapabilities(input: {
     read: () => taskView.read(TASKS_FILE),
     write: (text) => taskView.write(TASKS_FILE, text),
   }));
-  const schedule = assembly.adopt("echo:schedule", () => createAgentSchedule(scheduleView, { clock: input.clock }));
+  const schedule = input.externalSchedule ? undefined : assembly.adopt("echo:schedule", () => createAgentSchedule(scheduleView, { clock: input.clock }));
   // 入站事实也落在同一个状态根下——崩溃时未消费的那些在 `start()` 时重放。
   const inboxStore = assembly.adopt("echo:inbox", () => new InboxStore(inboxView));
   const sessionService = assembly.adopt("echo:session", () => new SessionService(sessionView));
