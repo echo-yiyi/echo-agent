@@ -74,7 +74,11 @@ export interface AgentRuntime {
    */
   readonly state: Readonly<AgentState>;
 
-  /** 渲染那条：text / thinking / tool / turn / agent_* 增量事件。返回退订。 */
+  /**
+   * 渲染那条：text / thinking / tool / turn / agent_* 增量事件。返回退订。
+   * 回调**会被 await**：慢的回调拖慢这个 run。回调抛错只影响它自己——记一条 `event_delivery_failed` 诊断，run 照跑、
+   * 别的订阅方照收。
+   */
   subscribe(listener: AgentListener): () => void;
 
   /**

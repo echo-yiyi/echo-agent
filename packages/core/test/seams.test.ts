@@ -211,6 +211,44 @@ test("工具交回来的不是一份结果（忘了 return、content 不是字�
   expect(failed).toEqual(["c1:crashed", "c2:crashed"]);
 });
 
+test("工具带回来的图入账前验一遍：认不出的、太大的、没有数据的换成一句说明，能用的留下且格式以文件头为准；事件与对话记录是同一份", async () => {
+  // 各家接口不收的图进了历史，之后每次请求都带着它、每次都被拒
+  const png = (w: number, h: number): string =>
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, w >> 8, w & 255, 0, 0, h >> 8, h & 255, 8, 6, 0, 0, 0]).toString("base64");
+  const shot = tool("shot", async () =>
+    toolOk("截好了", {}, [
+      { type: "image", mimeType: "image/jpeg", data: png(10, 20) }, // 声明写错了，图本身是好的
+      { type: "image", mimeType: "image/svg+xml", data: Buffer.from("<svg/>").toString("base64") },
+      { type: "image", mimeType: "image/png", data: png(9000, 10) },
+      { type: "image", mimeType: "image/png" } as never,
+    ]),
+  );
+  const onlyBad = tool("bad", async () => toolOk("", {}, [{ type: "image", mimeType: "image/svg+xml", data: "PHN2Zy8+" }]));
+  const agent = new Agent({
+    model: FAKE_MODEL,
+    streamFunction: scriptedStreamFn([toolTurn("c1", "shot", {}), toolTurn("c2", "bad", {}), textTurn("done")]),
+    tools: [shot, onlyBad],
+  });
+  const ended: unknown[] = [];
+  agent.subscribe((e) => {
+    if (e.type === "tool_execution_end") ended.push(e.result.images?.length ?? 0);
+  });
+  const result = await agent.prompt("go");
+  expect(result.outcome).toEqual({ kind: "completed" });
+  const [first, second] = toolResults(result.messages);
+  expect(first!.images).toEqual([{ type: "image", mimeType: "image/png", data: png(10, 20) }]);
+  const lines = first!.content.split("\n");
+  expect(lines[0]).toBe("截好了");
+  expect(lines.slice(1).map((l) => l.replace(/^\[(image \d)[^:]*: (.*)\]$/, "$1|$2"))).toEqual([
+    "image 2|not a PNG, JPEG, GIF or WebP image",
+    "image 3|image is too large (9000×10, 0.0 MB; the limit is 5 MB and 8000 pixels on the long edge)",
+    "image 4|it has no base64 data",
+  ]);
+  expect(second!.images).toBeUndefined();
+  expect(second!.content).toStartWith("[image 1 (image/svg+xml)");
+  expect(ended).toEqual([1, 0]);
+});
+
 test("postToolUse 把结果改成了错的形状（null、content 不是字符串）：当这条 hook 没说话，入账的是工具自己的那份", async () => {
   // postToolUse 是 fail-open：此前 patch 成 null 打死 run，patch 成 { content: 123 } 则一条坏的 toolResult 进了 transcript
   const hooks = new HookRuntime();

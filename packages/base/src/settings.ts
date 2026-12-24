@@ -9,8 +9,9 @@
 // 凭据不同——`CredentialStore` 端口在 core，所以它的文件实现在 core。
 //
 // 与 credentials.json 同一套纪律：ECHO_HOME 根下（跨 agent）、`~` 展开同一条规则（core 的
-// `expandHome`）、临时文件 → rename 原子写。**读不动不挡启动**（D3/D6 同一原则：配置是运行态）：
-// 坏 JSON / 权限不对 → 如实带一条口信回去、当没有设置用缺省，绝不静默、也绝不因此起不来。
+// `expandHome`）、临时文件 → rename 原子写。**偏好坏了不挡启动**（D3/D6 同一原则：配置是运行态）：
+// 哪条写坏了丢哪条、如实带一条口信回去，其余照用。**沙箱与安全分类器例外**：那两条读不出来（整份不是合法 JSON，
+// 或就是它们写坏了）时，没人在场的形态不启动——边界的开关当成没写，等于悄悄把它关了（`safetyUnread`）。
 
 import { echoHome, expandHome } from "@echo-agent/core";
 // 只取类型：运行时不加载 `@echo-agent/mcp`（没配服务器的启动不为它付代价，见 `cli.ts` 的 `mcpPort`）
@@ -48,7 +49,7 @@ export type CliSettings = Readonly<{
 
 export type SettingsReadResult = Readonly<{
   settings: CliSettings;
-  /** 读不动时的口信（给壳显示 / 管道进 stderr）。有它 = settings 是空缺省，不是文件内容。 */
+  /** 有没用上的内容时的口信（给壳显示 / 管道进 stderr）：说出是哪几条，或整份为什么读不动。`settings` 里是其余认得出的。 */
   problem?: string;
 }>;
 
@@ -58,81 +59,87 @@ export function settingsPath(): string {
 
 let tempSeq = 0;
 
+/** 读一次设置文件的全部结果，本包自用（包入口只转出 {@link readSettings}）。 */
+export type SettingsFile = SettingsReadResult &
+  Readonly<{
+    /** 文件里原样的键值，写回时以它为底（认不出的、写坏的都不丢）。没有文件 = `{}`；整份读不动 = `null`。 */
+    raw: Readonly<Record<string, unknown>> | null;
+    /**
+     * 沙箱或安全分类器这次该开还是该关不知道：整份读不动，或就是那两条写坏了。使用者可能明写过要开，
+     * 所以没人在场的形态不照缺省（关）跑，见 `cli.ts` 的启动逻辑。
+     */
+    safetyUnread: boolean;
+  }>;
+
 export async function readSettings(): Promise<SettingsReadResult> {
+  const { settings, problem } = await readSettingsFile();
+  return problem === undefined ? { settings } : { settings, problem };
+}
+
+/** 逐条认：哪条坏丢哪条，其余照用。整份读不动（读不了、不是合法 JSON、顶层不是对象）才是一条都没有。 */
+export async function readSettingsFile(): Promise<SettingsFile> {
   const path = settingsPath();
+  const unreadable = (problem: string): SettingsFile => ({ settings: {}, problem, raw: null, safetyUnread: true });
   let text: string;
   try {
     text = await fs.readFile(path, "utf8");
   } catch (e) {
-    if ((e as { code?: string }).code === "ENOENT") return { settings: {} }; // 没有设置是常态
-    return { settings: {}, problem: `读不了设置文件 ${path}（${(e as Error).message}）——先用缺省` };
+    if ((e as { code?: string }).code === "ENOENT") return { settings: {}, raw: {}, safetyUnread: false }; // 没有设置是常态
+    return unreadable(`读不了设置文件 ${path}（${(e as Error).message}）`);
   }
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
   } catch {
-    return { settings: {}, problem: `设置文件不是合法 JSON：${path}——先用缺省，修好或删掉它` };
+    return unreadable(`设置文件不是合法 JSON：${path}`);
   }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    return { settings: {}, problem: `设置文件的顶层应当是一个对象：${path}——先用缺省` };
+  if (!isPlainObject(parsed)) return unreadable(`设置文件的顶层应当是一个对象：${path}`);
+
+  const raw = parsed;
+  const settings: { -readonly [K in keyof CliSettings]: CliSettings[K] } = {};
+  const bad: string[] = [];
+  let safetyUnread = false;
+  if (raw["model"] !== undefined) {
+    const m = raw["model"];
+    if (isPlainObject(m) && typeof m["provider"] === "string" && typeof m["id"] === "string") settings.model = { provider: m["provider"], id: m["id"] };
+    else bad.push('model（应是 { "provider": …, "id": … }）');
   }
-  const raw = parsed as { model?: unknown; trustedWorkspaces?: unknown; safetyClassifier?: unknown; sandbox?: unknown; mcpServers?: unknown };
-  let model: CliSettings["model"];
-  if (raw.model !== undefined) {
-    const m = raw.model as { provider?: unknown; id?: unknown };
-    if (typeof m === "object" && m !== null && typeof m.provider === "string" && typeof m.id === "string") {
-      model = { provider: m.provider, id: m.id };
-    } else {
-      return { settings: {}, problem: `设置文件里 model 那条认不出来：${path}——先用缺省` };
+  if (raw["trustedWorkspaces"] !== undefined) {
+    const t = raw["trustedWorkspaces"];
+    if (Array.isArray(t) && t.every((w): w is string => typeof w === "string")) settings.trustedWorkspaces = t;
+    else bad.push("trustedWorkspaces（应是路径字符串的列表）");
+  }
+  for (const key of ["safetyClassifier", "sandbox"] as const) {
+    const v = raw[key];
+    if (v === undefined) continue;
+    if (typeof v === "boolean") settings[key] = v;
+    else {
+      bad.push(`${key}（应是 true 或 false）`);
+      safetyUnread = true;
     }
   }
-  let trustedWorkspaces: CliSettings["trustedWorkspaces"];
-  if (raw.trustedWorkspaces !== undefined) {
-    const t = raw.trustedWorkspaces;
-    if (!Array.isArray(t) || !t.every((w): w is string => typeof w === "string")) {
-      return { settings: {}, problem: `设置文件里 trustedWorkspaces 那条认不出来（应是路径字符串的列表）：${path}——先用缺省` };
-    }
-    trustedWorkspaces = t;
+  if (raw["mcpServers"] !== undefined) {
+    const { servers, why } = checkMcpServers(raw["mcpServers"]);
+    if (servers !== undefined) settings.mcpServers = servers;
+    bad.push(...why.map((w) => `mcpServers（${w}）`));
   }
-  if (raw.safetyClassifier !== undefined && typeof raw.safetyClassifier !== "boolean") {
-    return { settings: {}, problem: `设置文件里 safetyClassifier 那条认不出来（应是 true 或 false）：${path}——先用缺省` };
-  }
-  const safetyClassifier = raw.safetyClassifier as boolean | undefined;
-  if (raw.sandbox !== undefined && typeof raw.sandbox !== "boolean") {
-    return { settings: {}, problem: `设置文件里 sandbox 那条认不出来（应是 true 或 false）：${path}——先用缺省` };
-  }
-  const sandbox = raw.sandbox as boolean | undefined;
-  let mcpServers: CliSettings["mcpServers"];
-  if (raw.mcpServers !== undefined) {
-    const checked = checkMcpServers(raw.mcpServers);
-    if (typeof checked === "string") {
-      return { settings: {}, problem: `设置文件里 mcpServers 那条认不出来（${checked}）：${path}——先用缺省` };
-    }
-    mcpServers = checked;
-  }
-  return {
-    settings: {
-      ...(model === undefined ? {} : { model }),
-      ...(trustedWorkspaces === undefined ? {} : { trustedWorkspaces }),
-      ...(safetyClassifier === undefined ? {} : { safetyClassifier }),
-      ...(sandbox === undefined ? {} : { sandbox }),
-      ...(mcpServers === undefined ? {} : { mcpServers }),
-    },
-  };
+  return { settings, raw, safetyUnread, ...(bad.length === 0 ? {} : { problem: `设置文件里有认不出来的，这几条没用上、其余照用：${bad.join("；")}——${path}` }) };
 }
 
 /**
- * `mcpServers` 的形状判据：对了原样交回（条目里认不出的键也留着——写回时不丢），不对返回一句说哪台、哪里不对。
+ * `mcpServers` 的形状判据：对的那几台原样交回（条目里认不出的键也留着），不对的各给一句说哪台、哪里不对。
  * 每台按有 `command`（stdio）还是有 `url`（Streamable HTTP）分；`type` 可省，写了要与之相符。SSE 传输不支持。
  */
-function checkMcpServers(value: unknown): Readonly<Record<string, McpServerConfig>> | string {
-  if (!isPlainObject(value)) return "应是「名字 → 配置」的对象";
+function checkMcpServers(value: unknown): { servers?: Readonly<Record<string, McpServerConfig>>; why: readonly string[] } {
+  if (!isPlainObject(value)) return { why: ["应是「名字 → 配置」的对象"] };
+  const why: string[] = [];
+  const good: [string, unknown][] = [];
   for (const [name, entry] of Object.entries(value)) {
-    if (name === "") return "服务器名不能是空串";
-    const why = checkMcpServer(entry);
-    if (why !== undefined) return `'${name}'：${why}`;
+    const wrong = name === "" ? "服务器名不能是空串" : checkMcpServer(entry);
+    if (wrong === undefined) good.push([name, entry]);
+    else why.push(name === "" ? wrong : `'${name}'：${wrong}`);
   }
-  return value as Readonly<Record<string, McpServerConfig>>;
+  return { servers: Object.fromEntries(good) as Record<string, McpServerConfig>, why };
 }
 
 function checkMcpServer(entry: unknown): string | undefined {
@@ -167,14 +174,16 @@ function isStringRecord(v: unknown): boolean {
 }
 
 /**
- * 合并写回（读-改-写整份）。**失败不抛**：记住上次选择是便利不是承诺，写不进去
- * 不该打断正在切换模型的用户——返回口信让壳如实说一句。
+ * 合并写回（读-改-写整份）：只换 `patch` 里的键，文件里其余的——认不出的、写坏的——原样留着。
+ * **整份读不动就不写**：那是使用者手写的内容，多一个逗号不该换来被整份覆盖。
+ * **失败不抛**：记住上次选择是便利不是承诺，写不进去不该打断正在切换模型的用户——返回口信让壳如实说一句。
  */
 export async function writeSettings(patch: CliSettings): Promise<{ problem?: string }> {
   const path = settingsPath();
   try {
-    const current = (await readSettings()).settings; // 读不动就当空：宁可丢旧设置也别把坏文件原样并进来
-    const next = { ...current, ...patch };
+    const current = await readSettingsFile();
+    if (current.raw === null) return { problem: `设置没存上（下次启动记不住这次的选择）：${current.problem}，没有动它` };
+    const next = { ...current.raw, ...patch };
     await fs.mkdir(dirname(path), { recursive: true });
     const temp = `${path}.${process.pid}.${(++tempSeq).toString(36)}.tmp`;
     await fs.writeFile(temp, `${JSON.stringify(next, null, 2)}\n`, "utf8");

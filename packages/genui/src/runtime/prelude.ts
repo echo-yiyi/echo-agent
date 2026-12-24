@@ -29,6 +29,7 @@ export const PRELUDE = String.raw`
   var store = new Map();      // 组件路径 -> { kinds, values, setters }
   var current = null;          // { slot, index }
   var dirty = false;
+  var rendering = false;       // 正在画界面：此刻调到的 ui.send / openUrl / call 不算用户的操作
 
   function slotFor(path) {
     var s = store.get(path);
@@ -118,16 +119,16 @@ export const PRELUDE = String.raw`
   var callSeq = 0;
   function json(v) { return v === undefined ? null : v; }
   var ui = Object.freeze({
-    send: function (text) { hostSend(String(text)); },
+    send: function (text) { hostSend(String(text), rendering); },
     note: function (data) { hostNote(json(data)); },
     call: function (name, input) {
       var id = ++callSeq;
       return new Promise(function (resolve, reject) {
         calls.set(id, { resolve: resolve, reject: reject });
-        hostCall(id, String(name), json(input));
+        hostCall(id, String(name), json(input), rendering);
       });
     },
-    openUrl: function (url) { hostOpenUrl(String(url)); },
+    openUrl: function (url) { hostOpenUrl(String(url), rendering); },
     toolResult: function (id) { var r = hostToolResult(String(id)); return r === undefined ? null : r; }
   });
 
@@ -141,6 +142,10 @@ export const PRELUDE = String.raw`
 
   function render() {
     if (block === null) return null;
+    rendering = true;
+    try { return renderBlock(); } finally { rendering = false; }
+  }
+  function renderBlock() {
     var nodes = new Map();
     var nextHandlers = new Map();
     var count = 0;

@@ -70,7 +70,7 @@ test("第一眼：欢迎头在上，「选择 provider」编号列表在说明�
   expect(s.indexOf("echo-agent")).toBeLessThan(s.indexOf("选择 provider"));
   expect(s.indexOf("选择 provider")).toBeLessThan(s.indexOf("1. Kimi (Moonshot)"));
   expect(s).toContain("2. DeepSeek");
-  expect(s).toContain("kimi-k3 / kimi-k2.7-code …"); // 描述**派生自目录**，不是手写的
+  expect(s).toContain("kimi-k3 / kimi-k3.1-pro …"); // 描述**派生自目录**，不是手写的
   expect(s).toContain("→ 1. Kimi (Moonshot)"); // 光标在第一家
   ui.feed(CTRL_D);
   expect(await done).toEqual({ kind: "cancelled" });
@@ -138,7 +138,7 @@ test("模型也能数字直选：按 2 → 用第二个模型", async () => {
   ui.feed(ENTER);
   await flush();
   ui.feed("2");
-  expect(await done).toMatchObject({ kind: "configured", modelId: "kimi-k2.7-code" });
+  expect(await done).toMatchObject({ kind: "configured", modelId: "kimi-k3.1-pro" });
 });
 
 test("验不过：停在收 key 阶段、一个字节不落盘、说清原因", async () => {

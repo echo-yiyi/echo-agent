@@ -81,7 +81,7 @@ test("零模型 → fail-loud", () => {
 });
 
 test("官方两个 provider 都声明了 defaultModelId —— 否则一行启动对它们不成立", () => {
-  // 实测过：kimi 有 kimi-k3 / kimi-k2.7-code / …，deepseek 有 flash / v4-pro，
+  // 实测过：kimi 有 kimi-k3 / kimi-k3.1-pro / …，deepseek 有 flash / v4-pro，
   // 都不止一个。不声明缺省的话 `createAgent({ provider })` 会走到 D17-4 判红。
   const kimi = kimiProvider();
   const ds = deepseekProvider();

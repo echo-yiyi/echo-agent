@@ -219,57 +219,73 @@ test("model seam：构造期与 setter 都验 JSON-like（fail-loud 在装备期
   }).toThrow(ModelSnapshotError);
 });
 
-test("终态之后 listener 抛错（agent_end 已应用、executor 因此 reject）：复用锁存的终态，不发第二个 agent_end，prompt 拿到原 outcome", async () => {
+/** 订阅方抛的错在派发时就接住了；还会从 emit 抛出来的只剩落盘失败。这里让它在指定事件上坏一次。 */
+function persistFailsOnce(agent: Agent, type: string, message: string): void {
+  const inner = agent as unknown as { persist(e: { type: string }): Promise<void> };
+  const original = inner.persist.bind(agent);
+  let armed = true;
+  inner.persist = async (e) => {
+    if (armed && e.type === type) {
+      armed = false;
+      throw new Error(message);
+    }
+    return original(e);
+  };
+}
+
+test("订阅方在 agent_end 上抛错：不发第二个 agent_end，prompt 拿到原 outcome，记一条诊断，下一个 run 照常", async () => {
   const agent = new Agent({ model: FAKE_MODEL, streamFunction: scriptedStreamFn([textTurn("ok"), textTurn("ok")]) });
   const seen = lifecycle(agent);
   let ends = 0;
   agent.subscribe((e) => {
     if (e.type === "agent_end") {
       ends += 1;
-      throw new Error("listener 在终态之后炸了"); // 让 executor reject
+      throw new Error("listener 在终态之后炸了");
     }
   });
   const result = await agent.prompt("go");
-  // 上一版只在 executor 成功返回后写 terminal map：这条路 normalizer 看不到终态，再合成一次 → ends === 2
   expect(ends).toBe(1);
   expect(result.outcome.kind).toBe("completed");
   expect(result.messages.map((m) => m.role)).toEqual(["user", "assistant"]);
-  expect(seen.some((e) => e.type === "notification" && e.message.includes("[run_callback_contract_failure]"))).toBe(true);
+  expect(seen.some((e) => e.type === "notification" && e.message.includes("[event_delivery_failed]"))).toBe(true);
   // 下一个 run 照常
   expect((await agent.prompt("again")).outcome.kind).toBe("completed");
 });
 
-test("终态之前 listener 抛错（agent_start 就炸）：runLoop 在 finally 里封口 agent_end，Agent 不再合成第二个；没开过的层不补", async () => {
+test("终态之后落盘抛错（agent_end 已应用、executor 因此 reject）：复用锁存的终态，不再合成一次，prompt 拿到原 outcome", async () => {
+  const agent = new Agent({ model: FAKE_MODEL, streamFunction: scriptedStreamFn([textTurn("ok"), textTurn("ok")]) });
+  const seen = lifecycle(agent);
+  persistFailsOnce(agent, "agent_end", "终态之后炸了");
+  const result = await agent.prompt("go");
+  expect(result.outcome.kind).toBe("completed");
+  expect(result.messages.map((m) => m.role)).toEqual(["user", "assistant"]);
+  expect(seen.some((e) => e.type === "notification" && e.message.includes("[run_callback_contract_failure]"))).toBe(true);
+  expect((await agent.prompt("again")).outcome.kind).toBe("completed");
+});
+
+test("终态之前落盘抛错（agent_start 就炸）：runLoop 在 finally 里封口 agent_end，Agent 不再合成第二个；没开过的层不补", async () => {
   const agent = new Agent({ model: FAKE_MODEL, streamFunction: scriptedStreamFn([textTurn("ok")]) });
   const events: string[] = [];
-  let armed = true;
   agent.subscribe((e) => {
     events.push(e.type);
-    if (e.type === "agent_start" && armed) {
-      armed = false;
-      throw new Error("listener 在开头炸了");
-    }
   });
+  persistFailsOnce(agent, "agent_start", "开头就炸了");
   const result = await agent.prompt("go");
-  expect(result.outcome).toMatchObject({ kind: "error", error: { code: "internal", message: "listener 在开头炸了" } });
+  expect(result.outcome).toMatchObject({ kind: "error", error: { code: "internal", message: "开头就炸了" } });
   expect(events.filter((t) => t === "agent_end")).toHaveLength(1);
   // reply / turn / attempt 一个都没开（agent_start 就炸），所以一个 *_end 都不合成——配对由结构成立，不靠外层补
-  expect(events).toEqual(["availability_changed", "status_changed", "agent_start", "agent_end", "status_changed", "availability_changed"]);
+  expect(events).toEqual(["availability_changed", "status_changed", "agent_end", "status_changed", "availability_changed"]);
   expect(agent.status).toBe("idle");
 });
 
-test("终态之前 listener 抛错（attempt 中途炸）：Agent 按序收掉开着的 attempt → turn → reply，恰好一个 agent_end", async () => {
+test("终态之前落盘抛错（attempt 中途炸）：Agent 按序收掉开着的 attempt → turn → reply，恰好一个 agent_end", async () => {
   const agent = new Agent({ model: FAKE_MODEL, streamFunction: scriptedStreamFn([textTurn("ok")]) });
   const events: string[] = [];
-  let armed = true;
   agent.subscribe((e) => {
     events.push(e.type);
-    // attempt_end 上炸：runAttempt 的 catch 已经过了（它只兜 callModel），异常从 emit 穿出 runLoop 的 finally
-    if (e.type === "attempt_end" && armed) {
-      armed = false;
-      throw new Error("listener 在 attempt_end 炸了");
-    }
   });
+  // attempt_end 上炸：runAttempt 的 catch 已经过了（它只兜 callModel），异常从 emit 穿出 runLoop 的 finally
+  persistFailsOnce(agent, "attempt_end", "attempt_end 上炸了");
   const result = await agent.prompt("go");
   expect(result.outcome).toMatchObject({ kind: "error", error: { code: "internal" } });
   expect(events.filter((t) => t === "agent_end")).toHaveLength(1);

@@ -4,8 +4,9 @@
 // ——跟踪的文件加上没被忽略的新文件，与 ripgrep 的忽略语义一致：被 .gitignore 的 dist / build 不进来，
 // .github 这类点目录照进。不在 git 工作树里（或 git 不可用）就目录遍历，点目录同样照进。
 // git 列出来一个都没有（点名的目录整个被忽略）也退回目录遍历：点名了就是要搜它。
-// node_modules / .git 两种来源都恒排除——那里面的匹配对写代码没用,还会把结果挤爆。软链不跟（目录遍历本就不跟，
-// git 列出的软链也跳过）：经软链可以出工作区，边界只在起点 `path` 上查过一次。
+// node_modules / .git 两种来源都恒排除——那里面的匹配对写代码没用,还会把结果挤爆。
+// **候选只会在起点下面**：越界守卫查的是起点 `path`，所以模式不许自己走出去（绝对路径、`..` 段直接拒，`patternProblem`），
+// 软链也不跟（遍历不进软链目录；软链文件两种来源都跳过，哪怕模式点了它的名）。
 // 结果**按路径排序之后再截**，截断时说出总数——按扫描顺序截，留下的是哪些全凭目录遍历的顺序。
 //
 // **`path` 指到文件就只搜这一个文件**（2026-09-01，实测 bug）：模型把 grep 当 `grep <pattern> <file>` 用是常态，
@@ -20,7 +21,7 @@
 // 且凡是把 bash 设成 ask 的策略，grep 都是绕开那道门读整块盘的路。
 
 import { lstat, readdir, readFile, stat } from "node:fs/promises";
-import { relative, resolve } from "node:path";
+import { isAbsolute, relative, resolve, sep } from "node:path";
 import { toolError, toolOk, type ModelTool, type ToolExecutionContext } from "@echo-agent/core";
 import { resolveInWorkspace } from "./fs.ts";
 
@@ -64,6 +65,12 @@ async function resolveTarget(ctx: ToolExecutionContext, path?: string): Promise<
   return { ok: true, kind: st.isFile() ? "file" : "dir", abs };
 }
 
+/** 模式会不会走出起点。会 → 给模型看的一句话；不会 → null。目录遍历会照着 `..` 与绝对路径走出去，`path` 上的守卫就白守了。 */
+function patternProblem(pattern: string): string | null {
+  if (!isAbsolute(pattern) && !pattern.split(/[/\\]/).includes("..")) return null;
+  return `Glob patterns are relative to the start directory and cannot leave it: '${pattern}'. Put the directory in path (inside the workspace) and keep the pattern relative.`;
+}
+
 /**
  * 目录 `dir` 下匹配 `pattern` 的文件，绝对路径、按路径排好。来源见文件头：git 工作树里取 git 认的文件，否则目录遍历；
  * node_modules / .git 恒排除，软链不跟。
@@ -71,18 +78,17 @@ async function resolveTarget(ctx: ToolExecutionContext, path?: string): Promise<
 async function candidateFiles(dir: string, pattern: string): Promise<string[]> {
   const glob = new Bun.Glob(pattern);
   const rels: string[] = [];
+  /** 起点下面的普通文件才要：已删未提交（index 里还有）、子模块（目录）、软链都不算。 */
+  const keep = async (p: string): Promise<void> => {
+    const abs = resolve(dir, p);
+    if (EXCLUDED.test(p) || !abs.startsWith(dir.endsWith(sep) ? dir : dir + sep)) return;
+    if ((await lstat(abs).catch(() => null))?.isFile() === true) rels.push(p);
+  };
   const listed = await gitListFiles(dir);
   if (listed !== null && listed.length > 0) {
-    for (const p of listed) {
-      if (EXCLUDED.test(p) || !glob.match(p)) continue;
-      // 已删未提交（index 里还有）、子模块（目录）、软链：都不是这里要读的普通文件，与目录遍历同一口径
-      const st = await lstat(resolve(dir, p)).catch(() => null);
-      if (st?.isFile() === true) rels.push(p);
-    }
+    for (const p of listed) if (glob.match(p)) await keep(p);
   } else {
-    for await (const p of glob.scan({ cwd: dir, onlyFiles: true, dot: true })) {
-      if (!EXCLUDED.test(p)) rels.push(p);
-    }
+    for await (const p of glob.scan({ cwd: dir, onlyFiles: true, dot: true })) await keep(p);
   }
   rels.sort();
   return rels.map((p) => resolve(dir, p));
@@ -118,7 +124,7 @@ function globTool(): ModelTool<{ pattern: string; path?: string }> {
     parameters: {
       type: "object",
       properties: {
-        pattern: { type: "string" },
+        pattern: { type: "string", description: "Relative to path; cannot be absolute or contain '..'" },
         path: { type: "string", description: "Directory to start from, default the workspace" },
       },
       required: ["pattern"],
@@ -129,6 +135,8 @@ function globTool(): ModelTool<{ pattern: string; path?: string }> {
       if (target.kind === "file") {
         return toolError(`path is a file, glob needs a directory: ${path}. To search inside one file, use grep with path=${path}.`);
       }
+      const problem = patternProblem(pattern);
+      if (problem !== null) return toolError(problem);
       let all: string[];
       try {
         all = await candidateFiles(target.abs, pattern);
@@ -218,6 +226,8 @@ function grepTool(): ModelTool<GrepParams> {
       }
       const target = await resolveTarget(ctx, path);
       if (!target.ok) return toolError(target.error);
+      const problem = glob === undefined ? null : patternProblem(glob);
+      if (problem !== null) return toolError(problem);
       let files: string[];
       try {
         // 单文件：用户点名的那一个，不过 glob 也不过排除表——点名了就是要搜它

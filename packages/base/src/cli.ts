@@ -60,7 +60,7 @@ import { runSend } from "./send.ts";
 import { expireSessionObservations } from "./observe/expire.ts";
 import type { FirstRunChoice } from "./shell.ts";
 // （FirstRunChoice 同时是装配与选择器的「一家」形状：name = --provider 短名，provider = 实例）
-import { readSettings, writeSettings } from "./settings.ts";
+import { readSettings, readSettingsFile, writeSettings } from "./settings.ts";
 import { isConfigured, type VerifyFn } from "./setup.ts";
 import { readAll } from "./stdin.ts";
 import type { PresetForm, Product } from "./product.ts";
@@ -95,9 +95,12 @@ export type CliOptions = {
    * 工具参数与结果正文明文写进状态根的观测文档（observability/）——看 `echo-agent observe serve` 时才需要。
    */
   observe?: ObservationCapturePolicy;
-  /** 安全分类器开不开：来自设置文件的 `safetyClassifier`（没有对应的命令行旗子）。不给 = 没说，按形态（`presetForm`）。 */
+  /**
+   * 安全分类器开不开：来自设置文件的 `safetyClassifier`。不给 = 没说，按形态（`presetForm`）。
+   * 旗子 `--safety-classifier` 只跟 `--serve` 走：叫醒方把自己此刻开着的限制传给副本（`wakeArgs`），给了就是开。
+   */
   safetyClassifier?: boolean;
-  /** 命令进不进操作系统沙箱：来自设置文件的 `sandbox`（没有对应的命令行旗子）。不给 = 不进（`presetForm`）。 */
+  /** 命令进不进操作系统沙箱：来自设置文件的 `sandbox`。不给 = 不进（`presetForm`）。旗子 `--sandbox` 同上，只跟 `--serve` 走。 */
   sandbox?: boolean;
   /** 要连的 MCP 服务器：来自设置文件的 `mcpServers`（没有对应的命令行旗子）。不给或为空 = 不接 MCP（`mcpPort`）。 */
   mcpServers?: Readonly<Record<string, McpServerConfig>>;
@@ -146,7 +149,8 @@ export function usage(name: string): string {
   --continue           续本命令在当前目录的最近一段会话
   --resume <id>        续指定的那一段会话
   --serve              无界面地把那一段跑起来（配 --resume）：消费收件箱，空闲就退出。
-                       给容器叫醒会话用的，人不必敲它
+                       给容器叫醒会话用的，人不必敲它。可再带 --safety-classifier、--sandbox：
+                       叫醒方开着的限制跟着过来（只能打开，不能关；平时在 settings.json 里设）
   --extensions <目录>  去哪里找扩展，可重复（缺省 ./extensions，只在受信的工作区里加载；显式给出视为受信）
   --no-memory          不装记忆与 Dream
   --observe <档>       观测采集档：metadata（缺省，只记形状与计数）| content（带模型文本、工具参数与结果正文，明文落盘）| off
@@ -172,7 +176,7 @@ export function usage(name: string): string {
 
 **安全分类器**：$ECHO_HOME/settings.json 里写 "safetyClassifier": true 或 false。开着时，工具执行前先让模型判一次
 该不该自动执行，判拦的不跑、判不了的也不跑；一次请求里连着判拦到上限，交互形态改问你，管道形态这次请求就此停下并说明原因。
-不写就按形态：交互开、管道关；写了两种形态都照写的来。
+不写就按形态：交互开、管道关；写了两种形态都照写的来。派出去、叫起来的会话跟着派活的那一段：它开着，那一段也开着（沙箱同此）。
 
 **MCP 服务器**：$ECHO_HOME/settings.json 里写 "mcpServers"，与 Claude Code / Cursor 的同名配置同形：
 { "名字": { "command": "npx", "args": [...], "env": {...} } }（stdio）或 { "名字": { "url": "https://…", "headers": {...} } }
@@ -180,12 +184,13 @@ export function usage(name: string): string {
 交互形态起来后在后台连、不等；管道形态连完（每台最多等 20 秒）才交 prompt，连不上的在 stderr 说一行。
 
 上次在界面里选的模型记在 $ECHO_HOME/settings.json（D7）：**显式 --provider / --model 永远赢**，
-设置只是「没说就用上次的」；文件坏了不挡启动，如实说一句然后用缺省。
+设置只是「没说就用上次的」。文件里哪条写坏了就不用哪条，如实说一句、其余照用；整份不是合法 JSON，或沙箱、安全分类器那两条
+写坏了，交互形态照样起来并在界面里说明现在开着什么，管道与 --serve 报错、以 1 退出。
 
 凭据的解析顺序是**环境变量 → 凭据文件 → 没有**：先看 provider 自己认的那些环境变量
 （MOONSHOT_API_KEY / ECHO_LLM_API_KEY 等），再看 $ECHO_HOME/credentials.json
 （未设 ECHO_HOME 则 ~/.echo/credentials.json，权限 0600，跨 agent 共享）。
-环境变量优先是有意的：CI 与临时覆盖要能不改文件就生效。
+环境变量优先是有意的：CI 与临时覆盖要能不改文件就生效。当前目录的 .env 不读：那是项目自己的变量。
 
 **缺凭据不会退化成假模型，也不会挡着不让起。** 管道/重定向（脚本、CI）在启动前报错并以 1 退出，
 因为调用方需要非零退出码、也没人能回答问题；stdin 是终端时进**引导设置**：欢迎 → 选 provider →
@@ -241,6 +246,12 @@ export function parseArgs(argv: readonly string[], name: string): CliOptions | n
       case "--serve":
         opts.serve = true;
         break;
+      case "--safety-classifier":
+        opts.safetyClassifier = true;
+        break;
+      case "--sandbox":
+        opts.sandbox = true;
+        break;
       case "--continue":
         opts.continueLast = true;
         break;
@@ -260,6 +271,10 @@ export function parseArgs(argv: readonly string[], name: string): CliOptions | n
   // 两个「续」互斥：都给了就不知道听谁的，静默取一个是「写了没生效」
   if (opts.continueLast && opts.resume !== undefined) throw new Error("--continue 与 --resume 只能给一个");
   if (opts.serve && opts.resume === undefined && !opts.continueLast) throw new Error("--serve 要点名跑哪一段：配 --resume <id>");
+  // 人开的会话在 settings.json 里设：旗子只在叫醒会话时传，免得同一件事有两个入口
+  if (!opts.serve && (opts.safetyClassifier !== undefined || opts.sandbox !== undefined)) {
+    throw new Error("--safety-classifier 与 --sandbox 只配 --serve 用；自己开会话时写在 $ECHO_HOME/settings.json 里");
+  }
   return opts;
 }
 
@@ -333,7 +348,13 @@ export function echoOptions(
     // 能互相带个话。**runner 也给**（2026-09-07）：给一段没在跑的会话发消息时，容器 spawn
     // 一个 `--serve` 的进程当它的宿主——「只跟活着的段说话」那条要有人兑现才成立。
     // 那种容器是可让位的，所以你 `--resume` 它的时候它会让开。
-    sessions: { run: sessionRunner(opts, choices.find((c) => c.provider === provider)?.name) },
+    // 那个进程没人在场，缺省不开安全分类器——所以把这一段**此刻实际开着的**限制一起交过去，派出去的活不比自己干的宽
+    sessions: {
+      run: sessionRunner(
+        { ...opts, safetyClassifier: form.safetyClassifier === true, sandbox: form.sandbox === true },
+        choices.find((c) => c.provider === provider)?.name,
+      ),
+    },
     ...(opts.model !== undefined ? { model: opts.model } : {}),
     ...(opts.observe !== undefined ? { observation: { capture: opts.observe } } : {}),
     // **一条 `--extensions` 都不给就走约定目录**（`<cwd>/extensions`）——给了就只用给的，
@@ -531,7 +552,16 @@ function launcher(product: Product, shell: Shell): (argv: readonly string[], int
 
       // 设置（D7）：上次选的模型。**显式旗子永远赢**；设置存的是 provider **id**（目录真源），
       // 记住的家/模型已经不在了就如实说一句、退回缺省——记忆过期不该挡启动（D3 同一原则）。
-      const settingsRead = await readSettings();
+      const settingsRead = await readSettingsFile();
+      if (settingsRead.safetyUnread) {
+        // 沙箱与安全分类器该不该开读不出来：没人在场就不起（照缺省跑等于悄悄把使用者写的边界关了）；有人在就说清现在开着什么
+        if (!interactive || opts.serve) {
+          process.stderr.write(`[设置] ${settingsRead.problem}。不知道沙箱和安全分类器该不该开，没有启动：修好它再来。\n`);
+          return 1;
+        }
+        const on = presetForm(interactive, { ...opts, ...settingsRead.settings });
+        notices.push(`[设置] 沙箱 / 安全分类器的设置没读到：沙箱现在${on.sandbox ? "开着" : "没开"}，安全分类器现在${on.safetyClassifier ? "开着" : "没开"}`);
+      }
       if (settingsRead.problem !== undefined) notices.push(`[设置] ${settingsRead.problem}`);
       const remembered = settingsRead.settings.model;
       let chosen = opts.provider !== undefined ? choices.find((c) => c.name === opts.provider)! : undefined;
@@ -583,8 +613,10 @@ function launcher(product: Product, shell: Shell): (argv: readonly string[], int
 
       // 工作区信任（2026-11-03）：约定目录里的扩展只在受信的工作区里加载。交互形态要问人，所以在装配之前定。
       const trusted = await trustConventionDir(product, shell, opts, interactive, settingsRead.settings.trustedWorkspaces ?? [], notices, controller.signal, deps);
-      // 安全分类器开不开只有设置文件这一个入口（2026-11-15）：不写 = 没说，按形态（`presetForm`）
-      const { safetyClassifier, sandbox, mcpServers } = settingsRead.settings;
+      // 安全分类器与沙箱开不开归设置文件（2026-11-15）：不写 = 没说，按形态（`presetForm`）。叫醒方传来的旗子只会是「开」，盖过设置
+      const { mcpServers } = settingsRead.settings;
+      const safetyClassifier = opts.safetyClassifier ?? settingsRead.settings.safetyClassifier;
+      const sandbox = opts.sandbox ?? settingsRead.settings.sandbox;
       const effective: CliOptions = {
         ...opts,
         ...(model !== undefined ? { model } : {}),
@@ -602,7 +634,10 @@ function launcher(product: Product, shell: Shell): (argv: readonly string[], int
         void expireSessionObservations({ sessionsRoot: expandHome(effective.stateDir ?? resolveSessionsRoot()), rule: product.observationExpiry });
       }
       // 无界面形态排在最前：它既不是交互也不是管道——不装壳、不读 stdin，跑完就退。
-      if (effective.serve) return await runServe(product, form, effective, provider, choices, credentials, sessionId, trusted, controller.signal);
+      if (effective.serve) {
+        for (const n of notices) process.stderr.write(`${n}\n`);
+        return await runServe(product, form, effective, provider, choices, credentials, sessionId, trusted, controller.signal);
+      }
       return interactive
         ? await runInteractive(shell, product, form, effective, chosen === undefined ? choices[0]! : { name: chosen.name, provider }, choices, credentials, sessionId, trusted, notices, controller.signal, deps)
         : await runPiped(product, form, effective, provider, choices, credentials, sessionId, trusted, notices, controller.signal);
@@ -634,6 +669,7 @@ export function presetForm(interactive: boolean, opts: Pick<CliOptions, "serve" 
  * （review 2026-09-07：此前只传后两样，副本按设置文件另选一家、缺 key 就根本起不来）。
  * `--provider` 收的是 CLI 的 provider 名（`kimi` / `zai` …），不是目录里的 provider id。
  * `--observe` 也继承（2026-09-09 拍板）：父在看的档，被叫醒的那段也按同一档记，否则 `observe show` 只有半张图。
+ * 安全分类器与沙箱也继承，而且只往紧里走：开着就带上旗子，关着什么都不带（副本按自己的设置定）。
  */
 export function wakeArgs(self: string, opts: CliOptions, providerName: string | undefined, sessionId: string): string[] {
   const args = [self, "--serve", "--resume", sessionId];
@@ -641,10 +677,18 @@ export function wakeArgs(self: string, opts: CliOptions, providerName: string | 
   if (opts.model !== undefined) args.push("--model", opts.model);
   if (opts.stateDir !== undefined) args.push("--state-dir", opts.stateDir);
   if (opts.observe !== undefined) args.push("--observe", opts.observe);
+  if (opts.safetyClassifier === true) args.push("--safety-classifier");
+  if (opts.sandbox === true) args.push("--sandbox");
   if (opts.withoutMemory) args.push("--no-memory");
   for (const dir of opts.extensionDirs) args.push("--extensions", dir);
   return args;
 }
+
+/**
+ * 起副本时给 bun 自己的参数，与两个可执行文件的启动行同一组：bun 缺省会读**当前目录**的 `.env` 与 `bunfig.toml`
+ * （后者能指定启动前先执行哪个文件），都发生在工作区信任之前。两个都要给，少一个只关一半。
+ */
+const BUN_FLAGS = ["--no-env-file", "--config=/dev/null"] as const;
 
 /** `sessionRunner` 起副本用的 spawn 选项：stdio 全丢，`detached` = 副本自成一个进程组。 */
 type WakeSpawnOptions = { stdin: "ignore"; stdout: "ignore"; stderr: "ignore"; detached: true };
@@ -676,7 +720,7 @@ export function sessionRunner(opts: CliOptions, providerName: string | undefined
   return async (row) => {
     if (self === undefined) throw new Error("认不出自己的可执行文件路径，起不了会话宿主");
     const args = wakeArgs(self, opts, providerName, row.id);
-    const child = spawn([process.execPath, ...args], { stdin: "ignore", stdout: "ignore", stderr: "ignore", detached: true });
+    const child = spawn([process.execPath, ...BUN_FLAGS, ...args], { stdin: "ignore", stdout: "ignore", stderr: "ignore", detached: true });
     child.unref();
 
     const lock = sessionLockPath(opts, row.id);

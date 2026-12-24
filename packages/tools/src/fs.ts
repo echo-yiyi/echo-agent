@@ -10,8 +10,8 @@
 // description 与结果文本是模型逐字读的资产（全英文，2026-09-01）；跨工具的用法（先读后改、glob/grep 优先）
 // 在 `prompt.ts` 的 `tool:workspace` 段，这里只讲单个工具自己的语义。
 
-import { mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { mkdir, readFile, readlink, realpath, stat, writeFile } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { toolError, toolOk, type ModelTool, type ToolExecutionContext } from "@echo-agent/core";
 import { isImagePath, loadImageFile } from "@echo-agent/base";
 
@@ -146,19 +146,31 @@ export async function resolveInWorkspace(ctx: ToolExecutionContext, path: string
   };
 }
 
-/** 目标的真实位置：最近的已存在祖先取 realpath，再接上不存在的那几段。null = 读不出来（权限、循环软链）。 */
+/**
+ * 目标的真实位置：最近的已存在祖先取 realpath，再接上不存在的那几段。null = 读不出来（权限、循环软链）。
+ * 链接在、它指的文件还不在，也要跟过去：写文件时系统会顺着它在那一头建出来。
+ */
 async function realTarget(abs: string): Promise<string | null> {
   let cursor = abs;
+  let rest = ""; // cursor 后面还不存在的那几段
+  let hops = 0;
   for (;;) {
     try {
-      const real = await realpath(cursor);
-      return cursor === abs ? real : join(real, relative(cursor, abs));
+      return join(await realpath(cursor), rest);
     } catch (e) {
       if ((e as { code?: string }).code !== "ENOENT") return null;
-      const parent = dirname(cursor);
-      if (parent === cursor) return abs; // 一路到文件系统根都不存在
-      cursor = parent;
     }
+    const link = await readlink(cursor).catch(() => null);
+    if (link !== null) {
+      const parent = await realpath(dirname(cursor)).catch(() => null);
+      if (parent === null || ++hops > 40) return null;
+      cursor = resolve(parent, link);
+      continue;
+    }
+    const parent = dirname(cursor);
+    if (parent === cursor) return abs; // 一路到文件系统根都不存在
+    rest = join(basename(cursor), rest);
+    cursor = parent;
   }
 }
 

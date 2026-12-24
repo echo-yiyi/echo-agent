@@ -3,8 +3,9 @@
 Echo's general agent: the official CLI and interactive TUI. The same agent runs interactively
 and through a Unix pipe.
 
-> **Requires [Bun](https://bun.sh/).** The executable is TypeScript with a `#!/usr/bin/env bun`
-> shebang, and the package exports resolve only under Bun. Node is not supported for this
+> **Requires [Bun](https://bun.sh/).** The executable is TypeScript with a Bun shebang that keeps Bun
+> from loading `.env` and `bunfig.toml` from the current directory (it needs an `env` that supports
+> `-S`, which BusyBox does not), and the package exports resolve only under Bun. Node is not supported for this
 > package. If you want the runtime as a library on Node, use
 > [`@echo-agent/core`](https://www.npmjs.com/package/@echo-agent/core) instead — that one ships
 > compiled JavaScript and is covered by a distribution test that installs the tarball into a

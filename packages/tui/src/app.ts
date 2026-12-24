@@ -1052,11 +1052,12 @@ export async function runTui(options: TuiAppOptions): Promise<number> {
     set focused(value: boolean) {
       editor.focused = value;
     },
-    render: (width: number): string[] => {
+    // **比屏幕宽的行在这一处统一折**：pi-tui 对超宽行直接抛，漏一行整个界面就没了，所以不指望每段各自记得。
+    // 只动超宽的，其余原样——编辑器那行带着光标标记，不重排。
+    render: (width: number): string[] => root.compose(width).flatMap((l) => (visibleWidth(l) <= width ? [l] : wrap(l, width))),
+    compose: (width: number): string[] => {
       // 文档流：欢迎头 → 对话；然后输入行；最后状态栏。三段式（§一），P1 先按行拼，P2 换 Container。
-      // 欢迎头也按宽度折：那几行是固定文案，但键位提示 95 列、cwd 可以任意长——
-      // 终端比它窄时 pi-tui 的渲染门一样会抛，启动即崩（与工具折叠行同一类，2026-09-01）。
-      const lines = [...welcome.flatMap((l) => wrap(l, width)), ...transcript.render(width)];
+      const lines = [...welcome, ...transcript.render(width)];
       // 待答的权限问题**压在输入行上方**，且提示语写清按什么键——
       // 「屏幕上有个问题但没说怎么答」和没问是一样的
       if (pending !== null) {
@@ -1101,7 +1102,7 @@ export async function runTui(options: TuiAppOptions): Promise<number> {
       }
       lines.push(...editor.render(width));
       // 空闲且没打字时给一句提示；有字或在跑就不占地方
-      if (editor.getText() === "") lines.push(...wrap(busy() ? BUSY_HINT : HINT, width)); // 54 列，窄终端要折
+      if (editor.getText() === "") lines.push(busy() ? BUSY_HINT : HINT);
       lines.push(footerLine(agent.state, width, { frame: spinnerFrame(), since: busySince }));
       return lines;
     },

@@ -304,13 +304,13 @@ interface CapabilitySpec {
 ```ts
 /** 沙箱里的 `ui`。每一项都由宿主实现，放不放由渲染端决定。 */
 interface UiHost {
-  /** 开一轮：以用户身份发一条消息（§7.1）。 */
+  /** 开一轮：以用户身份发一条消息（§7.1）。只在用户操作触发的代码里有效（§7.2）。 */
   send(text: string): void;
   /** 只进上下文：同一块只保留最新一份，下次用户说话时一起交给模型（§7.1）。 */
   note(data: unknown): void;
   /** 调渲染端登记的能力（§7.2）。 */
   call(capability: string, input: unknown): Promise<unknown>;
-  /** 渲染端先显示目标域名，再打开。只接受 https。 */
+  /** 渲染端先显示目标域名，再打开。只接受 https，同样只在用户操作触发的代码里有效。 */
   openUrl(url: string): void;
   /** 本会话里某次工具调用的结果；没有这次调用时为 null（§7.3）。 */
   toolResult(toolCallId: string): { readonly content: string; readonly structured?: unknown } | null;
@@ -334,7 +334,7 @@ interface UiHost {
 
 - 名字必须在目录里。
 - `input` 按 schema 校验，不合就直接返回错误。
-- `requiresGesture: true` 的能力只能在用户手势触发的事件处理里调用：运行时在 `dispatch` 期间打一个标记，其余时候调用一律拒绝。
+- `requiresGesture: true` 的能力只能在用户手势触发的事件处理里调用：运行时在跑事件处理函数期间打一个标记，其余时候调用一律拒绝。画界面时跑到的调用不算，哪怕这次重画是用户操作引起的；处理函数里 `await ui.call()` 之后接着跑的代码仍算同一次操作。`ui.send()` 与 `ui.openUrl()` 用同一个判断，不算用户操作的调用什么都不做。
 - 结果以 JSON 回到沙箱。
 
 确认界面、身份、并发控制都由实现能力的产品负责。能力写完数据要让 agent 知道，就由界面块接着调用 `ui.note()`。
@@ -352,6 +352,7 @@ interface UiHost {
 - **DO** 沙箱里默认没有任何能力。联网、存储、写数据都只能经 `ui` 对象。
 - **DO** 值跨越沙箱边界一律按 JSON 传。沙箱里的原型链污染只影响沙箱自己那一份（2026-12-21 实测）。
 - **DO** `Image.src` 和 `ui.openUrl()` 由渲染端按来源策略放行：白名单、代理，或者只接受 `ui.toolResult()` 里出现过的地址。否则模型可以把数据拼进图片地址带出去。这一条最容易漏，R4 要有专门的测试。
+- **DO** `ui.send()` 与 `ui.openUrl()` 要有真实的用户操作才生效（§7.2）。`ui.send()` 的文字以用户身份进入会话，安全分类器把它当用户原话；界面一显示就能发的话，会话里就分不出哪句是用户说的。
 - **DO** `ui.send()` 的文字是模型写在按钮上的，但它以用户身份进入会话。它引出的工具调用照常走权限管线和安全分类器，Echo 不因为「用户点了」放宽任何权限。
 - **DO** 渲染端不信任 agent 侧的编译结果。编译只在客户端做，agent 侧那一遍只用于给模型反馈。
 - **DON'T** 给沙箱加 `ui` 对象以外的宿主函数。要新增出口，先改本设计。

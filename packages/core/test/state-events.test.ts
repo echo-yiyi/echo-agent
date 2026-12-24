@@ -6,6 +6,7 @@ import { expect, test } from "bun:test";
 import { Agent } from "../src/agent.ts";
 import { FAKE_MODEL, scriptedStreamFn, textTurn, toolTurn } from "../src/testing.ts";
 import type { AgentEvent, LifecycleEvent } from "../src/events.ts";
+import { environmentMessage } from "../src/messages.ts";
 import { toolOk, type ModelTool } from "../src/tools/types.ts";
 import { registerTool, restrictTools } from "../src/tools/harness.ts";
 import { activateSkill, addSkills } from "../src/skill/harness.ts";
@@ -226,6 +227,62 @@ test("兜底：判据的输入在没接核对的地方变了（扩展声明权�
   const last = ofType(events, "availability_changed").at(-1);
   expect(last?.acceptsWork).toBe(false);
   expect(last?.reason).toContain("responder");
+});
+
+test("订阅方一直抛错：run 照样完成、工具结果入账、排在后面的订阅方一个事件不少；诊断每个 run 只记一条", async () => {
+  // 此前一次抛错就让 run 以 internal 收场，工具已经做完的事没有记录
+  const agent = new Agent({
+    model: FAKE_MODEL,
+    streamFunction: scriptedStreamFn([toolTurn("c1", "pay", {}), textTurn("好了"), textTurn("再来")]),
+    tools: [{ kind: "model", name: "pay", label: "pay", description: "pay", parameters: { type: "object", properties: {} }, execute: async () => toolOk("已付") }],
+  });
+  const diagnostics: string[] = [];
+  agent.subscribeLifecycle((e) => {
+    if (e.type === "notification" && e.kind === "error") diagnostics.push(e.message);
+  });
+  agent.subscribe(() => {
+    throw new Error("client gone");
+  });
+  const seen: string[] = [];
+  agent.subscribe((e) => void seen.push(e.type));
+  const first = await agent.prompt("go");
+  expect(first.outcome).toEqual({ kind: "completed" });
+  expect(first.messages.map((m) => m.role)).toEqual(["user", "assistant", "toolResult", "assistant"]);
+  expect(seen.filter((t) => t === "agent_start" || t === "tool_execution_end" || t === "agent_end")).toEqual(["agent_start", "tool_execution_end", "agent_end"]);
+  await settle();
+  const perRun = diagnostics.filter((m) => m.includes("client gone")).length;
+  expect((await agent.prompt("again")).outcome).toEqual({ kind: "completed" });
+  await settle();
+  const total = diagnostics.filter((m) => m.includes("client gone")).length;
+  // run 里一条、run 之外（开跑前、收尾后）各至多一条——不是每个事件一条
+  expect([perRun > 0, perRun <= 3, total <= 6]).toEqual([true, true, true]);
+});
+
+test("插话、排队、投 inbox、中止时发的事件，订阅方抛错：都不成 unhandled rejection", async () => {
+  // 这几处此前没人接错：Node 遇到没人接的 rejection 会退出整个进程
+  const unhandled: unknown[] = [];
+  const onUnhandled = (e: unknown): void => void unhandled.push(e);
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    const agent = new Agent({ model: FAKE_MODEL, streamFunction: scriptedStreamFn([textTurn("好"), textTurn("好"), textTurn("好")]) });
+    let poked = false;
+    agent.subscribe((e) => {
+      if (e.type === "agent_start" && !poked) {
+        poked = true;
+        agent.steer("插一句");
+        agent.followUp("排一句");
+      }
+      if (e.type === "queue_update" || e.type === "input_returned") throw new Error("client gone");
+    });
+    agent.deliver(environmentMessage("m", "bg", "b1"));
+    await settle();
+    await agent.prompt("go");
+    agent.abort();
+    await settle();
+    expect(unhandled).toEqual([]);
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
 });
 
 test("同步调用点发的事件，订阅方抛错：不成 unhandled rejection，记成诊断，状态照样生效", async () => {

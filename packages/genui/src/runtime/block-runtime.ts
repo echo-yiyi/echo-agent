@@ -28,13 +28,13 @@ export interface UiTree {
 
 /** 沙箱唯一的出口在宿主一侧的实现（设计 §7）。每一项放不放由渲染端决定。 */
 export interface UiHostHandlers {
-  /** 开一轮：以用户身份发一条消息。 */
+  /** 开一轮：以用户身份发一条消息。只在用户操作触发的代码里调得到。 */
   send(text: string, blockId: string): void;
   /** 只进上下文：宿主按块 id 攒着，同一块只留最新一份。 */
   note(data: unknown, blockId: string): void;
   /** 渲染端登记的能力；不提供时所有 `ui.call()` 都被拒绝。 */
   call?(capability: string, input: unknown, blockId: string): Promise<unknown>;
-  /** 已经检查过只接受 https。渲染端先显示目标域名再打开。 */
+  /** 已经检查过只接受 https、而且是用户操作触发的。渲染端先显示目标域名再打开。 */
   openUrl?(url: string, blockId: string): void;
   /** 本会话里某次工具调用的结果；没有这次调用时返回 null。 */
   toolResult?(toolCallId: string): { readonly content: string; readonly structured?: unknown } | null;
@@ -83,7 +83,10 @@ export function createBlockRuntime(options: CreateBlockRuntimeOptions): UiBlockR
   let lastError: string | null = null;
   let failure: string | null = null;
   let disposed = false;
+  /** 正在跑用户操作触发的代码：事件处理函数本身，和它发起的能力调用回来之后接着跑的那一段。 */
   let inGesture = false;
+  /** 用户操作里发起、还没回来的能力调用：回来时接着跑的代码仍算同一次操作（`await ui.call()` 之后再 `ui.send()`）。 */
+  const gestureCalls = new Set<number>();
   /** 一次 evaluate 期间宿主函数排下的后续动作（投递 send/note、结算能力调用），evaluate 结束后再做，不重入沙箱。 */
   let deferred: (() => void)[] = [];
 
@@ -119,7 +122,12 @@ export function createBlockRuntime(options: CreateBlockRuntimeOptions): UiBlockR
   const settle = (id: number, ok: boolean, value: unknown) => {
     if (disposed || isolate === null) return;
     const payload = JSON.stringify(value === undefined ? null : value);
-    evalPatch(`__echo.settle(${id}, ${ok}, ${payload})`);
+    inGesture = gestureCalls.delete(id);
+    try {
+      evalPatch(`__echo.settle(${id}, ${ok}, ${payload})`);
+    } finally {
+      inGesture = false;
+    }
     // `.then` / `.catch` 在上一次求值之后的微任务里才跑：另起一次求值把它们改的状态渲染出来。
     afterEval(evalPatch(`__echo.flush()`), false);
   };
@@ -136,27 +144,36 @@ export function createBlockRuntime(options: CreateBlockRuntimeOptions): UiBlockR
   const ensureIsolate = (): UiIsolate => {
     if (isolate !== null) return isolate;
     const iso = engine.createIsolate(limits);
-    iso.expose("__host_send", (text) => {
+    /**
+     * 这次调用算不算用户的操作。`rendering` 由沙箱一侧报上来：画界面时跑到的不算，哪怕这次重画是用户操作引起的——
+     * `onPress={ui.send("…")}` 少写一个箭头就是这种，不拦的话每画一次发一条。
+     */
+    const byUser = (rendering: unknown): boolean => inGesture && rendering !== true;
+    // 以用户身份发话、打开链接都要用户真的操作过：界面块一显示就能发的话，会话里就分不出哪句是用户说的
+    iso.expose("__host_send", (text, rendering) => {
+      if (!byUser(rendering)) return;
       deferred.push(() => host.send(String(text), blockId));
     });
     iso.expose("__host_note", (data) => {
       deferred.push(() => host.note(data, blockId));
     });
-    iso.expose("__host_openUrl", (url) => {
+    iso.expose("__host_openUrl", (url, rendering) => {
       const u = String(url);
-      if (!HTTPS_URL.test(u)) return;
+      if (!byUser(rendering) || !HTTPS_URL.test(u)) return;
       deferred.push(() => host.openUrl?.(u, blockId));
     });
     iso.expose("__host_toolResult", (id) => host.toolResult?.(String(id)) ?? null);
-    iso.expose("__host_call", (id, name, input) => {
+    iso.expose("__host_call", (id, name, input, rendering) => {
       const callId = Number(id);
+      const gesture = byUser(rendering);
+      if (gesture) gestureCalls.add(callId);
       const capName = String(name);
       const spec = catalog?.capabilities?.[capName];
       const reject = (message: string) => deferred.push(() => settle(callId, false, message));
       if (spec === undefined) return void reject(`Unknown capability ${capName}.`);
       const problem = checkSchema(input, spec.input, "input");
       if (problem !== null) return void reject(`${capName}: ${problem}.`);
-      if (spec.requiresGesture && !inGesture) return void reject(`${capName} can only be called from a user action such as onPress.`);
+      if (spec.requiresGesture && !gesture) return void reject(`${capName} can only be called from a user action such as onPress.`);
       if (host.call === undefined) return void reject(`${capName} is not available here.`);
       const run = host.call.bind(host);
       deferred.push(() => {

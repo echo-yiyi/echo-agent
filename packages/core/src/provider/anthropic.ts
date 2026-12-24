@@ -28,7 +28,7 @@ import type {
   StopReason,
   Usage,
 } from "../messages.ts";
-import { createProviderStreams, notifyPayload, notifyResponse, type Dialect } from "./dialect.ts";
+import { createProviderStreams, notifyPayload, notifyResponse, toRequestJson, type Dialect } from "./dialect.ts";
 import { createProvider } from "./models.ts";
 import {
   ANTHROPIC_KEY_ENV,
@@ -117,7 +117,7 @@ export function anthropicDialect(opts: AnthropicDialectOptions): Dialect {
       try {
         request = buildRequest(model, context, options?.thinkingLevel);
         bound = hasBlockBinding(request.thinking);
-        body = JSON.stringify(request);
+        body = toRequestJson(request);
       } catch (e) {
         yield { type: "error", error: agentError("provider", "internal", `构造请求体失败：${errText(e)}`, false) };
         return;

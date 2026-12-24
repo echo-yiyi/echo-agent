@@ -22,7 +22,7 @@ printf 'Introduce yourself in one sentence.\n' |
   MOONSHOT_API_KEY=sk-... echo-agent
 ```
 
-To try it without installing, run `bunx echo-agent`. `npm install -g echo-agent` also works as long as Bun is on your `PATH`: the executable is TypeScript with a `#!/usr/bin/env bun` shebang.
+To try it without installing, run `bunx echo-agent`. `npm install -g echo-agent` also works as long as Bun is on your `PATH`: the executable is TypeScript with a Bun shebang. The shebang turns off Bun's own loading of `.env` and `bunfig.toml` from the current directory, so starting it inside a repository does not by itself run that repository's code or take its settings; put credentials in the environment or in `$ECHO_HOME/credentials.json`, not in a project's `.env`. Where `env` has no `-S` option (BusyBox, as on Alpine), start it with `bun --no-env-file --config=/dev/null <path to echo-agent.ts>`.
 
 Each session is its own state root: `$ECHO_HOME/sessions/<session-id>`, or `~/.echo/sessions/<session-id>` when `ECHO_HOME` is unset. Its conversation log, inbox, task list, schedules and lock all live there, so two sessions run side by side without fighting over a lock. Memory and skills are shared across sessions and live one level up, at `$ECHO_HOME`. Use `--state-dir <path>` to put session directories somewhere else.
 
@@ -83,11 +83,11 @@ To give both commands the tools of MCP servers, list the servers under `"mcpServ
 
 ## See what a run did
 
-Every run writes a record of itself as documents under `observability/` in the session state root: run boundaries, the reply / turn / attempt nesting, each model generation and tool call, and the capability facts behind them (memory, tasks, schedules, inbox). `--observe <policy>` chooses how much is kept. Nothing is deleted unless the product calls `expireObservations()`; `echo-agent` does not.
+Every run writes a record of itself as documents under `observability/` in the session state root: run boundaries, the reply / turn / attempt nesting, each model generation and tool call, and the capability facts behind them (memory, tasks, schedules, inbox). `--observe <policy>` chooses how much is kept. Both `echo-agent` and `echo-coding` delete records older than 30 days, across all sessions, each time they start; copy out what you want to keep longer. The runtime itself deletes nothing unless you call `expireObservations()`.
 
 | Policy | What is written |
 |---|---|
-| `off` | Nothing |
+| `off` | Only that the run happened: its start and end, how it ended, and what it was assembled from |
 | `metadata` (default) | Shapes and counts only — no model text, tool arguments, or results |
 | `content` | The above plus model text, thinking, tool arguments and results, **in plaintext on disk** |
 
@@ -102,7 +102,7 @@ echo-agent observe serve         # local read-only panel, Ctrl+C to stop
 
 `observe serve` opens a panel that polls the database while the agent runs. With no `--session <id>` every subcommand covers all sessions at once, so one panel watches the whole cluster. In piped mode the run ends by printing `[run] <run-id>` to stderr; that is the id to pass to `observe show`.
 
-Observation never blocks a run: if the database cannot be written the run still completes, and the result says so. [`docs/design/observability.md`](docs/design/observability.md) covers the record format, the two lanes, the failure semantics, and what is not built yet.
+Observation never blocks a run: if its records cannot be written the run still completes, and the result does not mention it; use `observe show <run-id>` to see whether a run was recorded. [`docs/design/observability.md`](docs/design/observability.md) covers the record format, the two lanes, the failure semantics, and what is not built yet.
 
 ## Use the runtime
 

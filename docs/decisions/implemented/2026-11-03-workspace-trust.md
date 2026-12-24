@@ -23,7 +23,7 @@
 
 **A**（2026-11-03 用户拍板）。全在 base / tui，不改 core。
 
-1. **判据**：工作区 = 进程目录的 realpath。受信的工作区记在 `$ECHO_HOME/settings.json` 的 `trustedWorkspaces`（字符串列表，与 `model` 并列；形状不对按设置文件坏了处理：口信 + 当作没有设置）。
+1. **判据**：工作区 = 进程目录的 realpath。受信的工作区记在 `$ECHO_HOME/settings.json` 的 `trustedWorkspaces`（字符串列表，与 `model` 并列；形状不对时口信 + 不用这一条，别的设置照用）。
 2. **装配入参**：没给 `--extensions` 时，受信 → 不传 `extensionDirs`（core 走约定目录）；不受信 → 显式 `extensionDirs: []`（core 的 `resolveExtensionDirs` 对空数组就是不发现，热部署也不去那儿找）。显式 `--extensions` 一律视为受信，不问、不查设置。
 3. **什么时候问**：约定目录里有扩展文件、且工作区不受信时；在引导设置（缺凭据才有）之后、装配之前。约定目录里没有扩展文件（含目录不存在）就不问、**照交**：仓库没带来任何要执行的代码，之后在这次会话里写进去的（模型现写现装，[模型触发的热部署](2026-09-14-model-triggered-reload.md)）与模型跑 bash 是同一个信任级别，热部署照常发现。
 4. **交互形态**：壳端口新增 `Shell.trustWorkspace()`；终端实现列出工作区与将加载的文件（相对路径、清洗控制序列、最多 20 个），两个选项，**缺省选中「不信任」**。信任 → 记进设置、这次加载；不信任（含 Esc、Ctrl+D、被中止）→ 这次不加载，进界面后说一行。设置写不进去不挡启动，如实说一句、这次照样加载。
@@ -46,4 +46,4 @@
 - [管道形态](../../../packages/cli/test/cli.test.ts#test=bin管道形态工作区不受信-约定目录里的代码不执行stderr-一行说怎么信任显式---extensions-extensions-或设置里记着受信-执行)：bin 级，探针扩展在模块求值时写标记文件；不受信无标记、stderr 那一行；`--extensions ./extensions` 与设置里记着受信都有标记。变异：信任判断恒真即红。
 - [交互形态](../../../packages/cli/test/cli.test.ts#test=main交互形态工作区不受信-进对话前问一次列出文件选信任-加载并记住下次不再问选不信任-不加载界面说一行)：问一次、选信任 → 加载并按 realpath 记住；再起不问；另一个工作区按 Esc → 不加载、界面一行、设置不多记。
 - 确认屏本身：[列出文件、缺省不信任](../../../packages/tui/test/trust.test.ts#test=列出工作区与将加载的每个文件相对路径两个选项缺省停在不信任直接回车是不加载)、[只有选信任才是 true](../../../packages/tui/test/trust.test.ts#test=选信任才是-true数字-2-直选或-再回车)、[文件名里的控制序列被洗掉](../../../packages/tui/test/trust.test.ts#test=文件名里的终端控制序列被洗掉陌生仓库的文件名改写不了这一屏)。
-- 设置文件：[读写与 model 互不覆盖](../../../packages/base/test/settings.test.ts#test=信任的工作区2026-11-03写-读回与-model-互不覆盖)、[形状不对](../../../packages/base/test/settings.test.ts#test=trustedworkspaces-形状不对口信-空缺省不是字符串列表就一条都不信)。
+- 设置文件：[读写与 model 互不覆盖](../../../packages/base/test/settings.test.ts#test=信任的工作区2026-11-03写-读回与-model-互不覆盖)、[形状不对](../../../packages/base/test/settings.test.ts#test=trustedworkspaces-形状不对口信-不用它不是字符串列表就一条都不信)。

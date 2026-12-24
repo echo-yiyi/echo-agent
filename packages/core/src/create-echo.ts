@@ -47,6 +47,7 @@ import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 
 import { pathToFileURL } from "node:url";
 import type { Agent } from "./agent.ts";
 import { createAgent, resolveSessionsRoot, resolveStateDir, type CreateAgentOptions } from "./create-agent.ts";
+import { needsReviewAnyway } from "./permission/review-anyway.ts";
 import { EchoSessions, type SessionRunner } from "./session/sessions.ts";
 import type { AgentInboxPort } from "./inbox/watch.ts";
 import { makeSessionTools, sessionToolsSection } from "./session/tools.ts";
@@ -556,6 +557,8 @@ export async function createEcho(opts: CreateEchoOptions): Promise<Echo> {
     ...(agentOpts === undefined ? {} : { agent: agentOpts as CreateAgentOptions["agent"] }),
   });
   selfSessionId = agent.state.sessionId; // 到这里本段的 id 才定；`sessionDirOf` 从此对自己那一段认 `stateDir`
+  agent.reviewAnyway = ({ toolName, params }) =>
+    needsReviewAnyway({ toolName, params, readOnly: agent.tools.get(toolName)?.concurrent === true, workspace: agent.state.workspace, extensionDirs: dirs });
   // canonical writer 是 `createAgent()` 挂上的 Host-internal 接线；这里只把查询面与 `send()` 露出去
   const observation = observationHostOf(agent)?.runtime;
   if (observation === undefined) throw new Error("createAgent() 没有挂观测接线：composition root 装配不完整");

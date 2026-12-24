@@ -168,7 +168,8 @@ run 结束时不是先检查“队列看起来为空”再异步关闭，而是�
 | `postToolUse` hook 把结果改成了错的形状 | 当这条 hook 没说话，入账的是工具自己的结果 |
 | 自动压缩阶段失败 | 记录诊断并尝试后续策略；撞窗应急仍无法继续时以错误结束 |
 | busy、未启动、已停止等 API 误用 | 方法 reject / throw |
-| listener 或持久化等回调失败 | 尽量规范化为完整 terminal event/result |
+| 订阅方（`subscribe` 的回调）抛错 | 记一条 `event_delivery_failed` 诊断（每个订阅方每个 run 一条），run 照跑、别的订阅方照收 |
+| 持久化失败 | 尽量规范化为完整 terminal event/result |
 
 `AgentOutcome` 定义见 [`AgentOutcome`](../../packages/core/src/events.ts#symbol=AgentOutcome)，callback failure 的终止规范化见 [`Agent.normalizeAdmittedCallbackFailure()`](../../packages/core/src/agent.ts#symbol=Agent.normalizeAdmittedCallbackFailure)。“provider 错误不让 prompt reject”已有测试，见 [不可重试失败形成 outcome 而非 prompt rejection](../../packages/core/test/invariants.test.ts#test=不可重试的失败-agentend-带结构化-outcomeprompt-不-reject)。
 
@@ -183,7 +184,7 @@ Agent.abort(reason) 通过 AbortSignal 把原因传到最终 aborted outcome；�
 1. apply 到公开 `AgentState` 投影；
 2. 执行必需的 session persistence；
 3. 调用不阻塞控制流的 observation tap；
-4. await 普通 listeners。
+4. 逐个 await 普通 listeners：抛错的记诊断，接着给下一个。慢的 listener 会拖慢 run。
 
 实现见 [`Agent.processEvents()`](../../packages/core/src/agent.ts#symbol=Agent.processEvents)。必需持久化只覆盖 `message_end`、`compaction_end` 和 error `agent_end` 等边界，见 [`Agent.persist()`](../../packages/core/src/agent.ts#symbol=Agent.persist)。
 
@@ -202,7 +203,7 @@ run loop 先原子关闭 intake、发出 `agent_end` 并返回；admission ticke
 | 性质 | 机器判据 |
 | --- | --- |
 | lifecycle 命令串行、停止幂等、丢锁后拒绝工作 | [并发 start 共享一次启动](../../packages/core/test/lifecycle-guard.test.ts#test=并发两个-start-共享同一次启动都成功)、[start/stop 幂等](../../packages/core/test/lifecycle-guard.test.ts#test=stop-幂等start-幂等)、[丢锁成为终态](../../packages/core/test/lifecycle-guard.test.ts#test=丢锁之后-phase-变-lost不能再-start) |
-| run admission 单 permit、优先级、回调失败终止化 | [Standalone admission conformance](../../packages/core/test/admission.test.ts#test=conformancestandalonerunadmission-通过)、[终态前回调失败仍完整封口](../../packages/core/test/admission.test.ts#test=终态之前-listener-抛错agentstart-就炸runloop-在-finally-里封口-agentendagent-不再合成第二个没开过的层不补) |
+| run admission 单 permit、优先级、落盘失败终止化 | [Standalone admission conformance](../../packages/core/test/admission.test.ts#test=conformancestandalonerunadmission-通过)、[终态前落盘失败仍完整封口](../../packages/core/test/admission.test.ts#test=终态之前落盘抛错agentstart-就炸runloop-在-finally-里封口-agentendagent-不再合成第二个没开过的层不补) |
 | steer / followUp 的接受窗口与原子关闭 | [RunIntakeGate 原子裁决](../../packages/core/test/intake.test.ts#test=runintakegate裁决与入队同一同步步关门那一刻队列里的全部交出之后的一律-rejected) |
 | tool/hook 的 turn snapshot 边界 | [本轮注册的工具下一轮才可用](../../packages/core/test/seams.test.ts#test=本轮中途注册的工具即使被同一条消息点中也不执行下一轮才可用) |
 | agent / turn / message / tool 事件基本配对 | [规范后端的 start/end 成对](../../packages/core/test/invariants.test.ts#test=规范后端start-在前end-在后成对)、[工具调用与结果入账](../../packages/core/test/invariants.test.ts#test=模型要工具-继续内层工具结果入账) |

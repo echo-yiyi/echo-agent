@@ -32,7 +32,7 @@ import type {
   StopReason,
   Usage,
 } from "../messages.ts";
-import { notifyPayload, notifyResponse, type Dialect } from "./dialect.ts";
+import { notifyPayload, notifyResponse, toRequestJson, type Dialect } from "./dialect.ts";
 import {
   IdleWatch,
   STREAM_IDLE_TIMEOUT_MS,
@@ -102,7 +102,7 @@ export function openaiResponsesDialect(opts: OpenAiResponsesDialectOptions): Dia
       let body: string;
       try {
         request = buildRequest(model, context, options?.thinkingLevel);
-        body = JSON.stringify(request);
+        body = toRequestJson(request);
       } catch (e) {
         yield { type: "error", error: agentError("provider", "internal", `构造请求体失败：${errText(e)}`, false) };
         return;
@@ -236,7 +236,7 @@ function assistantItems(blocks: readonly ProviderBlock[], model: Model): WireIte
       lastSpoken = out.length;
     } else if (b.type === "tool_use") {
       // `id` 存的就是 `call_id`（别家的 id 过 `toolCallId` 收成这家认的样子）。条目自己的 `fc_…` id 不存也不发：不发 id 时服务端不拿它去配对推理条目
-      out.push({ type: "function_call", call_id: toolCallId(b.id), name: b.name, arguments: JSON.stringify(b.input ?? {}) });
+      out.push({ type: "function_call", call_id: toolCallId(b.id), name: b.name, arguments: toRequestJson(b.input ?? {}) });
       lastSpoken = out.length;
     } else if (b.type === "thinking") {
       // 回放要两个条件：同源（三元组全等，没有 origin 的老会话按跨源）、签名是本方言存下的推理条目。

@@ -374,7 +374,7 @@ test("thinkingLevel → 请求体参数：按目录里的 thinkingLevelMap 合�
   ]);
 });
 
-test("目录的 thinkingLevelMap 按官方文档：GLM / K3 两两折且关不掉、DeepSeek 照官方兼容表（xhigh → high）且 off 真关、K2.6 只有开关、没档位的不填（2026-09-08 刷表）", async () => {
+test("目录的 thinkingLevelMap 按官方文档：GLM / K3 两两折且关不掉、DeepSeek 照官方兼容表（xhigh → high）且 off 真关、K3.1 Pro 与 K3 同档、没档位的不填（2026-12-24 刷表）", async () => {
   // 走真 provider 目录 + 假 fetch：证明的是「选了这档、请求体里是哪些参数」，不是端点真的接受它
   const reply = (): Response => new Response(sse([{ choices: [{ delta: { content: "ok" }, finish_reason: "stop" }] }]));
   const { fn, calls } = fakeFetch(reply);
@@ -382,7 +382,6 @@ test("目录的 thinkingLevelMap 按官方文档：GLM / K3 两两折且关不�
   type P = ReturnType<typeof kimiProvider>;
   const pick = (p: P, id: string): Model => p.getModels().find((m) => m.id === id)!;
   const OFF = { type: "disabled" };
-  const ON = { type: "enabled" };
   const cases: [P, string, ThinkingLevel, string | undefined, unknown][] = [
     [kimiProvider(opts), "kimi-k3", "xhigh", "max", undefined],
     [kimiProvider(opts), "kimi-k3", "minimal", "low", undefined],
@@ -392,9 +391,9 @@ test("目录的 thinkingLevelMap 按官方文档：GLM / K3 两两折且关不�
     [deepseekProvider(opts), "deepseek-v4-pro", "xhigh", "high", undefined], // 官方兼容表：xhigh → high，不是 max
     [deepseekProvider(opts), "deepseek-flash", "medium", "high", undefined],
     [deepseekProvider(opts), "deepseek-flash", "off", undefined, OFF], // off 真关
-    [kimiProvider(opts), "kimi-k2.7-code", "max", undefined, undefined], // 官方既没给深度也没给开关
-    [kimiProvider(opts), "kimi-k2.6", "off", undefined, OFF], // 只有开关
-    [kimiProvider(opts), "kimi-k2.6", "max", undefined, ON],
+    [kimiProvider(opts), "kimi-k3.1-pro", "medium", "high", undefined], // K3.1 Pro 与 K3 同一套档位
+    [kimiProvider(opts), "kimi-k3.1-pro-highspeed", "max", "max", undefined],
+    [kimiProvider(opts), "kimi-k3.1-pro", "off", undefined, undefined],
     [minimaxProvider(opts), "MiniMax-M3", "max", undefined, OFF], // params 里关着（2026-08-30 拍板），没有档位表
     // GPT-5.6 2026-12-07 起走 Responses 方言，档位表的请求体在 openai-responses.test.ts
   ];
@@ -1163,6 +1162,7 @@ test("408 → 可重试的 timeout；413 → 撞窗（应急压缩）；400 只�
     "This model's maximum context length is 131072 tokens. However, you requested 140000 tokens",
     '{"error":{"code":"1261","message":"Prompt exceeds max length"}}',
     "Your request exceeded model token limit: 262144 (requested: 300000)",
+    '{"error":{"type":"invalid_request_error","message":"Input token length too long"}}',
     "invalid params, context window exceeds limit",
     '{"error":{"code":"context_length_exceeded"}}',
   ]) {

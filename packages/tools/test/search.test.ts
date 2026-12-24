@@ -2,7 +2,7 @@
 // 以及 grep 的 ignore_case / output_mode。直接调工具对象（不经装配）。
 
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ModelTool, ToolExecutionContext } from "@echo-agent/core";
@@ -114,4 +114,34 @@ test("grep output_mode：content（缺省）/ files_with_matches / count", async
   expect(count.content).toBe("a.ts:2\nb.ts:1");
   const bad = await tool("grep").execute({ pattern: "hit", output_mode: "lines" }, ctx());
   expect(bad.isError).toBe(true);
+});
+
+test("glob 的 pattern、grep 的 glob 走不出起点：.. 与绝对路径当场拒并说明怎么写；点名的软链文件也不读；git 工作树内外、点名被忽略的目录都一样", async () => {
+  const outside = await mkdtemp(join(tmpdir(), "echo-outside-"));
+  try {
+    await writeFile(join(outside, "secret.txt"), "TOP-SECRET\n");
+    await put("src/a.txt", "inside\n");
+    await put("node_modules/pkg/i.txt", "x\n");
+    await symlink(join(outside, "secret.txt"), join(root, "link.txt"));
+    const up = `../${outside.split("/").at(-1)}/*`;
+    for (const git of [false, true]) {
+      if (git) gitInit(root);
+      for (const pattern of [up, `src/../${up}`, `${outside}/*`, "./../*"]) {
+        for (const path of [undefined, "node_modules"]) {
+          const at = path === undefined ? {} : { path };
+          const found = await tool("glob").execute({ pattern, ...at }, ctx());
+          expect([git, pattern, path, found.isError, found.content.includes("cannot leave it")]).toEqual([git, pattern, path, true, true]);
+          const read = await tool("grep").execute({ pattern: "SECRET", glob: pattern, ...at }, ctx());
+          expect([git, pattern, path, read.isError, read.content.includes("TOP-SECRET")]).toEqual([git, pattern, path, true, false]);
+        }
+      }
+      const linked = await tool("grep").execute({ pattern: "SECRET", glob: "link.txt" }, ctx());
+      expect([git, linked.content.includes("TOP-SECRET")]).toEqual([git, false]);
+      // 名字里带两个点的照常
+      await put("src/b..c.txt", "inside\n");
+      expect([git, (await tool("glob").execute({ pattern: "src/*..c.txt" }, ctx())).content]).toEqual([git, "src/b..c.txt"]);
+    }
+  } finally {
+    await rm(outside, { recursive: true, force: true });
+  }
 });

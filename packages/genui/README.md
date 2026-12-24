@@ -64,10 +64,11 @@ Send the user's own typed messages through `session.prompt(text)` so pending not
   components the block defines itself. HTML tags and unknown components are compile errors.
 - **State and logic.** `useState`, `useMemo`, ordinary JavaScript, and `format.number` /
   `currency` / `percent` / `date`.
-- **Back to the session.** `ui.send(text)` starts a turn as a user message; `ui.note(data)` is
+- **Back to the session.** `ui.send(text)` starts a turn as a user message, and only from an event
+  handler the user triggered (a call made while rendering does nothing); `ui.note(data)` is
   delivered as context with the user's next message; `ui.toolResult(id)` reads a real tool result
   from the transcript; `ui.openUrl(url)` asks the renderer to open an https link after the user
-  confirms; `ui.call(name, input)` calls a capability the renderer registered.
+  confirms, also only from an event handler; `ui.call(name, input)` calls a capability the renderer registered.
 - **Nothing else.** No `fetch`, timers, `require`, `process`, DOM, or `Intl`. Each block runs in its
   own QuickJS context with a memory limit (16 MB), a per-call deadline (50 ms) and a node limit
   (500) by default. A block that fails to compile or exceeds a limit shows one fallback line; the

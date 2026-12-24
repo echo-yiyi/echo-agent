@@ -29,6 +29,7 @@ import { deepFreezePlain, INVALID_VERDICT, normalizeVerdict } from "../permissio
 import type { PermissionVerdict } from "../permission/types.ts";
 import type { AgentMessage, AssistantMessage, ToolResultMessage, ToolUseBlock } from "../messages.ts";
 import { emptyAssistant, finalizeError } from "../event-stream.ts";
+import { usableToolImages } from "../image.ts";
 import { defaultConvertToLlm, toolResultMessage, toolUsesFromMessage } from "../messages.ts";
 import { isModelVisible, toolSchemas, type AgentTool, type AgentToolResult, type McpTool, type ModelTool } from "../tools/types.ts";
 import { exceedsInline, spillOversized, TOOL_OUTPUT_INLINE_TOKENS, TOOL_OUTPUT_READ } from "../tools/output.ts";
@@ -798,17 +799,20 @@ async function runOneTool(
   }
   // hook 改写出来的结果同样验形。写坏的（null、content 不是字符串）当这条 hook 没说话、用工具自己的那份：
   // postToolUse 是 fail-open，一条写坏的 patch 不能打死这个 run，更不能进 transcript
-  const finalResult = toolResultProblem(post.event.result) === null ? post.event.result : result;
+  const accepted = toolResultProblem(post.event.result) === null ? post.event.result : result;
   // 每次调用只交一个决定，先看结果怎么样了：改了且合法是改写；改了但写坏、退回工具自己那份是降级；
   // 没改但有 hook 出错（当它没说话）也是降级；都没有才是放行。出错的 hook 在 attrs / note 里
   if (post.event.result !== result) {
-    const patched = finalResult !== result;
+    const patched = accepted !== result;
     probe({ kind: "decision", decision: decide({ point: TOOL_POST_TOOL_USE, outcome: patched ? "rewrite" : "degrade", reason: patched ? "patched" : "bad_patch", by: "hook", attrs: postAttrs, links: subject.links, ...(postFailed !== null ? { note: postFailed.note } : {}) }) }, turnId);
   } else if (postFailed !== null) {
     probe({ kind: "decision", decision: decide({ point: TOOL_POST_TOOL_USE, outcome: "degrade", reason: "hook_failed", by: "hook", attrs: postAttrs, links: subject.links, note: postFailed.note }) }, turnId);
   } else {
     probe({ kind: "decision", decision: decide({ point: TOOL_POST_TOOL_USE, outcome: "pass", ...subject }) }, turnId);
   }
+
+  // 图片入账前再验一遍（`usableToolImages`）：hook 也能改写图片，所以排在它之后
+  const finalResult = withUsableImages(accepted);
 
   // 超不超上限只判这一次：探针的 `spilled` 与下面的外存用同一个结果（2026-12-02，不为观测多数一遍字）
   const save = config.saveToolOutput;
@@ -826,6 +830,18 @@ async function runOneTool(
     recorded.metadata as Record<string, unknown> | null,
     recorded.images,
   );
+}
+
+/** 去掉不能用的图片、把去掉的原因接在正文后面。没有图就原样返回。 */
+function withUsableImages(result: AgentToolResult): AgentToolResult {
+  if (result.images === undefined || result.images.length === 0) return result;
+  const { images, dropped } = usableToolImages(result.images);
+  const { images: _all, ...rest } = result;
+  return {
+    ...rest,
+    content: [result.content, ...dropped].filter((s) => s !== "").join("\n"),
+    ...(images.length > 0 ? { images } : {}),
+  };
 }
 
 /**

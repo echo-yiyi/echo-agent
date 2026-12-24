@@ -22,7 +22,7 @@ printf 'Introduce yourself in one sentence.\n' |
   MOONSHOT_API_KEY=sk-... echo-agent
 ```
 
-不想安装的话可以直接 `bunx echo-agent`。只要 `PATH` 里有 Bun，`npm install -g echo-agent` 也能用：可执行文件是带 `#!/usr/bin/env bun` shebang 的 TypeScript。
+不想安装的话可以直接 `bunx echo-agent`。只要 `PATH` 里有 Bun，`npm install -g echo-agent` 也能用：可执行文件是带 Bun shebang 的 TypeScript。shebang 关掉了 Bun 自己对当前目录 `.env` 与 `bunfig.toml` 的加载，所以在一个仓库里启动它，本身不会执行那个仓库的代码、也不会采用那个仓库的设置；凭据放在环境变量或 `$ECHO_HOME/credentials.json` 里，不要放在项目的 `.env` 里。`env` 没有 `-S` 选项的地方（BusyBox，比如 Alpine），用 `bun --no-env-file --config=/dev/null <echo-agent.ts 的路径>` 启动。
 
 每一段会话就是一个独立的状态根：`$ECHO_HOME/sessions/<session-id>`；未设置 `ECHO_HOME` 时是 `~/.echo/sessions/<session-id>`。它的对话账本、inbox、任务清单、闹钟与锁都在那儿，所以两段会话可以并排跑、不抢同一把锁。记忆与技能是跨会话共享的，放在上一层的 `$ECHO_HOME`。用 `--state-dir <path>` 可以把会话目录挪到别处。
 
@@ -83,11 +83,11 @@ MiniMax adapter 目前有 fixture 覆盖，但还没有用真实服务验证。`
 
 ## 看一次 run 做了什么
 
-每次 run 都会把自己以文档的形式记进会话状态根下的 `observability/`：run 的起止、回应 / 轮 / 尝试的嵌套、每一次模型生成与工具调用，以及它们背后的能力事实（记忆、任务、闹钟、收件）。记多少由 `--observe <档>` 决定。除非产品调用 `expireObservations()`，否则一条都不删；`echo-agent` 没有调用。
+每次 run 都会把自己以文档的形式记进会话状态根下的 `observability/`：run 的起止、回应 / 轮 / 尝试的嵌套、每一次模型生成与工具调用，以及它们背后的能力事实（记忆、任务、闹钟、收件）。记多少由 `--observe <档>` 决定。`echo-agent` 与 `echo-coding` 每次启动都会删掉所有会话里超过 30 天的记录；想留得更久就先复制出来。runtime 本身不删任何东西，除非你调用 `expireObservations()`。
 
 | 档位 | 落盘的内容 |
 |---|---|
-| `off` | 什么都不记 |
+| `off` | 只记这次 run 发生过：起止、怎么结束的、用什么装配的 |
 | `metadata`（缺省） | 只有形状与计数——不含模型文本、工具参数与结果 |
 | `content` | 在上面之外，再加模型文本、思考、工具参数与结果，**明文写在盘上** |
 
@@ -102,7 +102,7 @@ echo-agent observe serve         # local read-only panel, Ctrl+C to stop
 
 `observe serve` 会开一个面板，在 agent 跑着的时候轮询数据库。不给 `--session <id>` 时每个子命令都覆盖全部会话，所以一个面板就能看整个集群。管道形态跑完会在 stderr 打一行 `[run] <run-id>`，那个 id 就是拿去 `observe show` 的。
 
-观测永远拦不住 run：数据库写不动时 run 照跑，结果里会如实报出来。记录格式、两条 lane、失败语义与尚未做的部分，详见 [`docs/design/observability.md`](docs/design/observability.md)。
+观测永远拦不住 run：记录写不进去时 run 照样完成，结果里不会提；用 `observe show <run-id>` 看某次 run 记没记下来。记录格式、两条 lane、失败语义与尚未做的部分，详见 [`docs/design/observability.md`](docs/design/observability.md)。
 
 ## 使用 runtime
 

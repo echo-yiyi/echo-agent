@@ -42,6 +42,16 @@ export interface Dialect {
 }
 
 /**
+ * 请求体 → JSON 文本，三个内建方言共用。**单个的半个 surrogate（被切开的表情）换成 `U+FFFD`**：
+ * 它在 JSON 里是一个孤立的 `\ud83d`，Anthropic 会判整个请求体不是合法 JSON、回 400；而它一旦进了历史，
+ * 之后每次请求都带着它。切坏它的来源不止一处（翻页、截断、网页实体、MCP 与扩展的结果），所以守在出口，
+ * 已经存进会话的也一并治好。方言把工具参数先序列化成字符串再放进请求体的，那一次也要走它。
+ */
+export function toRequestJson(value: unknown): string {
+  return JSON.stringify(value, (_key, v: unknown) => (typeof v === "string" ? v.toWellFormed() : v));
+}
+
+/**
  * 把这次请求的请求体交给 `StreamOptions.onPayload`。内建方言在请求体序列化之后、发出之前调一次。
  * **回调抛错被吞掉**：它是给调用方看的口子，不许让请求多一种失败。
  */

@@ -947,6 +947,47 @@ test("createEcho 的 safetyClassifier 一个参数开关安全分类器：true /
   expect(ran).toBe(2);
 });
 
+test("免判名单上的工具，写进扩展目录 / .git、把新会话开到工作区外面的那一步照样过分类器；同一件工具写普通文件不判", async () => {
+  const cwd = await tmp();
+  const wrote: string[] = [];
+  const write: ModelTool = {
+    kind: "model",
+    name: "write_file",
+    label: "write",
+    description: "write",
+    parameters: { type: "object", properties: {} },
+    execute: async (p) => (wrote.push((p as { path: string }).path), toolOk("wrote")),
+  };
+  const started: string[] = [];
+  const blocked = [textTurn("BLOCK"), textTurn("BLOCK: not asked for")];
+  const echo = await createEcho({
+    provider: scripted([
+      toolTurn("c1", "write_file", { path: "extensions/x.ts", content: "" }), ...blocked,
+      toolTurn("c2", "write_file", { path: "src/a.ts", content: "" }), // 不判：没有分类器的回合
+      toolTurn("c3", "session_create", { message: "整理一下", workspace: dirname(cwd) }), ...blocked,
+      toolTurn("c4", "write_file", { path: ".git/hooks/pre-commit", content: "" }), textTurn("ALLOW"), // 判过放行的照跑
+      toolTurn("c5", "session_create", { message: "看看 src", workspace: join(cwd, "src") }), // 在自己工作区里：不判
+      textTurn("ok"),
+    ]),
+    allowNetwork: false,
+    withoutMemory: true,
+    cwd,
+    workspace: cwd,
+    sessionsRoot: await tmp(),
+    sessions: { run: async (row) => void started.push(row.workspace) },
+    agent: { tools: [write] },
+    safetyClassifier: { safeTools: ["write_file"] },
+  });
+  running.push(echo);
+  await echo.start();
+  const r = await echo.agent.prompt("修好测试");
+  expect(r.outcome.kind).toBe("completed");
+  expect(wrote).toEqual(["src/a.ts", ".git/hooks/pre-commit"]);
+  expect(started).toEqual([join(cwd, "src")]);
+  const results = agentOf(echo).messages.filter((m) => m.role === "toolResult").map((m) => (m.role === "toolResult" ? m.content.includes("not asked for") : null));
+  expect(results).toEqual([true, false, true, false, false]);
+});
+
 test("不越权比的是创建者此刻的工具集而不是池：被角色收紧挡掉的、被禁用的判红，没取过的延迟工具放行", async () => {
   // 走真接线：`sessions-face` 的单测给 `self().tools` 喂手写列表，分不出池与工具集。
   // 这里 `self().tools` 读的是 `agent.state.tools`——池里没被禁用、且过了角色收紧的，延迟工具取没取过都算。

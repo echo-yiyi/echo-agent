@@ -48,13 +48,18 @@ test("免判名单：只读的、只动工作区文件的、后台作业的读�
   expect(SHELL_CLASSIFIER_NOTES).toContain('"sandbox": false runs outside the sandbox');
 });
 
-test("askOutsideSandbox：策略放行的 bash 带 sandbox: false 改问人；不带的、别的工具照放；策略自己说拒或问的不动", async () => {
+test("askOutsideSandbox：沙箱管不到的三种——bash 带 sandbox: false、extension_reload、点了 workspace 的 session_create——改问人；别的照放；策略自己说拒或问的不动", async () => {
   const open = askOutsideSandbox(policy("allow"));
   expect(await open.authorize(input("bash", { command: "ls" }))).toEqual({ kind: "allow" });
   expect(await open.authorize(input("bash", { command: "ls", sandbox: true }))).toEqual({ kind: "allow" });
   expect(await open.authorize(input("read_file", { sandbox: false }))).toEqual({ kind: "allow" });
   const escaped = await open.authorize(input("bash", { command: "npm i -g x", sandbox: false }));
   expect([escaped.kind, escaped.kind === "ask" && escaped.reason.includes("outside the sandbox")]).toEqual(["ask", true]);
+  const reload = await open.authorize(input("extension_reload", {}));
+  expect([reload.kind, reload.kind === "ask" && reload.reason.includes("outside the sandbox")]).toEqual(["ask", true]);
+  const elsewhere = await open.authorize(input("session_create", { message: "m", workspace: "/other" }));
+  expect([elsewhere.kind, elsewhere.kind === "ask" && elsewhere.reason.includes("Leave workspace out")]).toEqual(["ask", true]);
+  expect(await open.authorize(input("session_create", { message: "m" }))).toEqual({ kind: "allow" });
   // 拒的还是拒、问的还是原来那句问：不把策略自己的结论换掉
   expect(await askOutsideSandbox(policy("deny")).authorize(input("bash", { sandbox: false }))).toEqual({ kind: "deny", reason: "policy says deny" });
   expect(await askOutsideSandbox(policy("ask")).authorize(input("bash", { sandbox: false }))).toEqual({ kind: "ask", reason: "policy says ask" });

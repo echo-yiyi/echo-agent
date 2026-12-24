@@ -378,7 +378,7 @@ test("批中 abort，后面还有一批：起跑过的那批全员入账，没�
   expect(results[2]!.metadata).toEqual({ notExecuted: "aborted" });
 });
 
-test("批里一个调用没能交出结果（订阅者违约）：同批其余已执行的结果照样按序入账、再补抛；没入账的那个，投影说「可能跑过」而不是「没执行」", async () => {
+test("批里一个调用没能交出结果（emit 抛错）：同批其余已执行的结果照样按序入账、再补抛；没入账的那个，投影说「可能跑过」而不是「没执行」", async () => {
   const ran: string[] = [];
   const done = (name: string, ms: number): ModelTool =>
     tool(
@@ -395,9 +395,13 @@ test("批里一个调用没能交出结果（订阅者违约）：同批其余�
     streamFunction: scriptedStreamFn([toolsTurn([["A", "a"], ["B", "b"]]), textTurn("不该到")]),
     tools: [done("a", 5), done("b", 20)],
   });
-  agent.subscribe((e) => {
-    if (e.type === "tool_execution_end" && e.toolCallId === "A") throw new Error("subscriber bug");
-  });
+  // 订阅方抛的错在派发时就接住了；还会从 emit 抛出来的只剩落盘失败，这里让它在 A 的结束事件上坏一次
+  const inner = agent as unknown as { persist(e: { type: string; toolCallId?: string }): Promise<void> };
+  const original = inner.persist.bind(agent);
+  inner.persist = async (e) => {
+    if (e.type === "tool_execution_end" && e.toolCallId === "A") throw new Error("store bug");
+    return original(e);
+  };
   const r = await agent.prompt("go");
 
   expect(r.outcome.kind).toBe("error");

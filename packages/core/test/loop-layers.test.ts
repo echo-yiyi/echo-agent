@@ -353,7 +353,7 @@ test("要工具：第二个 turn 的 cause 是 tool_use，工具事件与 toolRe
   expect(end?.type === "reply_end" && end.turns).toBe(2);
 });
 
-test("tool_execution_update 的订阅者抛错：不成 unhandled rejection，turn 按 emit 违约关成失败、run 报 error（review 2026-09-07）", async () => {
+test("tool_execution_update 的订阅者抛错：不成 unhandled rejection，也不打断 run——工具结果照样入账、别的订阅者照收", async () => {
   const unhandled: unknown[] = [];
   const onUnhandled = (e: unknown): void => {
     unhandled.push(e);
@@ -364,15 +364,17 @@ test("tool_execution_update 的订阅者抛错：不成 unhandled rejection，tu
       ctx.onUpdate?.("half");
       return toolOk("ok");
     });
-    const agent = new Agent({ model: FAKE_MODEL, streamFunction: scriptedStreamFn([toolTurn("c1", "t", {}), textTurn("不该到")]), tools: [t] });
+    const agent = new Agent({ model: FAKE_MODEL, streamFunction: scriptedStreamFn([toolTurn("c1", "t", {}), textTurn("收尾")]), tools: [t] });
     agent.subscribe((e) => {
       if (e.type === "tool_execution_update") throw new Error("订阅者违约");
     });
     const events = collect(agent);
     const r = await agent.prompt("go");
     await new Promise((res) => setTimeout(res, 0));
-    expect(r.outcome.kind).toBe("error");
-    expect(validate(events)).toEqual([]); // 关门仍成对
+    expect(r.outcome.kind).toBe("completed");
+    expect(r.messages.some((m) => m.role === "toolResult" && m.content === "ok")).toBe(true);
+    expect(events.some((e) => e.type === "tool_execution_update")).toBe(true);
+    expect(validate(events)).toEqual([]);
     expect(unhandled).toEqual([]);
   } finally {
     process.off("unhandledRejection", onUnhandled);

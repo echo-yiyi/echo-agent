@@ -632,6 +632,11 @@ export class Agent {
   /** 见 `AgentOptions.safetyClassifier`。`null` = 没开。判拦计数跟着它，一个实例一份。 */
   private readonly safetyClassifier: SafetyClassifier | null;
   /**
+   * 名字在免判名单上的一步，要不要照样过安全分类器（`permission/review-anyway.ts`）。要看文件系统，所以由装配层
+   * （`createEcho`）接上；低层 `new Agent()` 没接 = 只看名单。
+   */
+  reviewAnyway?: (action: Readonly<{ toolName: string; params: unknown }>) => Promise<boolean>;
+  /**
    * 要在下一轮开头停下的 run → 停下的理由（`AgentLoopConfig.halt` 取走即删）。安全分类器判拦到上限、又没人可问时
    * 由 `permissionStage` 记下（2026-11-16）。
    */
@@ -1401,7 +1406,7 @@ export class Agent {
         probeAgent(this.agentProbeNow(), { kind: "input_accepted", inputId: result.inputId, channel: "steer", runId: result.runId, turnId: result.turnId });
       }
       probeAgent(this.agentProbeNow(), { kind: "queue_updated", queue: "steering", size: this.intake.steeringSize });
-      void this.emit({ type: "queue_update", queue: "steering", size: this.intake.steeringSize });
+      this.emitDetached({ type: "queue_update", queue: "steering", size: this.intake.steeringSize });
     } else this.noteIntakeRefused("steer", result.reason);
     return result;
   }
@@ -1427,7 +1432,7 @@ export class Agent {
         probeAgent(this.agentProbeNow(), { kind: "input_accepted", inputId: result.inputId, channel: "followUp", runId: result.runId });
       }
       probeAgent(this.agentProbeNow(), { kind: "queue_updated", queue: "followUp", size: this.intake.followUpSize });
-      void this.emit({ type: "queue_update", queue: "followUp", size: this.intake.followUpSize });
+      this.emitDetached({ type: "queue_update", queue: "followUp", size: this.intake.followUpSize });
     } else this.noteIntakeRefused("followUp", result.reason);
     return result;
   }
@@ -1500,7 +1505,7 @@ export class Agent {
     const result = await tracked;
     if (result.kind === "accepted" && !result.deduplicated) {
       probeAgent(this.agentProbeNow(), { kind: "queue_updated", queue: "inbox", size: this.inbox.pendingCount });
-      void this.emit({ type: "queue_update", queue: "inbox", size: this.inbox.pendingCount });
+      this.emitDetached({ type: "queue_update", queue: "inbox", size: this.inbox.pendingCount });
       if (this.autoConsumeInbox && this.activeRun === undefined) void this.consumeInbox();
     }
     return result;
@@ -4408,8 +4413,13 @@ export class Agent {
         const policyInput = Object.freeze({ ...input, userIntent: this.userIntent(), askModel: (r: { system: string; prompt: string }) => this.askModel(binding, r) });
         // 先验形再看 kind：策略返回 null/"bogus" 时，这里要给出「非法裁决」而不是 TypeError
         let verdict = normalizeVerdict(await policy.authorize(policyInput));
-        // 安全分类器排在策略之后：策略拒或问照它的；放行的、又不在免判名单上的，再判一次（扩展换了策略也照样判）
-        if (verdict.kind === "allow" && this.safetyClassifier?.covers(input.toolName) === true) {
+        // 安全分类器排在策略之后：策略拒或问照它的；放行的、又不在免判名单上的，再判一次（扩展换了策略也照样判）。
+        // 名单只看工具名，写进扩展目录之类要看参数才知道的那几步，名字在名单上也判（`permission/review-anyway.ts`）
+        if (
+          verdict.kind === "allow" &&
+          this.safetyClassifier !== null &&
+          (this.safetyClassifier.covers(input.toolName) || (await this.reviewAnyway?.(input)) === true)
+        ) {
           const judged = await this.safetyClassifier.judge(policyInput);
           verdict = normalizeVerdict(judged.verdict);
           // 分类器判拦：拒绝的分类标成 safety_classifier（观测用，给模型的话不变）
@@ -4494,7 +4504,7 @@ export class Agent {
 
   /**
    * 同步调用点（setter、run 开合、集合回调）发事件用：归约在 `processEvents()` 的第一个 await 之前就做完，
-   * 所以状态照样当场生效；订阅方或落盘抛的错记成诊断，不成 unhandled rejection、也不打断调用方。
+   * 所以状态照样当场生效；落盘抛的错记成诊断，不成 unhandled rejection、也不打断调用方（订阅方抛的在派发时就接住了）。
    */
   private emitDetached(event: AgentEventInput): void {
     this.processEvents(event).catch((e: unknown) => this.reportDiagnostic({ code: "event_delivery_failed", message: errText(e) }));
@@ -4699,10 +4709,24 @@ export class Agent {
     // 观测**不在这条链上**：AgentEvent 是给壳的事件协议，观测的事实由各执行节点上的探针记（`loop/observe.ts`）
     await this.persist(input);
 
+    // 订阅方抛的错归它自己：记一条诊断，接着给下一个。它往已经断开的客户端里写而抛错时，正在跑的活、
+    // 工具已经做完的事、排队的消息都不该跟着没。落盘失败不一样（上面那一行）：那是账本没记上，照抛。
     const signal = this.activeRun?.abortController.signal ?? new AbortController().signal;
     for (const listener of this.listeners) {
-      await listener(event, signal);
+      try {
+        await listener(event, signal);
+      } catch (e) {
+        this.noteListenerFailure(listener, event.type, e);
+      }
     }
+  }
+
+  /** 每个订阅方每个 run 只记第一次：坏掉的订阅方每个事件都抛，一个 run 有成百上千个事件。 */
+  private readonly listenerFailedIn = new WeakMap<AgentListener, string | null>();
+  private noteListenerFailure(listener: AgentListener, eventType: string, e: unknown): void {
+    if (this.listenerFailedIn.has(listener) && this.listenerFailedIn.get(listener) === this.currentRunId) return;
+    this.listenerFailedIn.set(listener, this.currentRunId);
+    this.reportDiagnostic({ code: "event_delivery_failed", message: `订阅方处理 ${eventType} 时抛错：${errText(e)}` });
   }
 
   /* ───────────── canonical writer 接线（Host-internal） ───────────── */
@@ -4925,18 +4949,18 @@ export class Agent {
         probeAgent(this.agentProbeNow(), { kind: "input_returned", channel, reason: when, ...(inputId !== undefined ? { inputId } : {}) });
       }
     }
-    void this.emit({ type: "input_returned", messages: returned, reason: when });
+    this.emitDetached({ type: "input_returned", messages: returned, reason: when });
     this.reportDiagnostic({
       code: "queue_returned",
       message: `${when}：收下了但没来得及处理的消息已交还——steer ${left.steers.length} 条 / followUp ${left.followUps.length} 条（run 已关门，不会转入下一个 run）`,
     });
     if (left.steers.length > 0) {
       probeAgent(this.agentProbeNow(), { kind: "queue_updated", queue: "steering", size: 0 });
-      void this.emit({ type: "queue_update", queue: "steering", size: 0 });
+      this.emitDetached({ type: "queue_update", queue: "steering", size: 0 });
     }
     if (left.followUps.length > 0) {
       probeAgent(this.agentProbeNow(), { kind: "queue_updated", queue: "followUp", size: 0 });
-      void this.emit({ type: "queue_update", queue: "followUp", size: 0 });
+      this.emitDetached({ type: "queue_update", queue: "followUp", size: 0 });
     }
   }
 
