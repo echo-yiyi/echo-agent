@@ -34,7 +34,7 @@ core 有两个方言：OpenAI 兼容（`chat/completions`）与 Anthropic Messag
 
 ## Non-Goals
 
-- 不改 `Message` / `ContentBlock` / `Usage` 的形状：推理条目借 `signature` 存，推理 token 不单列。
+- 不改 `Message` / `ContentBlock` / `Usage` 的形状：推理条目借 `signature` 存，推理 token 不单列。（2026-12-24 起 `TextBlock` 多了 `phase`，见 [中途说明与最终回答](2026-12-24-commentary-phase.md)。）
 - 不用 `store: true` / `previous_response_id`，不做服务端压缩：压缩仍是本仓自己的管线。
 - 不发 `prompt_cache_key`，不发服务端工具（web search、code interpreter 等）。
 - 不处理 Azure 的差异（例如密文只在 `response.completed` 里补发）。

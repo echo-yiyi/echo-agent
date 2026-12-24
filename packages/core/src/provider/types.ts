@@ -25,6 +25,11 @@ export type ModelCost = {
 export type ModelCapabilities = {
   /** 有无思考通道——消费端据此判断 thinking 块缺席是正常还是异常。 */
   reasoning?: boolean;
+  /**
+   * 能不能单独交出工具调用之间的进度说明（Claude 的 `thinking.display: "updates"`）。是 `true`，anthropic 方言就要它、
+   * 记成 `phase: "commentary"` 的正文，推理摘要不再返回；不是，照旧要推理摘要。不支持的型号填了会被端点拒掉。
+   */
+  progressUpdates?: boolean;
   /** 收不收 image 块。目录信息；方言据此本地拒绝（openai 方言：不是 true 就不发 image_url，直接抛）。 */
   vision?: boolean;
   /** **承重字段**：压缩预算的根。 */

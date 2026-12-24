@@ -11,7 +11,7 @@
 import { agentError, classifyUnknown, type AgentError } from "../errors.ts";
 import { emptyAssistant, withPartial } from "../event-stream.ts";
 import type { ProviderEvent, StreamItem } from "../events.ts";
-import type { AssistantMessage, Context, ContentBlock, ToolUseBlock } from "../messages.ts";
+import type { AssistantMessage, Context, ContentBlock, TextPhase, ToolUseBlock } from "../messages.ts";
 import { lazyStream } from "./lazy.ts";
 import type { Model, ProviderStreams, StreamOptions } from "./types.ts";
 
@@ -117,7 +117,7 @@ async function* pump(dialect: Dialect, model: Model, context: Context, options: 
  */
 class MessageAccumulator {
   private blocks: ContentBlock[] = [];
-  private open: { kind: "text" | "thinking" | "toolcall"; buf: string; id?: string; name?: string } | null = null;
+  private open: { kind: "text" | "thinking" | "toolcall"; buf: string; id?: string; name?: string; phase?: TextPhase } | null = null;
   private warnings: ProviderEvent[] = [];
 
   constructor(private readonly model: Model) {}
@@ -125,7 +125,7 @@ class MessageAccumulator {
   apply(ev: ProviderEvent): AssistantMessage {
     switch (ev.type) {
       case "text_start":
-        this.open = { kind: "text", buf: "" };
+        this.open = { kind: "text", buf: "", ...(ev.phase !== undefined ? { phase: ev.phase } : {}) };
         break;
       case "thinking_start":
         this.open = { kind: "thinking", buf: "" };
@@ -149,6 +149,9 @@ class MessageAccumulator {
         this.seal({ ...(ev.signature !== undefined ? { signature: ev.signature } : {}), ...(ev.redacted === true ? { redacted: true } : {}) });
         break;
       case "text_end":
+        if (ev.phase !== undefined && this.open?.kind === "text") this.open.phase = ev.phase; // 收尾时才给、或改过的，以它为准
+        this.seal();
+        break;
       case "toolcall_end":
         this.seal();
         break;
@@ -179,7 +182,7 @@ class MessageAccumulator {
       return;
     }
     if (open.kind === "text") {
-      if (open.buf.length > 0) this.blocks.push({ type: "text", text: open.buf });
+      if (open.buf.length > 0) this.blocks.push(textBlock(open));
       return;
     }
     const parsed = parseArgs(open.buf);
@@ -216,7 +219,7 @@ class MessageAccumulator {
     // 最终恢复出的失败消息是 `content: []`，与「失败轮保留已流出的 partial」直接冲突
     //（review 三轮 P1 实测）。thinking 尤其不能丢——它往往是失败前唯一的产出。
     if (this.open !== null && this.open.buf.length > 0) {
-      if (this.open.kind === "text") content.push({ type: "text", text: this.open.buf });
+      if (this.open.kind === "text") content.push(textBlock(this.open));
       // 还没收口 → 签名尚未到达（它随 `thinking_end` 来）。**不编一个签名**：
       // 没有签名的 thinking 块回放时会被降级处理，那是对的——半截思考本就不该当可回放数据用。
       else if (this.open.kind === "thinking") content.push(this.thinkingBlock(this.open.buf, {}));
@@ -236,6 +239,10 @@ class MessageAccumulator {
     this.warnings = [];
     return w;
   }
+}
+
+function textBlock(open: { buf: string; phase?: TextPhase }): ContentBlock {
+  return { type: "text", text: open.buf, ...(open.phase !== undefined ? { phase: open.phase } : {}) };
 }
 
 function parseArgs(raw: string): Record<string, unknown> | null {

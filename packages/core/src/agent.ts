@@ -57,7 +57,7 @@ import type { PermissionAnswer, PermissionAnswerResult, PermissionPolicy, Permis
 import { AgentPolicySlots, type AgentPolicyValues } from "./policies.ts";
 import { QuestionLedger } from "./question/ledger.ts";
 import type { QuestionAnswer, QuestionAnswerResult, QuestionAsk, QuestionPolicy, QuestionSettlement } from "./question/types.ts";
-import { defaultConvertToLlm, userMessage, type AgentMessage, type ContentBlock, type ConvertToLlm, type ImageBlock, type ToolCallRef, type Usage, environmentMessage } from "./messages.ts";
+import { defaultConvertToLlm, textWithoutCommentary, userMessage, type AgentMessage, type ContentBlock, type ConvertToLlm, type ImageBlock, type ToolCallRef, type Usage, environmentMessage } from "./messages.ts";
 import { DEFAULT_RETRY_POLICY, type RetryPolicy } from "./provider/dialect.ts";
 import type { Model, StreamFn, ThinkingLevel } from "./provider/types.ts";
 import { abortedOutcome, runAgentLoop, runAgentLoopContinue } from "./loop/run-loop.ts";
@@ -5089,7 +5089,10 @@ function subagentOutcome(result: LoopResult, receipts: readonly Receipt[]): Suba
   if (result.outcome.kind === "error") return { kind: "error", message: result.outcome.error.message, receipts };
   const assistant = result.messages.filter((m) => m.role === "assistant");
   const last = assistant[assistant.length - 1];
-  return { kind: "completed", text: last === undefined ? "" : textOf(last).trim(), assistantMessages: assistant.length, receipts };
+  const text = last === undefined ? "" : textWithoutCommentary(last).trim();
+  // 只报了进度就停了：不拿进度冒充结论，单独交回去，由工具写明
+  const commentary = last === undefined || text !== "" ? "" : textOf(last).trim();
+  return { kind: "completed", text, ...(commentary !== "" ? { commentary } : {}), assistantMessages: assistant.length, receipts };
 }
 
 /** 后台子 agent 的收尾通知：回执已经逐条投过，这里只报终态与条数；没交过回执才带末条正文。 */

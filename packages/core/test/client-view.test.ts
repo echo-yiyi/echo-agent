@@ -101,6 +101,27 @@ test("provider 的回放数据不出门：快照与事件里都没有 signature 
   sent.forEach(assertSerializable);
 });
 
+test("Claude 的进度说明是带签名的正文块：签名与来源不出门，文字与 phase 照留", async () => {
+  const origin = { provider: "fake", api: "fake", model: "only" };
+  const turn: ScriptedTurn = [
+    { type: "start" },
+    { type: "text_start", phase: "commentary" },
+    { type: "text_delta", text: "先查日志" },
+    { type: "text_end" },
+    { type: "done", message: { role: "assistant", content: [{ type: "text", text: "先查日志", phase: "commentary", signature: "sig-P", origin }], stopReason: "end_turn", usage: null } },
+  ];
+  const agent = new Agent({ model: FAKE_MODEL, streamFunction: scriptedStreamFn([turn]), tools: [] });
+  const raw: AgentEvent[] = [];
+  agent.subscribe((e) => void raw.push(e));
+  await agent.prompt("go");
+  expect(deepFind(raw, "signature")).toBe(true); // 对照组：原始那份确实带着
+  const sent = raw.map(clientEvent);
+  const snap = clientSnapshot(agentRuntimeOf(agent));
+  for (const out of [sent, snap]) for (const key of ["signature", "origin"]) expect(deepFind(out, key)).toBe(false);
+  expect(snap.state.messages.at(-1)).toMatchObject({ content: [{ type: "text", text: "先查日志", phase: "commentary" }] });
+  expect(sent.find((e) => e.type === "message_update" && e.delta.type === "text_start")).toMatchObject({ delta: { type: "text_start", phase: "commentary" } });
+});
+
 test("带消息的事件一支不漏：穷举表说要洗的，洗完都没有签名", async () => {
   const agent = new Agent({ model: FAKE_MODEL, streamFunction: scriptedStreamFn([THINKING_TURN]), tools: [echoTool()] });
   const raw: AgentEvent[] = [];

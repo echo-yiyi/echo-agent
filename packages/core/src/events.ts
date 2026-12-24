@@ -17,7 +17,7 @@
 
 import type { AgentError } from "./errors.ts";
 import type { QuestionOption } from "./question/types.ts";
-import type { AgentMessage, AssistantMessage, ToolResultMessage, Usage } from "./messages.ts";
+import type { AgentMessage, AssistantMessage, TextPhase, ToolResultMessage, Usage } from "./messages.ts";
 import type { AgentToolResult } from "./tools/types.ts";
 import type { CompactionReason, CompactionState } from "./compaction/types.ts";
 import type { AttemptResult, ReplySource, TurnCause } from "./loop/types.ts";
@@ -34,9 +34,13 @@ import type { Model, ThinkingLevel } from "./provider/types.ts";
  */
 export type ProviderEvent =
   | { type: "start" }
-  | { type: "text_start" }
+  /**
+   * `phase`：厂商说这一段是中途说明还是最终回答。缺席 = 厂商没给（或还没给）。
+   * `text_end` 上的只在开头没给、或收尾时厂商改了才带，以它为准。定稿里的在 `TextBlock.phase`。
+   */
+  | { type: "text_start"; phase?: TextPhase }
   | { type: "text_delta"; text: string }
-  | { type: "text_end" }
+  | { type: "text_end"; phase?: TextPhase }
   | { type: "thinking_start" }
   | { type: "thinking_delta"; text: string }
   /**
@@ -203,6 +207,7 @@ export type LifecycleEvent =
       message: string;
     }
   /* 收尾与上下文 */
+  /** `finalText`：最后一条回复的正文，不含标了 `commentary` 的中途说明。 */
   | { type: "stop"; iteration: number; finalText: string }
   | { type: "contextBeforeBuild"; messages: AgentMessage[] }
   | { type: "preCompact"; reason: CompactionReason }

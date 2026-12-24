@@ -94,6 +94,67 @@ test("纯文本流：块三拍 + done 定稿；input_tokens 原样是整个输�
   expect(doneOf(await collect(dialect(none.fn).request(SOL, CTX, {}))).usage).toBeNull();
 });
 
+const phased = (phase: string | null, text?: string) => ({ ...message(text), phase });
+
+test("phase：一条响应里先中途说明、后最终回答，两段的 text_start 与定稿块各带各的标记；没给的没有这个字段", async () => {
+  const { fn } = fakeFetch(() =>
+    new Response(
+      sse([
+        created,
+        added(0, phased("commentary")), textDelta(0, "先查日志"), itemDone(0, phased("commentary", "先查日志")),
+        added(1, phased("final_answer")), textDelta(1, "是配置错了"), itemDone(1, phased("final_answer", "是配置错了")),
+        added(2, message()), textDelta(2, "没标"), itemDone(2, message("没标")),
+        completed(),
+      ]),
+    ),
+  );
+  const events = await collect(dialect(fn).request(SOL, CTX, {}));
+  expect(events.slice(1, -1)).toEqual([
+    { type: "text_start", phase: "commentary" }, { type: "text_delta", text: "先查日志" }, { type: "text_end" },
+    { type: "text_start", phase: "final_answer" }, { type: "text_delta", text: "是配置错了" }, { type: "text_end" },
+    { type: "text_start" }, { type: "text_delta", text: "没标" }, { type: "text_end" },
+  ]);
+  expect(doneOf(events).content).toEqual([
+    { type: "text", text: "先查日志", phase: "commentary" },
+    { type: "text", text: "是配置错了", phase: "final_answer" },
+    { type: "text", text: "没标" },
+  ]);
+});
+
+test("phase 以 done 为准：开头没给或改了的，在 text_end 上带出来，壳的 partial 跟着改；done 里没有就留着开头那个；不认识的值当没给", async () => {
+  const one = async (first: string | null, last: string | null) => {
+    const { fn } = fakeFetch(() => new Response(sse([created, added(0, phased(first)), textDelta(0, "嗯"), itemDone(0, phased(last, "嗯")), completed()])));
+    const shell = createProviderStreams(dialect(fn));
+    const items: { type: string; phase?: string; partial: AssistantMessage }[] = [];
+    for await (const item of shell.stream(SOL, CTX, {}) as AsyncIterable<{ type: string; phase?: string; partial: AssistantMessage }>) items.push(item);
+    const end = items.find((i) => i.type === "text_end")!;
+    const done = items.at(-1) as unknown as { message: AssistantMessage };
+    expect(end.partial.content).toEqual(done.message.content);
+    return { start: items.find((i) => i.type === "text_start")!.phase, end: end.phase, block: (done.message.content[0] as { phase?: string }).phase };
+  };
+  expect(await one(null, "final_answer")).toEqual({ start: undefined, end: "final_answer", block: "final_answer" });
+  expect(await one("commentary", "final_answer")).toEqual({ start: "commentary", end: "final_answer", block: "final_answer" });
+  expect(await one("commentary", null)).toEqual({ start: "commentary", end: undefined, block: "commentary" });
+  expect(await one("planning", "planning")).toEqual({ start: undefined, end: undefined, block: undefined });
+});
+
+test("phase 带回去：assistant 条目原样带，没标的不带这个字段，user 条目从来不带", async () => {
+  const { fn, calls } = fakeFetch(okSse);
+  const messages: ProviderMessage[] = [
+    ...CTX.messages,
+    { role: "assistant", content: [{ type: "text", text: "先查日志", phase: "commentary" }, { type: "text", text: "是配置错了", phase: "final_answer" }, { type: "text", text: "没标" }] },
+    { role: "user", content: [{ type: "text", text: "继续" }] },
+  ];
+  await collect(dialect(fn).request(SOL, { ...CTX, messages }, {}));
+  expect(calls[0]!.body.input).toEqual([
+    { role: "user", content: [{ type: "input_text", text: "你好" }] },
+    { role: "assistant", content: "先查日志", phase: "commentary" },
+    { role: "assistant", content: "是配置错了", phase: "final_answer" },
+    { role: "assistant", content: "没标" },
+    { role: "user", content: [{ type: "input_text", text: "继续" }] },
+  ]);
+});
+
 test("推理摘要：分段的摘要以空行隔开，推理条目（id、摘要、密文）存进签名、盖来源；没流出摘要的用 done 里的补上；没有密文的只留字不存签名", async () => {
   const { fn } = fakeFetch(() =>
     new Response(

@@ -7,7 +7,7 @@
 // 之后要长的 TUI / UI 传自己的可迭代对象进来即可，Runner 不需要认识它们，
 // 也不需要一张「输入源注册表」。
 
-import type { Echo } from "@echo-agent/core";
+import { textFromMessage, type Echo } from "@echo-agent/core";
 
 /** 输出口。只要 `write`——`process.stdout` 与测试里的数组收集器都满足。 */
 export type Sink = { write(text: string): void };
@@ -62,13 +62,24 @@ export async function run(opts: RunOptions): Promise<number> {
   // 于是 Runner 只打出一个换行——正文整段丢掉（2026-08-24 review 第 3 条实测 `out:"\n"`）。
   // 记一下这条 assistant 消息有没有流式输出过；没有就在 `message_end` 从定稿里补打。
   let streamedThisMessage = false;
+  // 中途说明与它后面的正文隔一个空行，否则两段话粘成一句（与 `textFromMessage` 同一个排法）
+  let inCommentary = false;
+  let afterCommentary = false;
   const unsubscribe = agent.subscribe((e) => {
-    if (e.type === "message_update" && e.delta.type === "text_delta") {
+    if (e.type === "message_update" && e.delta.type === "text_start") {
+      inCommentary = e.delta.phase === "commentary";
+    } else if (e.type === "message_update" && e.delta.type === "text_end") {
+      if (e.delta.phase !== undefined) inCommentary = e.delta.phase === "commentary";
+      afterCommentary = inCommentary;
+    } else if (e.type === "message_update" && e.delta.type === "text_delta") {
+      if (afterCommentary) out.write("\n\n");
+      afterCommentary = false;
       streamedThisMessage = true;
       out.write(e.delta.text);
     } else if (e.type === "message_end" && e.message.role === "assistant") {
-      if (!streamedThisMessage) out.write(textOf(e.message.content));
+      if (!streamedThisMessage) out.write(textFromMessage(e.message));
       streamedThisMessage = false;
+      afterCommentary = false;
       out.write("\n");
     } else if (e.type === "tool_execution_start") {
       err.write(`[工具] ${e.toolName}\n`);
@@ -117,14 +128,4 @@ const PENDING_POLL_MS = 100;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-/** 定稿消息里的纯文本。线上形状里 content 可能是字符串或块数组。 */
-function textOf(content: unknown): string {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  return content
-    .filter((b): b is { type: "text"; text: string } => typeof b === "object" && b !== null && (b as { type?: unknown }).type === "text")
-    .map((b) => b.text)
-    .join("");
 }

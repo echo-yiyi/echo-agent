@@ -11,7 +11,27 @@ import { neutralizeClosingTag } from "./prompt/sanitize.ts";
 
 /* ─────────────────────────── 内容块 ─────────────────────────── */
 
-export type TextBlock = { type: "text"; text: string };
+/** 正文是「干活途中的说明」还是「最终回答」。值照 OpenAI Responses 的 `phase`；Claude 的进度更新记成 `commentary`。 */
+export type TextPhase = "commentary" | "final_answer";
+
+/** 不透明回放数据的来源：同 provider + 同 api + 同 model 才带回去（见 `ThinkingBlock.origin`）。 */
+export type BlockOrigin = { provider: string; api: string; model: string };
+
+export type TextBlock = {
+  type: "text";
+  text: string;
+  /**
+   * 厂商给的标记，方言原样记下。**缺席 = 厂商没给**，不代表是哪一种：Chat Completions 各家都不给，Echo 也不推断
+   * （docs/decisions/implemented/2026-12-24-commentary-phase.md）。
+   */
+  phase?: TextPhase;
+  /**
+   * 只有 Claude 的进度说明带这两样：它在线上是一个带签名的 thinking 块，带回同一个模型时要还原成原样。
+   * 含义与 `ThinkingBlock` 的同名字段相同。
+   */
+  signature?: string;
+  origin?: BlockOrigin;
+};
 export type ImageBlock = { type: "image"; mimeType: string; data: string };
 export type ToolUseBlock = { type: "tool_use"; id: string; name: string; input: unknown };
 
@@ -45,7 +65,7 @@ export type ThinkingBlock = {
   /** 被安全过滤器抹掉的思考：正文没有，但 `signature` 仍要原样带回，否则多轮续不上。 */
   redacted?: boolean;
   /** 这段思考是谁产的。缺省（老会话、或方言没标）时按**跨源**处理——保守，不冒回放的险。 */
-  origin?: { provider: string; api: string; model: string };
+  origin?: BlockOrigin;
 };
 
 /** AgentMessage 里能出现的块。tool_result **不在**这里——它在 v2 里是一等消息角色。 */
@@ -239,12 +259,36 @@ export function toolResultMessage(
 
 /* ───────────────────────── 读取助手 ───────────────────────── */
 
-export function textFromMessage(m: AgentMessage): string {
-  if (!("content" in m) || !Array.isArray(m.content)) return "";
-  return (m.content as ContentBlock[])
-    .filter((b): b is TextBlock => b.type === "text")
+/**
+ * 一条消息的整段正文，给人看的：中途说明也在内，它与后面的正文之间隔一个空行——它们是两段话，直接相接会粘成一句，
+ * 后面若以代码围栏开头还会因为不在行首而认不出来。其余相邻的正文块直接相接：那可能是同一句话被思考打断成了两块。
+ */
+export function textFromMessage(m: AgentMessage | AssistantMessage): string {
+  let out = "";
+  let afterCommentary = false;
+  for (const b of textBlocksOf(m)) {
+    if (b.text === "") continue;
+    if (afterCommentary) out += "\n\n";
+    out += b.text;
+    afterCommentary = b.phase === "commentary";
+  }
+  return out;
+}
+
+/**
+ * 去掉标了 `commentary` 的块，剩下的正文；一段都不剩就是 `""`（模型只说了进度就停了）。
+ * 没有标记的家返回整段正文。**不等于「最终回答」**：没标记的正文是不是最终回答，Echo 不知道。
+ */
+export function textWithoutCommentary(m: AgentMessage | AssistantMessage): string {
+  return textBlocksOf(m)
+    .filter((b) => b.phase !== "commentary")
     .map((b) => b.text)
     .join("");
+}
+
+function textBlocksOf(m: AgentMessage | AssistantMessage): TextBlock[] {
+  if (!("content" in m) || !Array.isArray(m.content)) return [];
+  return (m.content as ContentBlock[]).filter((b): b is TextBlock => b.type === "text");
 }
 
 export function toolUsesFromMessage(m: AgentMessage): ToolUseBlock[] {

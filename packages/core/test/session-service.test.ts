@@ -661,6 +661,9 @@ test("恢复失败**不解毒**——此前抛错之后 append 仍被接受", as
 test("内容块闭合验形：缺字段与不认识的 type 都判红", async () => {
   const bad: { name: string; block: unknown }[] = [
     { name: "text 块缺 text", block: { type: "text" } },
+    { name: "text 块的 phase 不认识", block: { type: "text", text: "x", phase: "planning" } },
+    { name: "text 块的 signature 不是字符串", block: { type: "text", text: "x", signature: 1 } },
+    { name: "text 块的 origin 缺一件", block: { type: "text", text: "x", signature: "s", origin: { provider: "p", api: "a" } } },
     { name: "image 块缺 data", block: { type: "image", mimeType: "image/png" } },
     { name: "tool_use 块缺 name", block: { type: "tool_use", id: "c1", input: {} } },
     { name: "tool_use 块缺 input", block: { type: "tool_use", id: "c1", name: "t" } },
@@ -685,6 +688,21 @@ test("内容块闭合验形：缺字段与不认识的 type 都判红", async ()
     );
     await expect(new SessionService(dir).createOrResume("main"), c.name).rejects.toThrow();
   }
+});
+
+test("正文块的 phase / signature / origin 落盘再恢复原样；没有这三样的旧消息恢复出来也没有", async () => {
+  const dir = new InMemoryDir();
+  const content = [
+    { type: "text" as const, text: "先查日志", phase: "commentary" as const, signature: "sig", origin: { provider: "p", api: "a", model: "m" } },
+    { type: "text" as const, text: "是配置错了", phase: "final_answer" as const },
+    { type: "text" as const, text: "旧的" },
+  ];
+  const first = new SessionService(dir);
+  await first.createOrResume("main");
+  await first.append("main", [{ kind: "message", message: { role: "assistant", content, stopReason: "end_turn", usage: null, at: 1 } }]);
+  await first.settle();
+  const restored = await new SessionService(dir).createOrResume("main");
+  expect(JSON.stringify(restored)).toContain(JSON.stringify(content));
 });
 
 test("compaction / error entry 缺 at 判红", async () => {

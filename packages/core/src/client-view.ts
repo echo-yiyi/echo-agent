@@ -6,7 +6,7 @@
 //
 // 洗掉三类东西：
 //   · **进不了 JSON 的**——`tools` 是带 `execute` 的对象、`pendingToolCalls` 是 `Set`；
-//   · **provider 的回放数据**——`ThinkingBlock.signature` / `origin`：下一轮请求要原样带回，
+//   · **provider 的回放数据**——thinking 块（与 Claude 进度说明那种 text 块）的 `signature` / `origin`：下一轮请求要原样带回，
 //     对客户端一个字节的意义都没有，却是最容易随手 `JSON.stringify` 送出去的东西；
 //   · **流里那份 runtime 附加物**——`message_update.delta` 上挂着的 `partial`（见 `events.ts#StreamItem`）。
 //
@@ -182,7 +182,7 @@ function cleanContent<T extends { content: readonly ContentBlock[] }>(message: T
 }
 
 function cleanBlock(block: ContentBlock): ContentBlock {
-  if (block.type !== "thinking") return block;
+  if (block.type !== "thinking" && block.type !== "text") return block;
   const { signature, origin, ...rest } = block; // 回放数据：客户端用不上，也不该拿到
   void signature;
   void origin;

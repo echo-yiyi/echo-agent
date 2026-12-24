@@ -20,6 +20,11 @@ export function assertContentBlock(block: unknown, where: string): void {
   switch (b["type"]) {
     case "text":
       if (typeof b["text"] !== "string") throw new Error(`${where} 的 text 块缺 text`);
+      if (b["phase"] !== undefined && b["phase"] !== "commentary" && b["phase"] !== "final_answer") {
+        throw new Error(`${where} 的 text 块 phase 不认识：${String(b["phase"])}`);
+      }
+      if (b["signature"] !== undefined && typeof b["signature"] !== "string") throw new Error(`${where}：text 块的 signature 必须是 string`);
+      assertOrigin(b["origin"], `${where}：text 块`);
       return;
     case "thinking":
       // `thinking` 必填字符串；`signature` 是 provider 不透明回放数据，可省但给了必须是字符串；
@@ -34,19 +39,7 @@ export function assertContentBlock(block: unknown, where: string): void {
         const value = (block as Record<string, unknown>)[key];
         if (value !== undefined && typeof value !== kind) throw new Error(`${where}：thinking 块的 ${key} 必须是 ${kind}`);
       }
-      // `origin` 给了就必须**三件齐全**：判「同源」少一件就判不成，半份来源比没有更危险
-      //（会让跨源的不透明数据被当成同源放行）。
-      {
-        const origin = (block as Record<string, unknown>)["origin"];
-        if (origin !== undefined) {
-          if (typeof origin !== "object" || origin === null) throw new Error(`${where}：thinking 块的 origin 必须是对象`);
-          for (const key of ["provider", "api", "model"] as const) {
-            if (typeof (origin as Record<string, unknown>)[key] !== "string") {
-              throw new Error(`${where}：thinking 块的 origin.${key} 必须是字符串（三件缺一，同源判据就不成立）`);
-            }
-          }
-        }
-      }
+      assertOrigin(b["origin"], `${where}：thinking 块`);
       return;
     case "image":
       if (typeof b["mimeType"] !== "string" || typeof b["data"] !== "string") {
@@ -62,6 +55,20 @@ export function assertContentBlock(block: unknown, where: string): void {
       return;
     default:
       throw new Error(`${where} 里有块的 type 不认识：${String(b["type"])}`);
+  }
+}
+
+/**
+ * `origin` 给了就必须**三件齐全**：判「同源」少一件就判不成，半份来源比没有更危险
+ *（会让跨源的不透明数据被当成同源放行）。
+ */
+function assertOrigin(origin: unknown, what: string): void {
+  if (origin === undefined) return;
+  if (typeof origin !== "object" || origin === null) throw new Error(`${what}的 origin 必须是对象`);
+  for (const key of ["provider", "api", "model"] as const) {
+    if (typeof (origin as Record<string, unknown>)[key] !== "string") {
+      throw new Error(`${what}的 origin.${key} 必须是字符串（三件缺一，同源判据就不成立）`);
+    }
   }
 }
 

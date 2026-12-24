@@ -178,6 +178,22 @@ test("管道形态等后台子 agent 跑完、收尾被处理完才收摊（2026
   expect(ci).toBe(2); // 子 agent 两轮都跑完了，不是半路被停
 });
 
+test("中途说明与后面的回答之间隔一个空行：流式来的、只发 done 的，打出来一样", async () => {
+  const content = [{ type: "text" as const, text: "先查日志", phase: "commentary" as const }, { type: "text" as const, text: "是配置错了", phase: "final_answer" as const }];
+  const done: ProviderEvent = { type: "done", message: { role: "assistant", content, stopReason: "end_turn", usage: null } };
+  const streamed: ProviderEvent[] = [
+    { type: "start" },
+    // 标记到收尾才给的也认
+    { type: "text_start" }, { type: "text_delta", text: "先查" }, { type: "text_delta", text: "日志" }, { type: "text_end", phase: "commentary" },
+    { type: "text_start", phase: "final_answer" }, { type: "text_delta", text: "是配置错了" }, { type: "text_end" },
+    done,
+  ];
+  const out = sink();
+  const echo = await agentWith([streamed, [done]]);
+  expect(await run({ echo, input: ["一", "二"], out, err: sink() })).toBe(0);
+  expect(out.text).toBe("先查日志\n\n是配置错了\n先查日志\n\n是配置错了\n");
+});
+
 test("空行跳过,不白跑一轮模型", async () => {
   const out = sink();
   // 脚本只有一轮:空行如果也进 prompt,第二轮会「脚本用尽」而报错

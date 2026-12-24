@@ -157,7 +157,9 @@ test("思考：thinking_delta + signature_delta → 思考事件，并落成带�
       ]),
     ),
   );
-  const events = await collect(dialect(fn).request(OPUS, CTX, {}));
+  // Haiku 5.5 要的是推理摘要（`summarized`）：思考块里的字就是思考
+  const origin = { ...ORIGIN, model: "claude-haiku-5-5" };
+  const events = await collect(dialect(fn).request(HAIKU, CTX, {}));
   expect(events.map((e) => e.type)).toEqual([
     "start",
     "thinking_start", "thinking_delta", "thinking_delta", "thinking_end",
@@ -169,10 +171,63 @@ test("思考：thinking_delta + signature_delta → 思考事件，并落成带�
   expect(events[4]).toEqual({ type: "thinking_end", signature: "sig-A" });
   expect(events[8]).toEqual({ type: "thinking_end", signature: "opaque", redacted: true });
   expect(doneOf(events).content).toEqual([
-    { type: "thinking", thinking: "先想一想", signature: "sig-A", origin: ORIGIN },
-    { type: "thinking", thinking: "", signature: "sig-B", origin: ORIGIN },
-    { type: "thinking", thinking: "", signature: "opaque", redacted: true, origin: ORIGIN },
+    { type: "thinking", thinking: "先想一想", signature: "sig-A", origin },
+    { type: "thinking", thinking: "", signature: "sig-B", origin },
+    { type: "thinking", thinking: "", signature: "opaque", redacted: true, origin },
     { type: "text", text: "答案" },
+  ]);
+});
+
+/** 一轮：空的推理块、进度说明（先来一段保活的空增量）、工具调用。 */
+const PROGRESS_REPLY = [
+  start(),
+  blockStart(0, { type: "thinking", thinking: "", signature: "" }),
+  delta(0, { type: "signature_delta", signature: "sig-R" }),
+  blockStop(0),
+  blockStart(1, { type: "thinking", thinking: "", signature: "" }),
+  delta(1, { type: "thinking_delta", thinking: "" }),
+  delta(1, { type: "thinking_delta", thinking: "日志里没有，" }),
+  delta(1, { type: "thinking_delta", thinking: "再看配置" }),
+  delta(1, { type: "signature_delta", signature: "sig-P" }),
+  blockStop(1),
+  blockStart(2, { type: "tool_use", id: "toolu_1", name: "read_file", input: {} }),
+  delta(2, { type: "input_json_delta", partial_json: '{"path":"a.ts"}' }),
+  blockStop(2),
+  messageDelta("tool_use"),
+  stop,
+];
+
+test("进度说明（Opus 5.5 要的是 updates）：有字的思考块翻成标了 commentary 的正文，空的仍是思考；保活的空增量不算有字；壳拼出来的 partial 也带标记", async () => {
+  const { fn } = fakeFetch(() => new Response(sse(PROGRESS_REPLY)));
+  const events = await collect(dialect(fn).request(OPUS, CTX, {}));
+  expect(events.slice(0, -1)).toEqual([
+    { type: "start" },
+    { type: "thinking_start" }, { type: "thinking_end", signature: "sig-R" },
+    // 见到第一个字才知道是进度：在那之前是「在想」
+    { type: "thinking_start" }, { type: "thinking_end" },
+    { type: "text_start", phase: "commentary" }, { type: "text_delta", text: "日志里没有，" }, { type: "text_delta", text: "再看配置" }, { type: "text_end" },
+    { type: "toolcall_start", toolCallId: "toolu_1", name: "read_file" }, { type: "toolcall_delta", argsText: '{"path":"a.ts"}' }, { type: "toolcall_end" },
+  ]);
+  expect(doneOf(events).content).toEqual([
+    { type: "thinking", thinking: "", signature: "sig-R", origin: ORIGIN },
+    { type: "text", text: "日志里没有，再看配置", phase: "commentary", signature: "sig-P", origin: ORIGIN },
+    { type: "tool_use", id: "toolu_1", name: "read_file", input: { path: "a.ts" } },
+  ]);
+
+  const shell = createProviderStreams(dialect(fn));
+  const partials: unknown[] = [];
+  for await (const item of shell.stream(OPUS, CTX, {}) as AsyncIterable<{ type: string; partial: AssistantMessage }>) if (item.type === "text_delta") partials.push(item.partial.content);
+  expect(partials.at(-1)).toEqual([{ type: "text", text: "日志里没有，再看配置", phase: "commentary" }]);
+});
+
+test("Sonnet 5.5 关思考（between_tools）时有字的思考块也是进度说明；普通正文没有标记", async () => {
+  const { fn } = fakeFetch(() =>
+    new Response(sse([start(), blockStart(0, { type: "thinking", thinking: "先看日志", signature: "sig-P" }), blockStop(0), blockStart(1, { type: "text", text: "好" }), blockStop(1), messageDelta("end_turn"), stop])),
+  );
+  const done = doneOf(await collect(dialect(fn).request(SONNET, CTX, { thinkingLevel: "off" })));
+  expect(done.content).toEqual([
+    { type: "text", text: "先看日志", phase: "commentary", signature: "sig-P", origin: { ...ORIGIN, model: "claude-sonnet-5-5" } },
+    { type: "text", text: "好" },
   ]);
 });
 
@@ -299,7 +354,7 @@ test("服务端丢了带回去的思考块（input_transformations）：发一�
 
 /* ══════════ 请求 ══════════ */
 
-test("请求：POST {baseUrl}/v1/messages，头是 x-api-key + anthropic-version + 思考绑定的 beta；system 在顶层、不是消息；不发采样参数、不发 tool_choice", async () => {
+test("请求：POST {baseUrl}/v1/messages，头是 x-api-key + anthropic-version + 思考绑定与进度说明两个 beta；system 在顶层、不是消息；不发采样参数、不发 tool_choice", async () => {
   const { fn, calls } = fakeFetch(okSse);
   const ctx: Context = {
     systemPrompt: "系统提示",
@@ -322,14 +377,14 @@ test("请求：POST {baseUrl}/v1/messages，头是 x-api-key + anthropic-version
   expect(headers).toEqual({
     "content-type": "application/json",
     "anthropic-version": "2026-10-21",
-    "anthropic-beta": "thinking-binding-controls-2026-08-01",
+    "anthropic-beta": "thinking-binding-controls-2026-08-01,thinking-display-updates-2026-08-18",
     "x-api-key": "sk-test",
   });
   expect(body).toEqual({
     model: "claude-opus-5-5",
     max_tokens: 128_000,
     stream: true,
-    thinking: { type: "adaptive", display: "summarized", block_binding: { prefix_mismatch_behavior: "drop_block" } },
+    thinking: { type: "adaptive", display: "updates", block_binding: { prefix_mismatch_behavior: "drop_block" } },
     output_config: { effort: "high" },
     system: [{ type: "text", text: "系统提示", cache_control: { type: "ephemeral" } }],
     tools: [
@@ -411,10 +466,15 @@ test("thinkingLevel → output_config.effort：照目录的档位表；不选档
     await collect(dialect(fn).request(model, CTX, thinkingLevel === undefined ? {} : { thinkingLevel }));
     return calls[0]!;
   };
-  const ADAPTIVE = { type: "adaptive", display: "summarized", block_binding: { prefix_mismatch_behavior: "drop_block" } };
+  const BINDING = "thinking-binding-controls-2026-08-01";
+  const UPDATES = "thinking-display-updates-2026-08-18";
 
   const levels: [ThinkingLevel, string][] = [["minimal", "low"], ["low", "low"], ["medium", "medium"], ["high", "high"], ["xhigh", "xhigh"], ["max", "max"]];
   for (const model of [OPUS, SONNET, HAIKU]) {
+    // Haiku 5.5 不在进度说明的支持名单里：照旧要推理摘要，也不带那个 beta
+    const updates = model !== HAIKU;
+    const ADAPTIVE = { type: "adaptive", display: updates ? "updates" : "summarized", block_binding: { prefix_mismatch_behavior: "drop_block" } };
+    expect((await send(model)).headers["anthropic-beta"]).toBe(updates ? `${BINDING},${UPDATES}` : BINDING);
     for (const [level, effort] of levels) {
       const { body } = await send(model, level);
       expect(body.output_config).toEqual({ effort });
@@ -460,6 +520,29 @@ test("**两轮回传**：同源、带签名的思考块原样带回（正文为�
     { type: "redacted_thinking", data: "opaque" },
     { type: "tool_use", id: "toolu_1", name: "read_file", input: { path: "a.ts" } },
   ]);
+});
+
+test("进度说明带回去：同一个模型还原成原样的 thinking 块、位置不变；别的模型、思考关着、签名还没到的当普通正文带，不丢；只有进度说明的消息也当正文带", async () => {
+  const reply: ProviderMessage = {
+    role: "assistant",
+    content: [
+      { type: "thinking", thinking: "", signature: "sig-R", origin: ORIGIN },
+      { type: "text", text: "再看配置", phase: "commentary", signature: "sig-P", origin: ORIGIN },
+      { type: "tool_use", id: "toolu_1", name: "read_file", input: { path: "a.ts" } },
+    ],
+  };
+  const result: ProviderMessage = { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_1", content: "内容", is_error: false }] };
+  const sent = async (model: Model, assistant: ProviderMessage, thinkingLevel?: ThinkingLevel) => {
+    const { fn, calls } = fakeFetch(okSse);
+    await collect(dialect(fn).request(model, { ...CTX, messages: [...CTX.messages, assistant, result] }, thinkingLevel === undefined ? {} : { thinkingLevel }));
+    return (calls[0]!.body.messages as { content: unknown[] }[])[1]!.content;
+  };
+  const toolUse = { type: "tool_use", id: "toolu_1", name: "read_file", input: { path: "a.ts" } };
+  expect(await sent(OPUS, reply)).toEqual([{ type: "thinking", thinking: "", signature: "sig-R" }, { type: "thinking", thinking: "再看配置", signature: "sig-P" }, toolUse]);
+  expect(await sent(HAIKU, reply)).toEqual([{ type: "text", text: "再看配置" }, toolUse]);
+  expect(await sent(SONNET, reply, "off")).toEqual([{ type: "text", text: "再看配置" }, toolUse]);
+  expect(await sent(OPUS, { role: "assistant", content: [{ type: "text", text: "半截", phase: "commentary" }, reply.content[2]!] })).toEqual([{ type: "text", text: "半截" }, toolUse]);
+  expect(await sent(OPUS, { role: "assistant", content: reply.content.slice(0, 2) })).toEqual([{ type: "text", text: "再看配置" }]);
 });
 
 test("不回放的思考：别家的、同一家换了模型的、没有 origin 的老会话、没有签名的半截——都丢掉，不并进正文；只剩思考的 assistant 消息整条不发", async () => {
@@ -687,7 +770,7 @@ test("anthropic provider 的目录：三款现役型号，缺省 Opus 5.5，id �
   for (const model of provider.getModels()) {
     expect(model.provider).toBe("anthropic");
     expect(model.api).toBe(ANTHROPIC_MESSAGES_API);
-    expect(model.capabilities).toEqual({ reasoning: true, vision: true, contextWindow: 1_000_000, maxOutputTokens: 128_000 });
+    expect(model.capabilities).toEqual({ reasoning: true, vision: true, contextWindow: 1_000_000, maxOutputTokens: 128_000, ...(model.id === "claude-haiku-5-5" ? {} : { progressUpdates: true }) });
   }
   // Opus 5.5 的思考关不掉：目录不假装能关
   expect(OPUS.thinkingLevelMap).not.toHaveProperty("off");

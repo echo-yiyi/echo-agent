@@ -1,4 +1,4 @@
-import { environmentMessage, type AgentMessage, type AssistantMessage } from "@echo-agent/core";
+import { environmentMessage, textFromMessage, type AgentMessage, type AssistantMessage } from "@echo-agent/core";
 import {
   AgentHooks,
   AgentPrompt,
@@ -22,12 +22,12 @@ export interface GenuiConfig {
   readonly catalog?: UiCatalog;
 }
 
-/** 一条回答的文字：只取 text 块，按顺序拼起来。 */
+/**
+ * 一条回答的文字：只取 text 块，按顺序拼起来（中途说明后面隔一个空行，见 `textFromMessage`）。
+ * 渲染端要用同一个函数取文字，界面块的位置才对得上。
+ */
 export function answerText(message: AgentMessage | AssistantMessage): string {
-  if (message.role !== "assistant") return "";
-  let out = "";
-  for (const b of message.content) if (b.type === "text") out += b.text;
-  return out;
+  return message.role === "assistant" ? textFromMessage(message) : "";
 }
 
 /** 一个 JSON 值的形状，写给模型看：`{ items: { name: string, price: number }[5] }`。只展开两层，超长截断。 */

@@ -7,7 +7,7 @@
 // 于是这个文件**只认协议、不认 Agent**：`start` / `stop` / `deliver` 都不在协议里，
 // 进程级启停归装配层（`createEcho()` / `echo.stop()`），壳子碰不到也不该碰。
 
-import { errText, NO_SESSION_FACE, type AgentState, type CredentialStore, type ImageBlock, type Model, type Provider, type SessionFace, type ThinkingLevel } from "@echo-agent/core";
+import { errText, NO_SESSION_FACE, textFromMessage, type AgentMessage, type AgentState, type AssistantMessage, type CredentialStore, type ImageBlock, type Model, type Provider, type SessionFace, type ThinkingLevel } from "@echo-agent/core";
 import { basename } from "node:path";
 import type { AgentRuntime, ReloadChange } from "@echo-agent/core/extension";
 import {
@@ -880,7 +880,7 @@ export async function runTui(options: TuiAppOptions): Promise<number> {
         // **用事件带的权威 partial，不自己攒 delta**：`message_update` 就带着此刻的完整 `message`。
         // 自己累加等于在 TUI 里维护第二份真相，重试 / 丢包 / 定稿修正时两边会分叉。
         if (streamingIndex === null) streamingIndex = transcript.push({ kind: "assistant", text: "", streaming: true });
-        const content = contentOf(event.message.content);
+        const content = contentOf(event.message);
         transcript.setAssistantContent(streamingIndex, content);
         const body = genui.stream(streamingIndex, content.text);
         if (body !== null) transcript.setAssistantBody(streamingIndex, body);
@@ -892,7 +892,7 @@ export async function runTui(options: TuiAppOptions): Promise<number> {
         // **无条件以定稿为准**，包括定稿为空（只带 tool_use 的那一轮、错误轮）：
         // 只发 done 的 provider 一个 delta 都没有，被修正的定稿也要覆盖旧 partial。
         if (streamingIndex === null) streamingIndex = transcript.push({ kind: "assistant", text: "", streaming: true });
-        const final = contentOf(event.message.content);
+        const final = contentOf(event.message);
         transcript.finishAssistant(streamingIndex, final);
         // 定稿带着 `at`：界面块换成正式 id（设计 §4.1），state 跟着走
         const finalBody = genui.finish(streamingIndex, final.text, event.message.at);
@@ -1283,10 +1283,6 @@ export async function runTui(options: TuiAppOptions): Promise<number> {
   return failed ? 1 : 0;
 }
 
-/**
- * 消息内容 → 正文 + thinking。线上形状里 content 可能是字符串或块数组；
- * 被安全过滤器抹掉的 thinking（`redacted`）正文没有，不显示。
- */
 /** 交还的那条消息里人写的字（只看 user 消息的文本块）；别的种类、没有文本就是 ""。 */
 function userTextOf(m: { role: string; content?: unknown }): string {
   if (m.role !== "user" || !Array.isArray(m.content)) return "";
@@ -1296,17 +1292,12 @@ function userTextOf(m: { role: string; content?: unknown }): string {
     .join("");
 }
 
-function contentOf(content: unknown): { text: string; thinking: string } {
-  if (typeof content === "string") return { text: content, thinking: "" };
-  if (!Array.isArray(content)) return { text: "", thinking: "" };
-  let text = "";
+/** 助手消息 → 正文 + thinking。被安全过滤器抹掉的 thinking（`redacted`）正文没有，不显示。 */
+function contentOf(message: AgentMessage | AssistantMessage): { text: string; thinking: string } {
+  if (message.role !== "assistant") return { text: "", thinking: "" };
   let thinking = "";
-  for (const b of content as { type?: unknown; text?: unknown; thinking?: unknown; redacted?: unknown }[]) {
-    if (typeof b !== "object" || b === null) continue;
-    if (b.type === "text" && typeof b.text === "string") text += b.text;
-    else if (b.type === "thinking" && typeof b.thinking === "string" && b.redacted !== true) thinking += b.thinking;
-  }
-  return { text, thinking };
+  for (const b of message.content) if (b.type === "thinking" && b.redacted !== true) thinking += b.thinking;
+  return { text: textFromMessage(message), thinking };
 }
 
 /** 工具参数的一行摘要（折叠时看）。JSON 压成一行、截到 80 列；展开时看的是全量，见 `messages.ts`。 */
