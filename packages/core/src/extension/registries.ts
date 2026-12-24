@@ -20,7 +20,7 @@ import { registerTool, restrictTools, type ToolMap, type ToolRestrictions } from
 import type { AgentTool } from "../tools/types.ts";
 import type { HookRuntime } from "../hooks/runtime.ts";
 import type { AgentBackground } from "../background/types.ts";
-import { addSkills, type ActiveSkillMap, type SkillMap } from "../skill/harness.ts";
+import { addSkills, type SkillMap } from "../skill/harness.ts";
 import type { Skill } from "../skill/types.ts";
 import { PROMPT_VARIABLE_NAME, type PromptSection, type PromptVariable } from "../prompt/types.ts";
 import type { CompactionStage } from "../compaction/types.ts";
@@ -51,7 +51,10 @@ export interface AgentHooksRegistry {
 }
 
 export interface AgentSkillsRegistry {
-  /** 任一同名已存在 → 抛（先查后写，不留半批）。disposer 只卸注册那一刻的那批对象。 */
+  /**
+   * 任一同名已存在 → 抛（先查后写，不留半批）。disposer 只卸注册那一刻的那批对象：之后激活不到它们，
+   * 已经激活过的正文是对话里说过的话，留在那段对话里。
+   */
   add(skills: readonly Skill[]): Disposer;
 }
 
@@ -256,7 +259,7 @@ export function agentRegistries(input: {
    */
   toolRestrictions?: ToolRestrictions;
   hooks: HookRuntime;
-  skills?: { pool: SkillMap; active: ActiveSkillMap };
+  skills?: SkillMap;
   /**
    * 后台队列（`agent.background`）。**由 Agent 造的 Host 应当恒传**——它是 Agent 恒有的能力，
    * 不传等于让消费它的扩展装不上（见上方 Service 定义处的注释）。
@@ -308,10 +311,10 @@ export function agentRegistries(input: {
     [AgentHooks, hooks],
   ];
   if (input.skills !== undefined) {
-    const { pool, active } = input.skills;
+    const pool = input.skills;
     const skills: AgentSkillsRegistry = {
       add: (list) => {
-        const off = addSkills(pool, list, { active });
+        const off = addSkills(pool, list);
         return () => void off();
       },
     };

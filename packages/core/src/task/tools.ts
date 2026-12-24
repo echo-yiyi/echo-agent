@@ -212,12 +212,11 @@ export function renderTaskInjection(snapshot: TaskSnapshot, limit = 10): string 
 }
 
 /**
- * 上一函数的注入形态：包成一条 `environment` 消息（与 skill 正文注入同形，见
- * `skill/compose.ts` 的 `renderSkillInjections`）。**空清单给空数组**——
+ * 上一函数的注入形态：包成一条 `environment` 消息。**空清单给空数组**——
  * 一条空 environment 消息也是每轮的固定字节。
  *
  * `at` 传 0 而不是 `Date.now()`：这段每轮重算、拼在消息末尾，时间戳变
- * 等于每轮换字节，白白打掉 messages 那一截缓存。skill 注入同理，同一个理由。
+ * 等于每轮换字节，白白打掉 messages 那一截缓存。
  */
 export function taskInjections(snapshot: TaskSnapshot, limit = 10): AgentMessage[] {
   const text = renderTaskInjection(snapshot, limit);

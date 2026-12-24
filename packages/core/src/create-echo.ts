@@ -617,7 +617,7 @@ export async function createEcho(opts: CreateEchoOptions): Promise<Echo> {
       // 于是「本地扩展把 echo-agent 长成另一个 agent」这条路不再差预算与权限那一截
       policies: agent.policySlots,
       hooks: agent.hooks,
-      skills: { pool: agent.skills, active: agent.activeSkills },
+      skills: agent.skills,
       // **能力端口**（2026-08-31）：扩展要挂后台任务得拿得到这个。不给的话扩展面就只有
       // 「往里注册」没有「用起来」，产品层只能绕到 `createEcho()` 外面自己造 Agent。
       background: agent.background,

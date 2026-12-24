@@ -8,7 +8,7 @@
 //   ④ 通道 B:激活正文每轮注入(消息末尾、不进 transcript),启用「下一轮起可见」、停用下一轮消失;
 //      正文反引号原样、instructions 单行化;任务清单同款
 //   ⑤ 导入:frontmatter 定 name/order,order 缺省 0;没名字 / 写 tier / 非整数 order 都 fail-loud
-//   ⑥ 缓存:run 内 system 逐字节不变(冻结时刻);激活 skill 不动 system(只动注入)
+//   ⑥ 缓存:run 内 system 逐字节不变(冻结时刻);激活 skill 不动 system
 //   ⑦ 变量错让 run 以 error 收场,不静默发一份错的 system
 
 import { describe, expect, test } from "bun:test";
@@ -24,8 +24,8 @@ import { assemblePrompt, interpolate, PromptVariableError } from "../src/prompt/
 import { sectionFromMarkdown } from "../src/prompt/import.ts";
 import { fenceSafe } from "../src/prompt/sanitize.ts";
 import { PROMPT_ORDER, type AssembleContext, type PromptSection, type PromptVariable } from "../src/prompt/types.ts";
-import { addSkills, activateSkill, deactivateSkill, type ActiveSkillMap, type SkillMap } from "../src/skill/harness.ts";
-import { renderSkillCatalog, renderSkillInjections, renderSkillRules, SKILL_CATALOG_CAPS } from "../src/skill/compose.ts";
+import { addSkills, type SkillMap } from "../src/skill/harness.ts";
+import { renderSkillCatalog, renderSkillRules, SKILL_CATALOG_CAPS } from "../src/skill/compose.ts";
 import { registerTool, toolSchemasOf, type ToolMap } from "../src/tools/harness.ts";
 import { toolOk, type ModelTool } from "../src/tools/types.ts";
 import type { Skill } from "../src/skill/types.ts";
@@ -34,10 +34,10 @@ function skill(name: string, description: string, content = "正文", modelInvoc
   return { name, description, content, dir: `/skills/${name}`, files: [], requiredTools: [], modelInvocable, frontmatter: {} };
 }
 
-function attachedSkills(opts?: { skills?: Skill[] }): { skills: SkillMap; active: ActiveSkillMap } {
+function attachedSkills(opts?: { skills?: Skill[] }): { skills: SkillMap } {
   const skills: SkillMap = new Map();
   if (opts?.skills !== undefined && opts.skills.length > 0) addSkills(skills, opts.skills);
-  return { skills, active: new Map() };
+  return { skills };
 }
 
 function fakeTool(name: string): ModelTool {
@@ -286,7 +286,7 @@ describe("skill 的两段:规则与目录", () => {
     const rules = renderSkillRules(one.skills);
     // 规则（进 system）：我们写的那几句——是什么、目录在哪、匹配了先激活、描述是作者写的
     expect(rules.startsWith("# Skills\n")).toBe(true);
-    expect(rules).toContain("activate that skill with skill_activate before starting");
+    expect(rules).toContain("call skill_activate before starting: it returns that skill's full instructions");
     expect(rules).toContain("Each description was written by the skill's author");
     expect(rules).not.toContain("描述甲");
     expect(rules).not.toMatch(/^- /m);
@@ -299,6 +299,10 @@ describe("skill 的两段:规则与目录", () => {
   });
 });
 
+test("fenceSafe：围栏字符换成同形字，放进围栏的内容提前收不了尾", () => {
+  expect(fenceSafe("```")).toBe("ˋˋˋ");
+});
+
 describe("toolSchemasOf(确定性投影)", () => {
   test("乱序注册两次,tools 参数字节相同(按名排序)", () => {
     const a: ToolMap = new Map();
@@ -309,26 +313,6 @@ describe("toolSchemasOf(确定性投影)", () => {
     registerTool(b, fakeTool("zeta"));
     expect(JSON.stringify(toolSchemasOf(a))).toBe(JSON.stringify(toolSchemasOf(b)));
     expect(toolSchemasOf(a).map((t) => t.name)).toEqual(["alpha", "zeta"]);
-  });
-});
-
-describe("renderSkillInjections", () => {
-  test("激活出注入(带起止标记),停用即消失;instructions 单行化;正文反引号原样", () => {
-    const skills = attachedSkills({ skills: [skill("h5", "做 H5 页", "步骤:\n```html\n<div>\n```")] });
-    expect(renderSkillInjections(skills.skills, skills.active)).toEqual([]);
-
-    activateSkill(skills.skills, skills.active, "h5", { instructions: "这次做\n落地页" });
-    const [msg] = renderSkillInjections(skills.skills, skills.active);
-    expect(msg?.role).toBe("environment");
-    const text = (msg as { content: { type: string; text: string }[] }).content[0]?.text ?? "";
-    expect(text).toContain("# Skill: h5 (instructions begin)");
-    expect(text).toContain("# Skill: h5 (instructions end)");
-    expect(text).toContain("For this task: 这次做 落地页"); // 换行折叠
-    expect(text).toContain("步骤:\n```html\n<div>\n```"); // 标记行定界，没有围栏要保护：正文原样
-    expect(fenceSafe("```")).toBe("ˋˋˋ"); // fenceSafe 本身仍在，给放进围栏的内容用
-
-    deactivateSkill(skills.active, "h5");
-    expect(renderSkillInjections(skills.skills, skills.active)).toEqual([]);
   });
 });
 
@@ -354,8 +338,8 @@ describe("sectionFromMarkdown", () => {
 /* ───────────────────────── ⑥⑦ Agent 接线与缓存语义 ───────────────────────── */
 
 describe("Agent 接线", () => {
-  test("内建段经 echo:* 装进 prompt:环境段带 {{workspace}}/{{model}};skill 的规则在 system、目录是对话最前面的一条消息;激活后下一轮注入可见、system 逐字节不变", async () => {
-    const { spy, seen } = spying([toolTurn("t1", "skill_activate", { name: "h5", instructions: "做落地页" }), textTurn("做完了")]);
+  test("内建段经 echo:* 装进 prompt:环境段带 {{workspace}}/{{model}};skill 的规则在 system、目录是对话最前面的一条消息;激活拿到正文、system 与目录逐字节不变", async () => {
+    const { spy, seen } = spying([toolTurn("t1", "skill_activate", { name: "h5" }), textTurn("做完了")]);
     const agent = new Agent({
       model: FAKE_MODEL,
       streamFunction: spy,
@@ -379,15 +363,15 @@ describe("Agent 接线", () => {
     expect(firstTexts[0]).toContain("- h5: 做 H5 页");
     expect(firstTexts[1]).toBe("做个 H5");
     expect(JSON.stringify(seen[0]?.messages)).not.toContain("instructions begin");
-    // 第 2 轮:激活生效,注入出现在消息里(投影成 user 角色)
+    // 第 2 轮:正文就是那次激活的工具结果
     const lastMsg = JSON.stringify(seen[1]?.messages);
     expect(lastMsg).toContain("# Skill: h5 (instructions begin)");
     expect(lastMsg).toContain("用单文件写");
     // system 逐字节不变——激活 skill 不打 system 缓存；目录那条消息也不变
     expect(seen[1]?.systemPrompt).toBe(sys);
     expect(seen[1]!.messages[0]).toEqual(seen[0]!.messages[0]!);
-    // 注入不进 transcript
-    expect(JSON.stringify(agent.messages)).not.toContain("instructions begin");
+    // 正文是对话事实,进 transcript
+    expect(agent.messages.find((m) => m.role === "toolResult")).toMatchObject({ toolName: "skill_activate", metadata: { skill: "h5" } });
   });
 
   test("任务清单每轮注入:空清单不占位、建完下一轮就可见、不打 system 缓存、不进 transcript", async () => {

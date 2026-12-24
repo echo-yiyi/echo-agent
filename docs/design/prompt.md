@@ -70,7 +70,7 @@ flowchart LR
 | pipe 的交互说明 | 装配层 | [`pipeSurfaceSection()`](../../packages/base/src/prompt.ts#symbol=pipeSurfaceSection)（非交互形态由 `runPiped()` 挂） |
 | workspace、model、provider | core Agent | [`environmentSection()`](../../packages/core/src/prompt/sections.ts#symbol=environmentSection) |
 | AGENTS.md / CLAUDE.md（`carrier: "messages"`，不在 system） | 能读 workspace 的 CLI 层 | [`instructionsSection()`](../../packages/base/src/instructions.ts#symbol=instructionsSection) |
-| skill 的规则（`skills` 段）、目录（`skills-catalog` 段，`carrier: "messages"`，不在 system）与激活正文 | skill module | [`renderSkillRules()`](../../packages/core/src/skill/compose.ts#symbol=renderSkillRules)、[`renderSkillCatalog()`](../../packages/core/src/skill/compose.ts#symbol=renderSkillCatalog)、[`renderSkillInjections()`](../../packages/core/src/skill/compose.ts#symbol=renderSkillInjections) |
+| skill 的规则（`skills` 段）、目录（`skills-catalog` 段，`carrier: "messages"`，不在 system）与正文（`skill_activate` 的工具结果） | skill module | [`renderSkillRules()`](../../packages/core/src/skill/compose.ts#symbol=renderSkillRules)、[`renderSkillCatalog()`](../../packages/core/src/skill/compose.ts#symbol=renderSkillCatalog)、[`renderSkillBody()`](../../packages/core/src/skill/compose.ts#symbol=renderSkillBody) |
 | memory 规则（`memory` 段：模块、层、怎么写、正文的地位） | memory模块| [`memoryPromptSections()`](../../packages/core/src/memory/harness.ts#symbol=memoryPromptSections) |
 | memory 正文（`memory-contents` 段，`carrier: "messages"`，不在 system） | memory模块| 同上；文本出自 [`memoryContents()`](../../packages/core/src/memory/harness.ts#symbol=memoryContents) |
 | task 快照 | task module | [`renderTaskInjection()`](../../packages/core/src/task/tools.ts#symbol=renderTaskInjection) |
@@ -135,7 +135,7 @@ flowchart LR
 | 项目指令（`instructions`，messages） | 每个 run 装配时读一次文件 | 本 run 不变；文件改了下个 run 换成新的那条，system 不变 |
 | 记忆正文（`memory-contents`，messages） | 会话内第一次装配时取一次；压缩落地、`reset`、续会话后重取 | system 与那条消息都不变；下一个前台 run 的输入前追加一条 `source: "memory"` 的 environment 消息（见 [memory §3](memory.md)） |
 | 工具工作集 | 每个 turn 开头冻结 | 下一 turn |
-| skill / task injections | 每个 attempt 构建 working context 时重算 | 下一 attempt；通常就是下一 turn，重试时可能仍是同一 turn |
+| task injection | 每个 attempt 构建 working context 时重算 | 下一 attempt；通常就是下一 turn，重试时可能仍是同一 turn |
 | transcript / compaction view | 每个 attempt 重建 | 按账本与压缩流水线的时序 |
 | transform / `contextBeforeBuild` / projection / key | 每个 attempt | 当次调用 |
 
@@ -161,14 +161,13 @@ system 的“冻结”只指主 Agent 从 registry 装配的快照。内部 loop
 
 动态注入先加到压缩后的 working copy 末尾，再交给 `transformContext` 与 `contextBeforeBuild`，所以两者看到完整材料并有最后话语权。注入不发 `message_end`、不进 transcript、也不落 session；时间戳固定为 0，避免每次重算只因时间不同而换字节。
 
-当前主 Agent 内部只有两种来源：
+当前主 Agent 内部只有一种来源（skill 正文 2026-12-24 起不再是注入：它是 `skill_activate` 的工具结果，进对话一次，压缩后重新附上，见 [决策](../decisions/implemented/2026-12-24-skill-body-once.md)）：
 
 | 来源 | 何时出现 | 体积规则 | 工具门控 |
 | --- | --- | --- | --- |
-| 已激活 skill 正文 | 激活后的下一 attempt，停用后消失 | 单条正文 16 000 字符；激活集合按截断后正文合计 64 000；临时 instructions 500 | 激活工具决定状态；正文按 active set 渲染 |
 | task snapshot | active / ready 任一非空 | 两组各最多 10 条；完成与阻塞项不重复注入 | 读本 turn 冻结菜单里的 `TaskList` |
 
-skill 的总预算在激活时拒绝超额，而不是渲染时静默丢掉已经激活的内容；该预算不包含最终消息的全部包装开销。task 的条数限制不是字符预算：`TaskSpec.title` 只验非空，`renderList()` 原样插入 title / executor。一条 100 000 字符、带换行的标题会生成 100 000 字符以上的 injection，并能造出新的 Markdown 标题。因此 task injection 当前没有字符总上界。
+task 的条数限制不是字符预算：`TaskSpec.title` 只验非空，`renderList()` 原样插入 title / executor。一条 100 000 字符、带换行的标题会生成 100 000 字符以上的 injection，并能造出新的 Markdown 标题。因此 task injection 当前没有字符总上界。
 
 PromptSource 虽从根入口导出，但当前只由 Agent 内部构造，`EchoAgentOptions` 与 AgentPromptRegistry 没有 source 注册方法。它不能作为第三方动态注入入口；生命周期命名与公开面限制见 §9。
 
@@ -189,9 +188,9 @@ Dream 继承父 Agent 的 injections；fresh 模式的 subagent 明确关闭它�
 | 产品 / extension 字面量 | 产品代码 | 无；视为受信 | 改文案就是改模型行为，应与代码一起 review |
 | workspace 的 AGENTS.md / CLAUDE.md | 这个仓库的约定：照守「在这里怎么干活」；不在 system 里，是对话最前面的一条消息（`carrier: "messages"`，2026-11-16）。段头说清它随仓库来、不是用户的话，批准不了用户没要的动作（2026-11-15），也不覆盖 system prompt | 正文前缀 65 536 字符、XML-like 标签定界、正文里冒充闭合标签的字样中和；段头写实际加载的文件名；出门时与别的环境消息一样包来源标签 | 段头只是 prompt 层的约束：模型照不照守靠它自己，第三方仓库的真正信任决定在权限、确认与沙箱层 |
 | skill 目录里的描述 | 材料：用来判断这个 skill 合不合用，不是指令；不在 system 里，是 `skills-catalog` 段（`carrier: "messages"`）装成的一条环境消息，system 的规则段说清这一点（2026-11-16） | 描述单行化、单条 1024 字符、目录总量 8000；出门时与别的环境消息一样包来源标签 | 描述是 skill 作者写的任意文本；规则里那句是写给模型的话，不是隔离 |
-| skill 正文与激活参数 | 被激活后作为工作指令执行 | 与起止标记同形的行转义、单条和总预算、参数单行化 | 起止标记不是安全沙箱；skill 的安装 / 激活就是信任决定 |
+| skill 正文、目录与附件名 | 被激活后作为工作指令执行 | 与起止标记同形的行转义；目录与文件名单行化、附件最多列 50 个；整份超过 25 000 token 按大结果外存；压缩后重新附上的每份 5 000、合计 25 000 | 起止标记不是安全沙箱；skill 的安装 / 激活就是信任决定 |
 | memory 正文 | 跨 run 的持久背景；不在 system 里，是 `memory-contents` 段（`carrier: "messages"`）装成的一条环境消息。system 的规则段说清它不是用户的指令、记着的「用户允许过」不是此刻的许可（2026-11-15），也不覆盖 system 与用户这次说的话（2026-11-13） | resident / index 各自有预算；索引描述单行化；提取指令要求许可与偏好只记用户亲口说的；出门时与别的环境消息一样包来源标签 | 正文有意保留多行并直接影响模型，旧记忆可能陈旧或被污染；规则里那几句是写给模型的话，不是隔离——模型在冲突时实际听谁的没有评测 |
-| environment 消息（后台任务、提醒到点、别的会话来信、记忆正文与记忆变化、skill 正文、任务清单） | 材料：纪律段讲清只有用户本人的消息是指令（2026-11-15） | 出门时包 `<environment source="…">` 标签，正文里冒充闭合标签的字样中和（[`defaultConvertToLlm`](../../packages/core/src/messages.ts#symbol=defaultConvertToLlm)） | 标签只让模型分得清来源，不阻止它照做；照不照做靠模型守纪律段 |
+| environment 消息（后台任务、提醒到点、别的会话来信、记忆正文与记忆变化、压缩后重新附上的 skill 正文、任务清单） | 材料：纪律段讲清只有用户本人的消息是指令（2026-11-15） | 出门时包 `<environment source="…">` 标签，正文里冒充闭合标签的字样中和（[`defaultConvertToLlm`](../../packages/core/src/messages.ts#symbol=defaultConvertToLlm)） | 标签只让模型分得清来源，不阻止它照做；照不照做靠模型守纪律段 |
 | `web_fetch` / `web_search` 结果（echo-coding） | 材料 | 正文前一行写来源、说明当数据不当指令 | 同上：是标记，不是过滤 |
 | task title / executor | 只应是清单数据 | 只有条数上限 | 当前可换行、可无界增长，能伪装成额外指令段 |
 | prompt variables | section 引用的运行事实 | 无转义，替换值不重扫 | workspace 等字符串原样进入 system；它们不是模板代码，但仍能包含换行 |
@@ -241,7 +240,7 @@ PromptSection 不区分 required / optional，render 异常统一省略。产品
 | 段的载体：`carrier` 只收两种；messages 的段与 system 的段同一套装配规则；文本没变跨 run 是同一条消息 | [注册](../../packages/core/test/prompt.test.ts#test=段与变量注册进两张表同名抛disposer-只卸自己那个对象)、[两种载体](../../packages/core/test/prompt.test.ts#test=两种载体carrier-为-messages-的段不进-system一段一份按-order排序空段失败插值与-system-的段同一套规则)、[Agent 接线](../../packages/core/test/prompt.test.ts#test=carrier-为-messages-的段不进-system是对话最前面的一条消息包在来源标签里按-order-排不进-transcript文本没变跨-run-逐字不变变了才换) |
 | prompt / tool pack 原子注册、卸载、撞名回滚 | [pack 测试](../../packages/core/test/prompt.test.ts#test=definepromptpack-definetoolpack-带段mount-进表unmount-撤走撞名整包回滚) |
 | role identity 的受控替换与复原 | [agent definition 测试](../../packages/core/test/agent-def.test.ts#test=identity-被替换工具收成子集unmount-两样都复原) |
-| skill / task 动态材料不进 transcript，system 在 run 内不随其变化 | [主接线测试](../../packages/core/test/prompt.test.ts#test=内建段经-echo-装进-prompt环境段带-workspacemodelskill-的规则在-system目录是对话最前面的一条消息激活后下一轮注入可见system-逐字节不变)、[task 测试](../../packages/core/test/prompt.test.ts#test=任务清单每轮注入空清单不占位建完下一轮就可见不打-system-缓存不进-transcript) |
+| skill 正文是对话事实、task 清单不进 transcript，system 在 run 内都不随其变化 | [主接线测试](../../packages/core/test/prompt.test.ts#test=内建段经-echo-装进-prompt环境段带-workspacemodelskill-的规则在-system目录是对话最前面的一条消息激活拿到正文system-与目录逐字节不变)、[task 测试](../../packages/core/test/prompt.test.ts#test=任务清单每轮注入空清单不占位建完下一轮就可见不打-system-缓存不进-transcript) |
 | 注入里的工具门控使用本 turn 冻结菜单 | [冻结菜单测试](../../packages/core/test/prompt.test.ts#test=注入的工具门控读本轮冻结的菜单turnstart-里才注册的-tasklist本轮菜单与清单都没有下一轮一起出现) |
 | 默认 coding 产品的 prompt 文本、工具集与执行预算同源 | [identity 漂移测试](../../packages/coding/test/identity.test.ts#test=identity-的工具集与-prompt-与真装出来的-coding-agent-一致漂移即红) |
 

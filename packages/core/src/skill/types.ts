@@ -25,8 +25,8 @@ export type Skill = {
   /**
    * **相对引用的锚**——多文件 skill 的全部支点。存目录不存 SKILL.md 路径：入口文件名是规则不是数据。
    *
-   * **可缺**：磁盘上的 skill 有；进程内创建的（`SkillHarness.create` 的内存实现）没有，
-   * 也就引用不了同目录文件。让它可缺比逼一个空字符串诚实。
+   * **可缺**：磁盘上的 skill 有；进程内创建的、存储不是真实目录的没有，也就引用不了同目录文件。
+   * 让它可缺比逼一个空字符串诚实。
    */
   readonly dir?: string;
   /** 同级文件清单（相对 dir）。加载时顺手收，省 agent 一轮 ls。 */
@@ -45,15 +45,12 @@ export type Skill = {
 };
 
 /**
- * 激活中的 skill。
- * **按 name 引用而不是按值持有 Skill**：热重载（监听目录的 harness）之后，
- * 按值持有的那份会永远是旧内容。
+ * 激活中的 skill = 正文此刻在模型看得到的对话里的那些（含压缩后重新附上的）。从对话现算，没有第二份存储：
+ * 恢复会话、`/clear`、压缩之后它自然对得上。
  */
 export type ActiveSkill = {
   readonly name: string;
-  /** 激活时附的一段话（「用 h5-page 做一个关于 X 的页面」）——这就是「带参数调用 skill」的解法，
-   *  不搞参数声明与 schema。**是模型可控文本**，渲染时必须过消毒。 */
-  readonly instructions?: string;
+  /** 激活那一刻（那条工具结果的 `at`）。 */
   readonly activatedAt: number;
 };
 
@@ -71,10 +68,3 @@ export type SkillCreation =
   | { ok: true; skill: Skill }
   | { ok: false; reason: "exists" }
   | { ok: false; reason: "invalid"; message: string };
-
-export type SkillActivation =
-  | { ok: true; skill: Skill }
-  | { ok: false; reason: "not_found" }
-  | { ok: false; reason: "missing_tools"; missing: readonly string[] }
-  /** 激活集合总预算不够（`SKILL_ACTIVE_TOTAL_CAP`）：`used` 是已激活的合计，`needed` 是这一个的开销。 */
-  | { ok: false; reason: "budget"; used: number; needed: number; cap: number; active: readonly string[] };

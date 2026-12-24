@@ -11,11 +11,16 @@
 // 定稿与治理（版本、指纹）归 prompt 那一轮。
 
 import { toolError, toolOk, type ModelTool } from "../tools/types.ts";
-import { activateSkill, createSkill, type ActiveSkillMap, type SkillMap } from "./harness.ts";
+import { renderSkillBody, SKILL_ACTIVATE, SKILL_CARRY_TOTAL_TOKENS } from "./compose.ts";
+import { createSkill, type SkillMap } from "./harness.ts";
 
 export type SkillToolsDeps = {
   skills: SkillMap;
-  active: ActiveSkillMap;
+  /**
+   * 这份正文是不是已经原样在 `runId` 那条循环看得到的对话里。是就不再给第二份，只回一句。
+   * 不给 = 判不了，每次都给全文——多一份正文好过让模型去找一份它看不见的（子 agent 有自己的对话）。
+   */
+  inConversation?: (skill: { name: string; body: string }, runId: string) => boolean;
   /** 工具面的权威在 agent——校验 `requiredTools` 靠它。 */
   hasTool?: (name: string) => boolean;
   /**
@@ -40,48 +45,41 @@ export function makeSkillTools(deps: SkillToolsDeps): ModelTool[] {
   return (deps.onCreate === undefined ? [activateTool(deps)] : [activateTool(deps), createTool(deps)]) as ModelTool[];
 }
 
-function activateTool(deps: SkillToolsDeps): ModelTool<{ name: string; instructions?: string }> {
+function activateTool(deps: SkillToolsDeps): ModelTool<{ name: string }> {
   return {
     kind: "model",
-    name: "skill_activate",
+    name: SKILL_ACTIVATE,
     label: "启用 skill",
+    // 指令要整份给：只看到头尾就照做，比没有还糟。缺省的 7,500 对中文 skill 偏紧（一字约一 token）；
+    // 过了这个数才按大结果处理（存全文、给预览与取回方法）。
+    maxInlineTokens: SKILL_CARRY_TOTAL_TOKENS,
     description:
-      "Activate a skill: its full instructions appear in your context from the next turn on, for the rest of this session. " +
-      "The Skills section of the system prompt lists each skill's name and when it applies; when the current task matches one, activate it before acting. " +
-      "No need to call again for a skill that is already active. Optionally pass instructions saying what you need it for this time.",
+      "Load a skill: returns its full instructions, to be followed from here on. " +
+      "The skill catalog at the start of the conversation lists each skill's name and when it applies; when the current task matches one, activate it before acting. " +
+      "No need to call again while a skill's instructions are still in the conversation.",
     parameters: {
       type: "object",
       properties: {
-        name: { type: "string", description: "Skill name (from the Skills section of the system prompt)" },
-        instructions: { type: "string", description: "Optional: what you need it for this time" },
+        name: { type: "string", description: "Skill name, exactly as in the skill catalog" },
       },
       required: ["name"],
     },
-    async execute(params) {
-      const { name, instructions } = params;
+    async execute({ name }, ctx) {
       const skill = deps.skills.get(name);
-      // 模型这条路要查 modelInvocable——方法层不查（人和 hook 有权启用任何一个）。
-      if (skill !== undefined && !skill.modelInvocable) {
-        return toolError(`Skill '${name}' is not available to the model`);
-      }
-      const r = activateSkill(deps.skills, deps.active, name, {
-        ...(instructions !== undefined ? { instructions } : {}),
-        ...(deps.hasTool !== undefined ? { hasTool: deps.hasTool } : {}),
-      });
-      if (r.ok) return toolOk(`Activated skill ${name} (its instructions are visible from the next turn)`);
-      if (r.reason === "not_found") {
+      if (skill === undefined) {
         const available = [...deps.skills.values()].filter((s) => s.modelInvocable).map((s) => s.name);
         return toolError(`Unknown skill '${name}' (available: ${available.join(", ") || "none"})`);
       }
-      if (r.reason === "budget") {
-        // 总预算满了：说清现状。没有 deactivate 工具，所以是「用已激活的干活」，不是「先停掉一个」
-        return toolError(
-          `Activating '${name}' would exceed the active skill budget: ${r.used} characters already active (${r.active.join(", ")}), ` +
-            `this skill needs ${r.needed}, limit ${r.cap}. Active skills stay active for the rest of the session; work with the ones already active.`,
-        );
+      if (!skill.modelInvocable) return toolError(`Skill '${name}' is not available to the model`);
+      // 把缺什么说清楚，别让模型试半天
+      const missing = skill.requiredTools.filter((t) => deps.hasTool?.(t) !== true);
+      if (missing.length > 0) return toolError(`Skill '${name}' needs tools that are not available: ${missing.join(", ")}`);
+      const body = renderSkillBody(skill);
+      if (deps.inConversation?.({ name, body }, ctx.runId) === true) {
+        return toolOk(`Skill '${name}' is already active: its instructions are earlier in this conversation, unchanged.`);
       }
-      // missing_tools：把缺什么说清楚，别让模型试半天
-      return toolError(`Skill '${name}' needs tools that are not available: ${r.missing.join(", ")}`);
+      // metadata 只标「这条是哪个 skill 的正文」，压缩投影按它保住正文（`skillOfResult`）；模型看不到它
+      return toolOk(body, { skill: name });
     },
   };
 }

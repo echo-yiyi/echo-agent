@@ -1,25 +1,11 @@
 // skill 的契约门。
 //
-// 形态变化（2026-08-05）：不再有 SkillHarness 这个对象——池是 `agent.skills`（Map<string, Skill>），
-// 工作集是 `agent.activeSkills`，操作全是 `skill/harness.ts` 里的函数。
-// 随之取消的能力：按 source 整批卸（`source` 字段本身没了）。
+// 池是 `agent.skills`（Map<string, Skill>），操作全是 `skill/harness.ts` 里的函数。激活没有单独的状态：
+// 正文就是 `skill_activate` 的工具结果（2026-12-24）——正文进对话一次、压缩后重新附上，见 `skill-body-once.test.ts`。
 
 import { test, expect } from "bun:test";
-import {
-  activateSkill,
-  addSkills,
-  createSkill,
-  deactivateSkill,
-  getSkill,
-  listActiveSkills,
-  listSkills,
-  removeSkill,
-  validateSkillInput,
-  type ActiveSkillMap,
-  type SkillMap,
-} from "../src/skill/harness.ts";
+import { addSkills, createSkill, getSkill, listSkills, removeSkill, validateSkillInput, type SkillMap } from "../src/skill/harness.ts";
 import { makeSkillTools } from "../src/skill/tools.ts";
-import { SKILL_ACTIVE_TOTAL_CAP, SKILL_BODY_CAP } from "../src/skill/compose.ts";
 import { Agent } from "../src/agent.ts";
 import { mountBuiltinTools } from "../src/extension/builtin.ts";
 import { registerTool } from "../src/tools/harness.ts";
@@ -43,20 +29,19 @@ function skill(name: string, over: Partial<Skill> = {}): Skill {
   };
 }
 
-/** 一副空家什：池 + 工作集 + 一个假的工具面查询。 */
-function fixture(tools: string[] = []): { skills: SkillMap; active: ActiveSkillMap; hasTool: (n: string) => boolean } {
-  return { skills: new Map(), active: new Map(), hasTool: (n) => tools.includes(n) };
+/** 一副空家什：池 + 一个假的工具面查询。 */
+function fixture(tools: string[] = []): { skills: SkillMap; hasTool: (n: string) => boolean } {
+  return { skills: new Map(), hasTool: (n) => tools.includes(n) };
 }
 
 const ctx = () => ({ runId: "r1", turnId: "t1", toolCallId: "t1", workspace: "/", sessionId: null, iteration: 0 });
 
-/* ══════════ 池与激活是两件事 ══════════ */
+/* ══════════ 池 ══════════ */
 
-test("addSkills 只是「可用」，不激活", () => {
+test("addSkills 只是「可用」：进池，别的什么都不动", () => {
   const f = fixture();
   addSkills(f.skills, [skill("a"), skill("b")]);
-  expect(listSkills(f.skills).length).toBe(2);
-  expect(listActiveSkills(f.active).length).toBe(0); // ← 装进来 ≠ 激活
+  expect(listSkills(f.skills).map((s) => s.name)).toEqual(["a", "b"]);
 });
 
 test("撞名 fail-loud；覆盖须显式（热重载路径必须写 replace）", () => {
@@ -74,72 +59,11 @@ test("批量 add 撞名 → 先查后写，不留半批", () => {
   expect(getSkill(f.skills, "b")).toBeUndefined();
 });
 
-/* ══════════ 激活 ══════════ */
-
-test("激活不存在的 skill → not_found，不抛", () => {
-  const f = fixture();
-  const r = activateSkill(f.skills, f.active, "nope");
-  expect(r).toEqual({ ok: false, reason: "not_found" });
-});
-
-test("requiredTools 缺了 → missing_tools 带上缺哪几个（不让模型试半天）", () => {
-  const f = fixture(["read"]); // 只有 read
-  addSkills(f.skills, [skill("a", { requiredTools: ["read", "bash"] })]);
-  const r = activateSkill(f.skills, f.active, "a", { hasTool: f.hasTool });
-  expect(r.ok).toBe(false);
-  if (!r.ok && r.reason === "missing_tools") expect(r.missing).toEqual(["bash"]);
-});
-
-test("requiredTools 齐了 → 激活成功", () => {
-  const f = fixture(["read", "bash"]);
-  addSkills(f.skills, [skill("a", { requiredTools: ["read", "bash"] })]);
-  expect(activateSkill(f.skills, f.active, "a", { hasTool: f.hasTool }).ok).toBe(true);
-  expect(listActiveSkills(f.active).map((s) => s.name)).toEqual(["a"]);
-});
-
-test("modelInvocable:false 照样能被激活（那是给模型的门，人和 hook 有权）", () => {
-  const f = fixture();
-  addSkills(f.skills, [skill("a", { modelInvocable: false })]);
-  expect(activateSkill(f.skills, f.active, "a").ok).toBe(true);
-});
-
-test("重复激活：更新 instructions，但不改激活顺序", async () => {
-  const f = fixture();
-  addSkills(f.skills, [skill("a"), skill("b")]);
-  activateSkill(f.skills, f.active, "a", { instructions: "第一次" });
-  await new Promise((r) => setTimeout(r, 2));
-  activateSkill(f.skills, f.active, "b");
-  activateSkill(f.skills, f.active, "a", { instructions: "第二次" });
-
-  const active = listActiveSkills(f.active);
-  expect(active.map((s) => s.name)).toEqual(["a", "b"]); // 顺序没变
-  expect(active[0]?.instructions).toBe("第二次"); // 内容更新了
-});
-
-test("removeSkill 会连带撤下激活态（否则渲染会去找一个不存在的 skill）", () => {
+test("removeSkill：卸掉返回 true，没有返回 false", () => {
   const f = fixture();
   addSkills(f.skills, [skill("a")]);
-  activateSkill(f.skills, f.active, "a");
-  expect(removeSkill(f.skills, f.active, "a")).toBe(true);
-  expect(listActiveSkills(f.active).length).toBe(0);
-  expect(removeSkill(f.skills, f.active, "a")).toBe(false);
-});
-
-test("ActiveSkill 按 name 引用，热重载后拿到的是新内容", () => {
-  const f = fixture();
-  addSkills(f.skills, [skill("a", { content: "旧" })]);
-  activateSkill(f.skills, f.active, "a");
-  addSkills(f.skills, [skill("a", { content: "新" })], { replace: true });
-  // 激活态只记名字，正文每次从池里现取
-  expect(getSkill(f.skills, listActiveSkills(f.active)[0]!.name)?.content).toBe("新");
-});
-
-test("deactivate 幂等", () => {
-  const f = fixture();
-  addSkills(f.skills, [skill("a")]);
-  activateSkill(f.skills, f.active, "a");
-  expect(deactivateSkill(f.active, "a")).toBe(true);
-  expect(deactivateSkill(f.active, "a")).toBe(false);
+  expect(removeSkill(f.skills, "a")).toBe(true);
+  expect(removeSkill(f.skills, "a")).toBe(false);
 });
 
 /* ══════════ 创建 ══════════ */
@@ -166,7 +90,7 @@ test("createSkill 校验不合法的名字，返回错误结果而不是抛", ()
 
 /* ══════════ 模型可见面 ══════════ */
 
-test("skill_activate 对模型不开放的 skill 说不（方法层不查，这条路要查）", async () => {
+test("skill_activate 对模型不开放的 skill 说不", async () => {
   const f = fixture();
   addSkills(f.skills, [skill("secret", { modelInvocable: false })]);
   const tools = makeSkillTools(f);
@@ -183,6 +107,10 @@ test("skill_activate 缺工具时把缺哪几个说清楚", async () => {
   const out = await activate.execute({ name: "a" }, ctx());
   expect(out.isError).toBe(true);
   expect(out.content).toContain("bash");
+  // 工具齐了就给正文
+  const ok = await makeSkillTools({ ...f, hasTool: () => true }).find((t) => t.name === "skill_activate")!.execute({ name: "a" }, ctx());
+  expect(ok.isError).toBe(false);
+  expect(ok.content).toContain("a 的指令正文");
 });
 
 test("skill_activate 未知名字时把可用清单报出来", async () => {
@@ -195,19 +123,20 @@ test("skill_activate 未知名字时把可用清单报出来", async () => {
 
 /* ══════════ 接到 Agent 上 ══════════ */
 
-test("agent.skills 是池；state.activeSkills 是工作集视图（池不在 state 里）", async () => {
+test("agent.skills 是池；state.activeSkills 是激活中的那些（池不在 state 里）；收摊清空池", async () => {
   const agent = new Agent({
     model: FAKE_MODEL,
-    streamFunction: scriptedStreamFn([]),
+    streamFunction: scriptedStreamFn([toolTurn("c1", "skill_activate", { name: "a" }), textTurn("好")]),
     skills: [skill("a"), skill("b")],
   });
-  await mountBuiltinTools(agent); // 内建工具经 `echo:*` builtin Extension 注册
+  // 不用自己注册工具：构造时给了 skills（池非空），Agent 就把两件装上（2026-08-23 拍板）；池为空时仍然不装
+  await mountBuiltinTools(agent);
   expect(agent.skills.size).toBe(2);
   expect(agent.state.activeSkills).toEqual([]);
-  activateSkill(agent.skills, agent.activeSkills, "a");
+  await agent.prompt("用一下 a");
   expect(agent.state.activeSkills.map((s) => s.name)).toEqual(["a"]);
   await agent.dispose();
-  expect(agent.skills.size).toBe(0); // 收摊清空
+  expect(agent.skills.size).toBe(0);
 });
 
 test("requiredTools 查的是 agent 真实的工具面", async () => {
@@ -218,23 +147,10 @@ test("requiredTools 查的是 agent 真实的工具面", async () => {
     skills: [skill("a", { requiredTools: ["bash"] })],
   });
   await mountBuiltinTools(agent); // 内建工具经 `echo:*` builtin Extension 注册
-  expect(activateSkill(agent.skills, agent.activeSkills, "a", { hasTool: (n) => agent.tools.has(n) }).ok).toBe(false);
+  const activate = agent.tools.get("skill_activate")!;
+  expect((await activate.execute({ name: "a" }, ctx())).isError).toBe(true);
   registerTool(agent.tools, bash);
-  expect(activateSkill(agent.skills, agent.activeSkills, "a", { hasTool: (n) => agent.tools.has(n) }).ok).toBe(true);
-  await agent.dispose();
-});
-
-test("模型点名 skill_activate → 真的激活（工具走普通注册，无特权通道）", async () => {
-  const agent = new Agent({
-    model: FAKE_MODEL,
-    streamFunction: scriptedStreamFn([toolTurn("c1", "skill_activate", { name: "a" }), textTurn("好")]),
-    skills: [skill("a")],
-  });
-  await mountBuiltinTools(agent); // 内建工具经 `echo:*` builtin Extension 注册
-  // 不用自己注册了：构造时给了 skills（池非空），Agent 就把这两件装上（2026-08-23 拍板）。
-  // **池为空时仍然不装**——空可选集每轮白占 token，那条纪律没变。
-  await agent.prompt("用一下 a");
-  expect(agent.state.activeSkills.map((s) => s.name)).toEqual(["a"]);
+  expect((await activate.execute({ name: "a" }, ctx())).isError).toBe(false);
   await agent.dispose();
 });
 
@@ -248,7 +164,6 @@ test("skill_create：onCreate 没 settle 之前不许回执（工具说成功 = 
   });
   const tools = makeSkillTools({
     skills,
-    active: new Map(),
     onCreate: () => gate,
   });
   const create = tools.find((t) => t.name === "skill_create")!;
@@ -318,41 +233,3 @@ test("Agent 自己拥有 skill 机制：给了 skillStore，零池也装两件�
   expect(await dir.read("made/SKILL.md")).toContain("新建的");
   await agent.dispose();
 });
-
-/* ══════════ 激活总预算（2026-09-01 review P1：单条上限管不住连续激活 100 个） ══════════ */
-
-test("激活总预算：合计超过 SKILL_ACTIVE_TOTAL_CAP 就拒、回执带现状；重复激活不重复计费；超长正文按单条上限计", async () => {
-  const f = fixture();
-  const big = "x".repeat(SKILL_BODY_CAP); // 单条顶格
-  addSkills(f.skills, [
-    skill("a", { content: big }),
-    skill("b", { content: big }),
-    skill("c", { content: big }),
-    skill("d", { content: big }),
-    skill("e", { content: "小" }),
-  ]);
-  for (const n of ["a", "b", "c", "d"]) expect(activateSkill(f.skills, f.active, n).ok).toBe(true); // 4 × 16k = 64k，正好到顶
-  const r = activateSkill(f.skills, f.active, "e");
-  expect(r.ok).toBe(false);
-  if (!r.ok && r.reason === "budget") {
-    expect([r.used, r.needed, r.cap]).toEqual([4 * SKILL_BODY_CAP, 1, SKILL_ACTIVE_TOTAL_CAP]);
-    expect(r.active).toEqual(["a", "b", "c", "d"]);
-  } else {
-    throw new Error(`期望 budget 拒绝，收到 ${JSON.stringify(r)}`);
-  }
-  // 重复激活已激活的：不算新开销，仍然成功（只更新 instructions）
-  expect(activateSkill(f.skills, f.active, "a", { instructions: "again" }).ok).toBe(true);
-  expect(f.active.size).toBe(4);
-  // 模型那条路：拒绝文案说清「已激活多少、这个要多少、上限」，不让它试半天
-  const [activate] = makeSkillTools({ skills: f.skills, active: f.active, hasTool: f.hasTool });
-  const out = await (activate!.execute as (p: unknown, c: unknown) => Promise<{ isError: boolean; content: string }>)({ name: "e" }, ctx());
-  expect(out.isError).toBe(true);
-  expect(out.content).toContain("active skill budget");
-  expect(out.content).toContain(`limit ${SKILL_ACTIVE_TOTAL_CAP}`);
-
-  // 超长正文按单条上限（渲染时也只注入这么多）计费：一个 100k 的 skill 只算 16k，能激活
-  const g = fixture();
-  addSkills(g.skills, [skill("huge", { content: "y".repeat(100_000) })]);
-  expect(activateSkill(g.skills, g.active, "huge").ok).toBe(true);
-});
-
