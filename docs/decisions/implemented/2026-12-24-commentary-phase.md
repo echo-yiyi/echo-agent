@@ -1,6 +1,6 @@
 # 正文分清「中途说明」和「最终回答」
 
-> 状态:implemented · 提出 2026-12-24（用户：「我们现在要支持这些」「我理解我们都必须做这件事」）· 拍板 2026-12-24（见 [已拍板](#已拍板)）· 实现 2026-12-24 · **没有用真 key 实跑过**，见 [要用真 key 确认的](#要用真-key-确认的) · 改了公开类型 `TextBlock` / `ProviderEvent` / `ModelCapabilities` 与会话落盘格式（新字段都可选，旧会话不迁移）
+> 状态:implemented · 提出 2026-12-24（用户：「我们现在要支持这些」「我理解我们都必须做这件事」）· 拍板 2026-12-24（见 [已拍板](#已拍板)）· 实现 2026-12-24 · 当天用真 key 跑过 Claude，GPT 只测到请求被接受，见 [真 key 实测](#真-key-实测2026-12-24) · 改了公开类型 `TextBlock` / `ProviderEvent` / `ModelCapabilities` 与会话落盘格式（新字段都可选，旧会话不迁移）
 
 **给谁看**：接流式事件的前端与产品，和改这几个方言的 agent。假设已读 [一次运行的四层](../../design/run-loop-layers.md) 与 [Responses 方言](../implemented/2026-12-07-openai-responses-dialect.md)。
 
@@ -162,16 +162,30 @@ GLM 默认不分段给参数，目录里两款的 `params` 加 `tool_stream: tru
 
 ## 已知限制
 
-- Claude 的短句（一两句以内）在 Sonnet 5.5 上仍是普通正文，没有标记（[参考页](https://platform.claude.com/docs/en/build-with-claude/thinking/progress-updates/reference)）。Claude 也不标最终回答，所以它的正文只有「中途说明」和「没标」两种。
+- **Claude 的多数中途说明没有标记。** 超过一两句的才是进度块，短句仍是普通正文（[参考页](https://platform.claude.com/docs/en/build-with-claude/thinking/progress-updates/reference)点名 Sonnet 5.5；实测 Opus 5.5 的短句也是）。下面的实测里，工具调用前的 10 段说明只有 1 段带标记。Echo 不推断，所以前端会收到没标记的「我先看一下 auth.py」。Claude 也不标最终回答，所以它的正文只有「中途说明」和「没标」两种。
 - Claude 的进度文字是摘要，可能一条都没有，effort 越高越少。
 - Claude 的响应被截断时，最后一个进度块的文字可能是一句固定英文 `This part of the response was interrupted before it finished.`，照样标成中途说明。
 
-## 要用真 key 确认的
+## 真 key 实测（2026-12-24）
 
-实现时这台机器上没有 OpenAI 与 Anthropic 的 key，以下都还没测；有结果后写回本条。前两项任何一种结果都不改数据形状：GPT 不给就空着；Claude 若拒收，去掉目录里的 `progressUpdates` 就回到原来的请求。
+经 `Models.stream` 发真请求，外面包一层只读的记录（状态码、请求体、原始流）。脚本不进仓库。
 
-- GPT-5.6 会不会给 `phase`，`added` 时给还是 `done` 才给。官方指南点名的是 5.5 与 5.4。
-- Claude 的 `updates` 与现有的 `block_binding` 一起发，请求是否照常。
+**Claude（Sonnet 5.5 与 Opus 5.5）**
+
+- `updates`、`block_binding` 与两个 beta 值一起发，两款都返回 200。
+- 收到过一次真的进度块（Sonnet 5.5，让它顺着文件一个个查）：前一个 thinking 块没有字、只有签名，后一个有 151 个字和签名。前者仍是思考，后者标成了 `commentary`。
+- 下一轮把这两块都还原成 thinking 带回去：返回 200，`input_transformations` 是空的，没有块被丢。
+- Opus 5.5 在这几轮里只说了短句，没有出现进度块，所以它的进度块还没有真数据。
+- 提示词里要求模型「讲清排除了什么、怀疑什么」会被拒答（类别 `reasoning_extraction`）。官方示例的写法「Before each tool call, say what you found and what comes next.」没有被拒。
+
+**GPT（5.6 Luna）**
+
+- 历史里的 assistant 条目带 `phase`：返回 200，没有被当成不认识的字段。
+- 账户余额用完（`credit_balance_exhausted`），没有任何输出。
+
+**还没测到的**
+
+- GPT-5.6 会不会给 `phase`，`added` 时给还是 `done` 才给。官方指南点名的是 5.5 与 5.4。不给就空着，数据形状不变。
 - GLM 的 coding 端点认不认 `tool_stream`，`glm-5.3-flash` 是否也认。
 - DeepSeek 的 Responses 接口调工具前会不会给 `commentary`。只影响以后要不要换接口。
 
