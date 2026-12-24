@@ -123,23 +123,29 @@ test("① 工具里改的任务清单挂在那次工具调用上（scope.toolCal
   expect(records.some((e) => e.name === "tool.execute" && e.scope.toolCallId === "t1")).toBe(true);
 });
 
-test("① 定时工具的登记、取消与建不成的决定都挂在那次调用上；宿主直接登记的不带", async () => {
+test("① 定时工具的登记、改动、取消与建不成、改不成的决定都挂在那次调用上；宿主直接登记的不带", async () => {
   const clock = new FakeClock(Date.UTC(2026, 0, 1, 12, 0, 0));
   const ctx = createAgentSchedule(new InMemoryStore(), { clock });
   const { sink, handed } = projections<ScheduleFact>(scheduleFactDescriptor);
   ctx.observe = sink;
   const tools = makeScheduleTools(inProcessSchedule(ctx));
   const create = tools.find((t) => t.name === "schedule_create")!;
+  const update = tools.find((t) => t.name === "schedule_update")!;
   const cancel = tools.find((t) => t.name === "schedule_cancel")!;
   const made = await create.execute({ prompt: "看一眼", every_seconds: 3600 } as never, { toolCallId: "k1" } as never);
   expect(made.isError).toBe(false);
   const id = (made.metadata as { schedule: { id: string } }).schedule.id;
+  expect((await update.execute({ id, prompt: "再看一眼" } as never, { toolCallId: "u1" } as never)).isError).toBe(false);
+  expect((await update.execute({ id } as never, { toolCallId: "u2" } as never)).isError).toBe(true);
   expect((await cancel.execute({ id } as never, { toolCallId: "k2" } as never)).isError).toBe(false);
   expect((await create.execute({ prompt: "p" } as never, { toolCallId: "k3" } as never)).isError).toBe(true);
   await addSchedule(ctx, { id: "host", kind: "every", everyMs: 3_600_000, prompt: "p", createdAt: clock.now() });
 
   const created = handed.filter((p) => p.name === "schedule.created");
   expect(created.map((p) => p.scope.toolCallId)).toEqual(["k1", undefined]);
+  expect(handed.find((p) => p.name === "schedule.updated")).toMatchObject({ scope: { toolCallId: "u1" }, attributes: { scheduleId: id, scheduleKind: "every" } });
+  const unchanged = handed.find((p) => p.name === "decision" && p.attributes.point === "schedule.update")!;
+  expect([unchanged.attributes.outcome, unchanged.attributes.reason, unchanged.scope.toolCallId]).toEqual(["reject", "no_change", "u2"]);
   expect(handed.find((p) => p.name === "schedule.cancelled")?.scope.toolCallId).toBe("k2");
   // 决定属于哪次工具调用：只在 scope（2026-12-08，attributes 不再带 toolCallId）
   const refused = handed.find((p) => p.name === "decision" && p.attributes.point === "schedule.add")!;

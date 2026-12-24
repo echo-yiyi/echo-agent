@@ -50,7 +50,7 @@ export type ClassifierOnError = (typeof CLASSIFIER_ON_ERROR)[number];
 export const KERNEL_SAFE_TOOLS: readonly string[] = Object.freeze([
   "tool_search", "tool_output_read", "transcript_read",
   "TaskCreate", "TaskGet", "TaskList", "TaskUpdate",
-  "memory", "schedule_create", "schedule_list", "schedule_cancel",
+  "memory", "schedule_create", "schedule_update", "schedule_list", "schedule_cancel",
   "skill_activate", "ask_user", "subagent",
   "session_create", "session_list", "session_send", "session_close",
 ]);

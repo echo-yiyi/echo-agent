@@ -315,7 +315,7 @@ export type EchoAgentOptions = Omit<
    */
   streamFunction?: AgentOptions["streamFunction"];
   /**
-   * 把定时任务接到自己的调度系统上（2026-12-23）：实现建、列、取消三个方法，要守的规则见 `AgentSchedulePort`。
+   * 把定时任务接到自己的调度系统上（2026-12-23）：实现建、改、列、取消四个方法，要守的规则见 `AgentSchedulePort`。
    * 不给 = 进程内那一套：任务存在会话目录的 `schedules.json`，由会话自己的进程触发，进程不在就不响。
    */
   schedule?: AgentSchedulePort;

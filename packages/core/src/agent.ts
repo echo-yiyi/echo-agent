@@ -311,13 +311,13 @@ export type AgentOptions = {
    */
   memory?: AgentMemories;
   /**
-   * 定时任务。不传 = 没有闹钟能力。传了 = attach + 注册三个内核工具
-   * （schedule_create/list/cancel）+ dispose 链（内含 stop，不留野定时器）。
+   * 定时任务。不传 = 没有闹钟能力。传了 = attach + 注册四个内核工具
+   * （schedule_create/update/list/cancel）+ dispose 链（内含 stop，不留野定时器）。
    * **不自动 start**——「agent 会自己醒」是强行为，`agent.schedule.start()` 显式开。
    */
   schedule?: AgentSchedule;
   /**
-   * 外部调度系统（2026-12-23）。与 `schedule` 二选一：给了它，三个工具改走它，本 agent 没有定时器、不写 `schedules.json`，
+   * 外部调度系统（2026-12-23）。与 `schedule` 二选一：给了它，四个工具改走它，本 agent 没有定时器、不写 `schedules.json`，
    * 到点由外部经 `openSessionIngress()` 投回来。
    */
   schedulePort?: AgentSchedulePort;

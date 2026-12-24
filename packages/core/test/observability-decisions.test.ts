@@ -33,7 +33,7 @@ import { FakeClock } from "../src/schedule/clock.ts";
 import { addSchedule, createAgentSchedule, startSchedule, stopSchedule, tickSchedule, type AgentSchedule } from "../src/schedule/harness.ts";
 import { inProcessSchedule } from "../src/schedule/backend.ts";
 import { makeScheduleTools } from "../src/schedule/tools.ts";
-import { scheduleFactDescriptor } from "../src/schedule/observe.ts";
+import { SCHEDULE_UPDATE, scheduleFactDescriptor } from "../src/schedule/observe.ts";
 
 const temps: string[] = [];
 const running: Echo[] = [];
@@ -841,6 +841,19 @@ test("建定时任务被拒（2026-12-02）：创建闸与 schedule_create 工�
   ]);
   expect(refused[0]![3]).toBe("Give exactly one of at / every_seconds / cron");
   expect(refused[5]![3]).toBe("Schedule 's1' already exists");
+});
+
+test("改定时任务被拒（2026-12-24）：每个原因各记一条 schedule.update 的拒绝，不记到 schedule.add 上；给模型的那句英文也进 note", async () => {
+  const { ctx, clock, rows } = scheduleSink();
+  await addSchedule(ctx, { id: "s1", kind: "every", everyMs: 60_000, prompt: "p", createdAt: clock.now() });
+  const update = makeScheduleTools(inProcessSchedule(ctx)).find((t) => t.name === "schedule_update")!;
+  const says: string[] = [];
+  for (const params of [{}, { prompt: "" }, { every_seconds: 5 }, { at: "2020-01-01T00:00:00Z" }, { cron: "nope" }, { at: "x", cron: "y" }, { at: "x" }, { every_seconds: "1h" }]) {
+    says.push(String((await update.execute({ id: "s1", ...params } as never, {} as never)).content));
+  }
+  const refused = rows();
+  expect(refused.map((r) => r.slice(0, 3))).toEqual(SCHEDULE_UPDATE.reasons.map((reason) => ["schedule.update", "reject", reason]));
+  expect(refused.map((r) => r[3])).toEqual(says);
 });
 
 test("定时器这一拍（2026-12-02）：上一拍卡在投递上时每拍都交 schedule.tick 的跳过，只记头一条；走完一拍之后再卡住照记；到期放行不记", async () => {

@@ -1,8 +1,8 @@
-// 三个工具背后的那一层：进程内的登记表（缺省），或使用方经 `AgentSchedulePort` 接进来的调度系统。
+// 四个工具背后的那一层：进程内的登记表（缺省），或使用方经 `AgentSchedulePort` 接进来的调度系统。
 // 工具只认 `ScheduleBackend`，不知道后面是哪一种。
 
 import type { Clock } from "./clock.ts";
-import { addSchedule, cancelSchedule, listSchedules, nextFireAt, observeSchedule, scheduleStatus, type AgentSchedule, type ScheduleProbe } from "./harness.ts";
+import { addSchedule, cancelSchedule, listSchedules, nextFireAt, observeSchedule, scheduleStatus, updateSchedule, type AgentSchedule, type ScheduleProbe } from "./harness.ts";
 import type { AgentSchedulePort, ScheduleCall, ScheduleListing } from "./port.ts";
 import type { Schedule } from "./types.ts";
 
@@ -14,16 +14,19 @@ export type ScheduleBackend = Readonly<{
   probe: ScheduleProbe;
   minIntervalMs?: number;
   create(schedule: Schedule, call: ScheduleToolCall): Promise<void>;
+  /** 按 id 整条替换，语义见 `AgentSchedulePort.update`。 */
+  update(schedule: Schedule, call: ScheduleToolCall): Promise<boolean>;
   list(call: ScheduleToolCall): Promise<readonly ScheduleListing[]>;
   cancel(id: string, call: ScheduleToolCall): Promise<boolean>;
 }>;
 
-/** 缺省：进程内的登记表。created / cancelled 由 `addSchedule` / `cancelSchedule` 自己记。 */
+/** 缺省：进程内的登记表。created / updated / cancelled 由 `addSchedule` / `updateSchedule` / `cancelSchedule` 自己记。 */
 export function inProcessSchedule(ctx: AgentSchedule): ScheduleBackend {
   return {
     probe: ctx,
     ...(ctx.minIntervalMs === undefined ? {} : { minIntervalMs: ctx.minIntervalMs }),
     create: (schedule, call) => addSchedule(ctx, schedule, undefined, call.toolCallId),
+    update: (schedule, call) => updateSchedule(ctx, schedule, call.toolCallId),
     list: async () => {
       const entries = await listSchedules(ctx);
       const now = ctx.clock.now();
@@ -46,6 +49,11 @@ export function externalSchedule(port: AgentSchedulePort, deps: { sessionId: () 
     async create(schedule, call) {
       await orAborted(port.create(schedule, callOf(call)), call.signal, "Cancelled before the scheduler answered; the schedule may still have been created, check schedule_list");
       observeSchedule(probe, { kind: "created", id: schedule.id, scheduleKind: schedule.kind, toolCallId: call.toolCallId }, probe.clock.now());
+    },
+    async update(schedule, call) {
+      const updated = await orAborted(port.update(schedule, callOf(call)), call.signal, "Cancelled before the scheduler answered; the schedule may already have been changed, check schedule_list");
+      if (updated) observeSchedule(probe, { kind: "updated", id: schedule.id, scheduleKind: schedule.kind, toolCallId: call.toolCallId }, probe.clock.now());
+      return updated;
     },
     async list(call) {
       return await orAborted(port.list(callOf(call)), call.signal, "Cancelled before the scheduler answered");

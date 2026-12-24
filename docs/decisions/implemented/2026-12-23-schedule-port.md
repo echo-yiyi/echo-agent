@@ -1,12 +1,12 @@
 # 定时任务开一个端口：使用方可以接任何分布式调度系统
 
-> 状态:implemented · 提出 2026-12-23（有使用者要求部署时能接分布式 schedule）· 方向拍板 2026-12-23（用户：「把规则和工具存储剥离」「目标就是可配置，使用方可以接任何的分布式 schedule，只要满足，提供工具入口就行」「我要的就是接任何分布式系统」）· 接口形状、外部五条规则与条数上限归实现方，2026-12-23 用户同意并让开始实现 · 实现 2026-12-23 · 落地 `packages/core/src/schedule/port.ts` / `backend.ts` / `delivery.ts`、`packages/core/src/session/ingress.ts`
+> 状态:implemented · 提出 2026-12-23（有使用者要求部署时能接分布式 schedule）· 方向拍板 2026-12-23（用户：「把规则和工具存储剥离」「目标就是可配置，使用方可以接任何的分布式 schedule，只要满足，提供工具入口就行」「我要的就是接任何分布式系统」）· 接口形状、外部五条规则与条数上限归实现方，2026-12-23 用户同意并让开始实现 · 实现 2026-12-23 · 2026-12-24 加第四个方法 `update`（[记录](2026-12-24-schedule-update.md)，下文已按四个方法改写）· 落地 `packages/core/src/schedule/port.ts` / `backend.ts` / `delivery.ts`、`packages/core/src/session/ingress.ts`
 
 **给谁看**：要把 agent 的定时任务接到自己调度系统上的部署方，和实现这个端口的 agent。假设已知 [会话](../../design/sessions.md) 的 inbox 与 lease，以及 [会话投递口](2026-11-16-session-ingress.md)。
 
 **解决什么**：现在的定时任务只能存在会话目录里、由会话自己的进程触发，进程退了就不响，部署方也没有地方换掉它。
 
-**最终形态**：core 出三个工具和建任务时的校验，后面接一个端口 `AgentSchedulePort`，只有建、列、取消三个方法。存在哪、谁来触发、错过怎么补，都归端口的实现方。不传端口就是今天的行为。
+**最终形态**：core 出四个工具和建、改任务时的校验，后面接一个端口 `AgentSchedulePort`，只有建、改、列、取消四个方法。存在哪、谁来触发、错过怎么补，都归端口的实现方。不传端口就是今天的行为。
 
 **接入方先看**：[外部要保证什么](#外部要保证什么)。**怎么算做完**：见 [验收](#验收)。
 
@@ -29,7 +29,7 @@
 
 ## 决定
 
-### 1. 端口只有三个方法
+### 1. 端口只有四个方法
 
 ```ts
 type ScheduleBase = { readonly id: string; readonly prompt: string; readonly createdAt: number };
@@ -52,6 +52,8 @@ type ScheduleListing = Readonly<{
 interface AgentSchedulePort {
   /** resolve = 已持久登记、到点会触发。建不了就 reject，错误文字原样给模型看。 */
   create(schedule: Schedule, call: ScheduleCall): Promise<void>;
+  /** 按 id 整条替换；没有这一条返回 false。改不了就 reject，旧的那条要还在。 */
+  update(schedule: Schedule, call: ScheduleCall): Promise<boolean>;
   /** 这段会话还有效的全部条目。 */
   list(call: ScheduleCall): Promise<readonly ScheduleListing[]>;
   /** 没有这一条返回 false。 */
@@ -65,14 +67,14 @@ interface AgentSchedulePort {
 
 `createEcho({ agent: { schedule: port } })`，与 `agent.mcp` 并列。[`Product`](../../../packages/base/src/product.ts#symbol=Product) 的 `preset` 本来就能交 `agent` 这一组，所以产品不用等 base 改就能接。
 
-- **不传**：用内建的进程内实现，工具后面接的是现有的建、列、取消三个函数。触发、补跑、落盘的代码不动。
+- **不传**：用内建的进程内实现，工具后面接的是登记表的建、改、列、取消四个函数。触发、补跑、落盘的代码不动。
 - **传了**：不造内建那套，会话里没有定时器，也不写 `schedules.json`。于是触发方只有一个，不需要开关来声明由谁触发。
 
 ### 3. 校验留在 core，端口之前做
 
-触发方式三选一、时间能解析、间隔至少 60 秒、一次性时刻没过、cron 合法、prompt 非空：这些不看已有条目，对所有实现都一样，不通过就不调端口。撞 id 与条数上限要看已有条目，归实现方（2026-12-23 用户拍板）：core 要查上限就得每次建任务先远程列一遍，而且 50 这个数对外部系统没有依据。代价是实现方不设上限时，模型可以一直建。内建实现照旧拒绝第 51 条。
+触发方式三选一、时间能解析、间隔至少 60 秒、一次性时刻没过、cron 合法、prompt 非空：这些对所有实现都一样，建和改都查，不通过就不调端口的 `create` / `update`。撞 id 与条数上限要看已有条目，归实现方（2026-12-23 用户拍板）：core 要查上限就得每次建任务先远程列一遍，而且 50 这个数对外部系统没有依据。代价是实现方不设上限时，模型可以一直建。内建实现照旧拒绝第 51 条。
 
-观测上，建任务被拒的决定与 `schedule.created` / `schedule.cancelled` 在两种实现下都照记。触发在外部时 core 看不到它，没有 `schedule.delivered`，从收件的 `inbox.accepted` 看。
+观测上，建、改被拒的决定与 `schedule.created` / `schedule.updated` / `schedule.cancelled` 在两种实现下都照记。触发在外部时 core 看不到它，没有 `schedule.delivered`，从收件的 `inbox.accepted` 看。
 
 ### 4. 到点投递：给一个函数，投递口补上自定义存储
 
@@ -89,11 +91,11 @@ interface AgentSchedulePort {
 
 对调度系统的要求只有五条，守住就能接：
 
-1. **说建好了，就真的存住了。** `create` resolve 之前把整个 `Schedule` 和 `sessionId` 持久存下（纯 JSON）。存不住就 reject，并且之后不许响；结果不明时，让它能在 `list` 里看到。
-2. **按条目里的规则和时区触发。** 表达不了的在 `create` 时 reject，不要存一个近似的。各家 cron 写法不同（例如 EventBridge 是六段），翻译归实现方。
+1. **说建好了、改好了，就真的存住了。** `create` / `update` resolve 之前把整个 `Schedule` 和 `sessionId` 持久存下（纯 JSON）。存不住就 reject：新建的之后不许响，改的那条照旧按原来的响；结果不明时，让它能在 `list` 里看到。
+2. **按条目里的规则和时区触发。** 表达不了的在 `create` / `update` 时 reject，不要存一个近似的。`update` 时 `createdAt` 变了就从它重新算，没变就保持节奏。各家 cron 写法不同（例如 EventBridge 是六段），翻译归实现方。
 3. **触发了就至少投成功一次。** 用 `openSessionIngress` 投 `scheduleDelivery(schedule)`，返回 `accepted` 才算投到；`rejected` 或抛错就重试。一次性任务停机错过了也要补投，不能因为过点就丢；周期任务错过的可以不补。例外：`runtime-disposed` 表示会话已关或已删，停止重试并删掉这条任务。
 4. **投完让会话跑起来。** 先投递、再启动。会话已经在跑时启动会失败、提示锁被占，这不算错；隔几秒再试一次，防止占着锁的那个刚好在退出。
-5. **按会话隔离，取消要生效。** `list` 和 `cancel` 只碰这个 `sessionId` 的任务；`cancel` 返回 true 之后不再安排新的触发，已经在路上的那一次可以到。
+5. **按会话隔离，改和取消要生效。** `update`、`list` 和 `cancel` 只碰这个 `sessionId` 的任务；`update` 返回 true 之后只按新的那条安排触发，`cancel` 返回 true 之后不再安排新的触发，已经在路上的那一次可以到。
 
 错误文字会原样进模型上下文，不要带凭据或内部地址。请求超时由实现方自己设；用户中止这一轮时工具不再等，会告诉模型结果不明、去 `schedule_list` 看。
 
@@ -122,7 +124,7 @@ interface AgentSchedulePort {
 
 除最后一条，去掉对应实现都实测会红：
 
-- [传了端口](../../../packages/core/test/schedule-port.test.ts#test=传了端口三个工具都走它带会话-idagent-里没有定时器到点什么都不投也不写-schedulesjson)：三个工具都走它、带会话 id；没有定时器，不写 `schedules.json`。
+- [传了端口](../../../packages/core/test/schedule-port.test.ts#test=传了端口工具都走它带会话-idagent-里没有定时器到点什么都不投也不写-schedulesjson)：工具都走它、带会话 id；没有定时器，不写 `schedules.json`。
 - 走完整条路：[本地会话目录](../../../packages/core/test/schedule-port.test.ts#test=走完整条路模型建任务-会话退出-外部到点投两次-会话重新打开模型只处理一次)与[自定义 `store`](../../../packages/core/test/schedule-port.test.ts#test=走完整条路会话放在自定义-store-里同上)各一遍，到点投两次也只处理一次；[投递口的 `store`](../../../packages/core/test/schedule-port.test.ts#test=opensessioningress-的-store里面没有这段会话会话关了与-sessionsroot-同时给打开就抛打开之后关的拒成-runtime-disposed) 在会话不存在、已关、参数冲突时怎么拒。
 - [端口建不了](../../../packages/core/test/schedule-port.test.ts#test=端口建不了工具返回错误文字原样不记-schedulecreated建成与取消各记一次挂在那次调用上)：错误文字原样给模型，不记 `schedule.created`。
 - [不合法的任务](../../../packages/core/test/schedule-port.test.ts#test=不合法的任务在调端口之前就拒拒绝的决定照记坏-cron间隔过短时刻已过空-prompt触发方式不止一种)在调端口之前就拒。

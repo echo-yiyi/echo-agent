@@ -1,11 +1,12 @@
 // Schedule 的领域观测（Schedule 行）：唯一 emission point 在 harness.ts——
-//   · created / cancelled：`add / cancel` 的 `save()` settle 之后；
+//   · created / updated / cancelled：`add / update / cancel` 的 `save()` settle 之后；
 //   · delivered：`tickSchedule` / `catchUp` 的 deliver callback 返回之后（投递被接受才算）；
 //   · bookkeeping-failed：投递之后簿记 `save()` 抛错。
 // 这些多发生在 run 之外：没有 runId 就是 runtime activity，经 snapshot → subscribe 取得。
 //
 // 决定点（docs/decisions/implemented/2026-11-30-decision-points-one-record.md §7 第 3 步第 5 小步，2026-12-02）：
 //   · `schedule.add`：建不建（创建闸六条 + `schedule_create` 工具自己的三条前置校验）；
+//   · `schedule.update`：改不改（`schedule_update` 工具的校验，2026-12-24）；
 //   · `schedule.tick`：这一拍走不走（上一拍还卡在投递上就跳过，每拍一判，`repeat: "on_change"`）；
 //   · `schedule.fire`：到期的这条投不投——周期任务的欠账超了窗是跳过 · missed（此前记成 `schedule.missed`）。
 //     一次性任务不在此列——迟到也照投，见 harness.ts 的 catchUp。
@@ -27,6 +28,16 @@ export const SCHEDULE_ADD = {
   pass: "drop",
 } as const satisfies DecisionPoint;
 
+/**
+ * 一条定时任务改不改（`schedule_update` 工具，2026-12-24）：拒绝 · no_change（什么都没给）/ bad_trigger（at / every_seconds / cron
+ * 给了不止一种），其余与 `SCHEDULE_ADD` 同义。拒了的旧的那条原样留着。放行不记——改成的有 `schedule.updated`。
+ */
+export const SCHEDULE_UPDATE = {
+  id: "schedule.update",
+  reasons: ["no_change", "empty_prompt", "interval_too_short", "in_past", "bad_cron", "bad_trigger", "bad_time", "bad_interval"],
+  pass: "drop",
+} as const satisfies DecisionPoint;
+
 /** 定时器这一拍走不走（`tickSchedule`）：跳过 · in_flight（上一拍还卡在投递上，不许重入）。每拍一判，只记变化。 */
 export const SCHEDULE_TICK = { id: "schedule.tick", reasons: ["in_flight"], pass: "drop", repeat: "on_change" } as const satisfies DecisionPoint;
 
@@ -37,11 +48,11 @@ export const SCHEDULE_TICK = { id: "schedule.tick", reasons: ["in_flight"], pass
 export const SCHEDULE_FIRE = { id: "schedule.fire", reasons: ["missed"], pass: "drop" } as const satisfies DecisionPoint;
 
 /** 定时声明的全部决定点（公开读面 `DECISION_POINTS` 从这里汇总）。 */
-export const SCHEDULE_DECISION_POINTS: readonly DecisionPoint[] = [SCHEDULE_ADD, SCHEDULE_TICK, SCHEDULE_FIRE];
+export const SCHEDULE_DECISION_POINTS: readonly DecisionPoint[] = [SCHEDULE_ADD, SCHEDULE_UPDATE, SCHEDULE_TICK, SCHEDULE_FIRE];
 
-export type ScheduleFactKind = "created" | "cancelled" | "delivered" | "bookkeeping-failed";
+export type ScheduleFactKind = "created" | "updated" | "cancelled" | "delivered" | "bookkeeping-failed";
 
-/** 登记表上发生的事（created / cancelled / delivered / bookkeeping-failed）。 */
+/** 登记表上发生的事（created / updated / cancelled / delivered / bookkeeping-failed）。 */
 export type ScheduleLedgerFact = Readonly<{
   kind: ScheduleFactKind;
   id: string;
@@ -50,7 +61,7 @@ export type ScheduleLedgerFact = Readonly<{
   via?: "tick" | "catch-up";
   /** delivered：投进去的那条收件记录（因果，2026-12-02），与 `inbox.accepted` 的 `recordId` 对得上。 */
   recordId?: string;
-  /** created / cancelled：在工具里做的，那次调用（因果，2026-12-02）。投影进 scope。 */
+  /** created / updated / cancelled：在工具里做的，那次调用（因果，2026-12-02）。投影进 scope。 */
   toolCallId?: string;
   message?: string;
   occurredAt: number;
@@ -63,7 +74,7 @@ export const SCHEDULE_INSTRUMENTATION = { name: "echo.schedule", version: "2" } 
 
 /**
  * 定时器自己判出来的事实（2026-12-08）：那一拍走不走（`schedule.tick`）、到期的投不投（`schedule.fire`）、按点投递与投递后记账失败。
- * 它们与此刻在跑的 run 无关，记成 run 之外的活动；在工具里建、取消、被拒的那几条照旧跟着当时的 run。
+ * 它们与此刻在跑的 run 无关，记成 run 之外的活动；在工具里建、改、取消、被拒的那几条照旧跟着当时的 run。
  */
 function isBackgroundScheduleFact(fact: ScheduleFact): boolean {
   if (fact.kind === "decision") return isBackgroundDecision(fact.decision) || fact.decision.point.id === SCHEDULE_FIRE.id;

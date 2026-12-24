@@ -1,4 +1,4 @@
-// 定时任务端口（2026-12-23，docs/decisions/implemented/2026-12-23-schedule-port.md）：使用方把自己的调度系统接在三个工具后面。
+// 定时任务端口（2026-12-23，docs/decisions/implemented/2026-12-23-schedule-port.md）：使用方把自己的调度系统接在四个工具后面。
 //
 // 这里的 `FakeScheduler` 演的是外部调度系统：自己存、自己触发，只守 `AgentSchedulePort` 头注的五条。
 
@@ -46,6 +46,13 @@ class FakeScheduler implements AgentSchedulePort {
     // 真的外部系统存的是 JSON：这里也过一遍，验「整个 Schedule 是纯 JSON、原样传回就能投」
     this.jobs.push({ sessionId: call.sessionId, schedule: JSON.parse(JSON.stringify(schedule)) as Schedule });
   }
+  async update(schedule: Schedule, call: ScheduleCall): Promise<boolean> {
+    this.calls.push(`update@${call.sessionId}`);
+    const job = this.jobs.find((j) => j.sessionId === call.sessionId && j.schedule.id === schedule.id);
+    if (job === undefined) return false;
+    job.schedule = JSON.parse(JSON.stringify(schedule)) as Schedule;
+    return true;
+  }
   async list(call: ScheduleCall): Promise<readonly ScheduleListing[]> {
     this.calls.push(`list@${call.sessionId}`);
     return this.jobs.filter((j) => j.sessionId === call.sessionId).map(({ schedule }) => ({ schedule }));
@@ -75,8 +82,8 @@ async function open(turns: ScriptedTurn[], opts: Partial<CreateEchoOptions>): Pr
   return echo;
 }
 
-/** 三个工具都是延迟工具：模型先经 tool_search 取过，下一轮才能调。 */
-const load = (id: string): ScriptedTurn => toolTurn(id, "tool_search", { names: ["schedule_create", "schedule_list", "schedule_cancel"] });
+/** 这几个都是延迟工具：模型先经 tool_search 取过，下一轮才能调。 */
+const load = (id: string): ScriptedTurn => toolTurn(id, "tool_search", { names: ["schedule_create", "schedule_update", "schedule_list", "schedule_cancel"] });
 
 const fired = (echo: Echo): AgentMessage[] => echo.agent.state.messages.filter((m) => m.role === "environment" && m.source === "schedule");
 
@@ -88,14 +95,14 @@ async function until(check: () => boolean, what: string): Promise<void> {
   }
 }
 
-/** 直接拿三个工具：不经模型，断言工具怎么对待后端。 */
+/** 直接拿四个工具：不经模型，断言工具怎么对待后端。 */
 function toolsOn(port: AgentSchedulePort, probe: ScheduleProbe = { clock: systemClock }) {
-  const [create, list, cancel] = makeScheduleTools(externalSchedule(port, { sessionId: () => "s-1", probe }));
+  const [create, update, list, cancel] = makeScheduleTools(externalSchedule(port, { sessionId: () => "s-1", probe }));
   const ctx = { runId: "r1", turnId: "t1", toolCallId: "c1", workspace: "/", sessionId: null, iteration: 0 };
-  return { create: create!, list: list!, cancel: cancel!, ctx };
+  return { create: create!, update: update!, list: list!, cancel: cancel!, ctx };
 }
 
-test("传了端口：三个工具都走它、带会话 id；agent 里没有定时器，到点什么都不投，也不写 schedules.json", async () => {
+test("传了端口：工具都走它、带会话 id；agent 里没有定时器，到点什么都不投，也不写 schedules.json", async () => {
   const scheduler = new FakeScheduler();
   const store = new InMemoryDir();
   const clock = new FakeClock(Date.now());
@@ -173,7 +180,7 @@ test("端口建不了：工具返回错误、文字原样，不记 schedule.crea
   const facts: ScheduleFact[] = [];
   const probe: ScheduleProbe = { clock: systemClock, observe: { offer: (f) => void facts.push(f) } as NonNullable<ScheduleProbe["observe"]> };
   const scheduler = new FakeScheduler();
-  const broken: AgentSchedulePort = { create: async () => Promise.reject(new Error("quota exceeded")), list: async () => Promise.reject(new Error("unreachable")), cancel: async () => Promise.reject(new Error("unreachable")) };
+  const broken: AgentSchedulePort = { create: async () => Promise.reject(new Error("quota exceeded")), update: async () => Promise.reject(new Error("read-only")), list: async () => Promise.reject(new Error("unreachable")), cancel: async () => Promise.reject(new Error("unreachable")) };
 
   const bad = toolsOn(broken, probe);
   expect(await bad.create.execute({ prompt: "p", every_seconds: 60 }, bad.ctx)).toMatchObject({ isError: true, content: "quota exceeded" });
@@ -210,12 +217,51 @@ test("不合法的任务在调端口之前就拒，拒绝的决定照记：坏 c
   expect(refused.map((d) => d.reason)).toEqual(["bad_cron", "interval_too_short", "in_past", "empty_prompt", "bad_trigger"]);
 });
 
+test("schedule_update 走端口：先列出旧的那条、并好校验好，再整条交过去；只改 prompt 时 createdAt 不变，换触发方式时是此刻；没给的项保持原样", async () => {
+  const facts: ScheduleFact[] = [];
+  const clock = new FakeClock(Date.parse("2026-08-05T09:00:00Z"));
+  const probe: ScheduleProbe = { clock, observe: { offer: (f) => void facts.push(f) } as NonNullable<ScheduleProbe["observe"]> };
+  const scheduler = new FakeScheduler();
+  const { create, update, ctx } = toolsOn(scheduler, probe);
+  await create.execute({ prompt: "日报", cron: "0 9 * * *" }, ctx);
+  const first = scheduler.jobs[0]!.schedule;
+  scheduler.calls.length = 0;
+
+  clock.advance(60_000);
+  const words = await update.execute({ id: first.id, prompt: "周报" }, ctx);
+  expect(scheduler.calls).toEqual(["list@s-1", "update@s-1"]);
+  expect(scheduler.jobs[0]!.schedule).toEqual({ ...first, prompt: "周报" });
+  expect(words.content).toBe(`Updated schedule ${first.id}: cron '0 9 * * *' (local time).`); // 端口没说下次什么时候响，就不说
+
+  const time = await update.execute({ id: first.id, every_seconds: 3600 }, ctx);
+  expect(scheduler.jobs[0]!.schedule).toEqual({ id: first.id, prompt: "周报", createdAt: clock.now(), kind: "every", everyMs: 3_600_000 });
+  expect(time.content).toStartWith(`Updated schedule ${first.id}: every 3600s; next fire `);
+  expect(facts.map((f) => (f.kind === "decision" ? "decision" : `${f.kind}:${f.id}:${f.toolCallId}`))).toEqual([`created:${first.id}:c1`, `updated:${first.id}:c1`, `updated:${first.id}:c1`]);
+});
+
+test("schedule_update 改不了：没有这一条、列出来之后刚没了、端口报错、用户中止——各说各的，端口报错的文字原样", async () => {
+  const s: Schedule = { id: "a", prompt: "p", createdAt: 0, kind: "every", everyMs: 60_000 };
+  const base: AgentSchedulePort = { create: async () => {}, update: async () => true, list: async () => [{ schedule: s }], cancel: async () => false };
+  const run = async (port: Partial<AgentSchedulePort>, id = "a", signal?: AbortSignal) => {
+    const { update, ctx } = toolsOn({ ...base, ...port });
+    return await update.execute({ id, prompt: "新的" }, { ...ctx, ...(signal === undefined ? {} : { signal }) });
+  };
+  let asked = 0;
+  expect(await run({ update: async () => (asked++, true) }, "nope")).toMatchObject({ isError: true, content: "No schedule 'nope'" });
+  expect(asked).toBe(0); // 列表里没有就不去改
+  expect(await run({ update: async () => false })).toMatchObject({ isError: true, content: "No schedule 'a'" });
+  expect(await run({ update: async () => Promise.reject(new Error("read-only")) })).toMatchObject({ isError: true, content: "read-only" });
+  const stop = new AbortController();
+  const pending = run({ update: () => (stop.abort(), new Promise<never>(() => {})) }, "a", stop.signal);
+  expect((await pending).content).toContain("may already have been changed");
+}, 5_000);
+
 test("列表只写端口给了的项：没给状态与时刻就不出现，不猜；别的时区写时区名", async () => {
   const at = Date.parse("2026-08-06T13:00:00Z");
   const zone = processTimeZone() === "Asia/Tokyo" ? "Asia/Shanghai" : "Asia/Tokyo";
   const cron: Schedule = { id: "a", prompt: "日报", createdAt: 0, kind: "cron", cron: "0 9 * * *", timeZone: zone };
   const every: Schedule = { id: "b", prompt: "巡检", createdAt: 0, kind: "every", everyMs: 60_000 };
-  const { list, ctx } = toolsOn({ create: async () => {}, cancel: async () => false, list: async () => [{ schedule: cron }, { schedule: every, nextFireAt: at }] });
+  const { list, ctx } = toolsOn({ create: async () => {}, update: async () => false, cancel: async () => false, list: async () => [{ schedule: cron }, { schedule: every, nextFireAt: at }] });
   const r = await list.execute({}, ctx);
   const [first, second] = r.content.split("\n");
   expect(first).toBe(`- a [cron '0 9 * * *' (${zone})]: 日报`);
@@ -228,7 +274,7 @@ test("列表只写端口给了的项：没给状态与时刻就不出现，不�
 
 test("端口不回话、也不理中止信号：用户中止后工具当场返回，并说结果不明", async () => {
   const never = new Promise<never>(() => {});
-  const { create, ctx } = toolsOn({ create: () => never, list: () => never, cancel: () => never });
+  const { create, ctx } = toolsOn({ create: () => never, update: () => never, list: () => never, cancel: () => never });
   const stop = new AbortController();
   const pending = create.execute({ prompt: "p", every_seconds: 60 }, { ...ctx, signal: stop.signal });
   stop.abort();

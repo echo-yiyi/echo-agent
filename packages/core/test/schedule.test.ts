@@ -446,6 +446,170 @@ describe("重启接续(同一 dir 建新 harness)", () => {
   });
 });
 
+/* ───────────────────────── 改一条（2026-12-24） ───────────────────────── */
+
+describe("schedule_update", () => {
+  const LONG = "看一下昨天合进去的那几个 PR，把失败的检查列出来，按仓库分组，每组写清负责人与下一步，最后问要不要重跑；周末不用列，遇到假期顺延到下一个工作日再发。";
+  function setup(dir: StorageDir = new InMemoryDir()) {
+    const clock = new FakeClock(T0);
+    const h = createAgentSchedule(dir, { clock });
+    const delivered: AgentMessage[] = [];
+    h.deliver = (m) => void delivered.push(m);
+    const tools = makeScheduleTools(inProcessSchedule(h));
+    const run = async (name: string, params: Record<string, unknown>) => {
+      const r = await tools.find((t) => t.name === name)!.execute(params as never, { toolCallId: "c" } as never);
+      return { isError: r.isError, text: String(r.content), metadata: r.metadata };
+    };
+    const texts = () => delivered.map((m) => JSON.stringify(m));
+    return { h, dir, clock, delivered, texts, run };
+  }
+  const only = async (h: Parameters<typeof listSchedules>[0]) => {
+    const entries = await listSchedules(h);
+    expect(entries).toHaveLength(1);
+    return entries[0]!;
+  };
+
+  test("换触发时间：id 与没给的 prompt 都不变；从现在重新算，新规则今天已过的那次不补", async () => {
+    const { h, dir, clock, delivered, texts, run } = setup();
+    await run("schedule_create", { prompt: LONG, cron: "0 9 * * *" });
+    const { id } = (await only(h)).schedule;
+    await tickSchedule(h); // T0 = 09:00，今天那次投了
+    expect(delivered).toHaveLength(1);
+
+    clock.advance(23.5 * 3_600_000); // 第二天 08:30：把 9 点改成 8 点
+    const r = await run("schedule_update", { id, cron: "0 8 * * *" });
+    expect(r).toMatchObject({ isError: false, text: `Updated schedule ${id}: cron '0 8 * * *' (local time); next fire ${localIso(T0 + 47 * 3_600_000)}.` });
+    expect((r.metadata as { schedule: unknown }).schedule).toMatchObject({ id, prompt: LONG, status: "waiting", nextFireAt: T0 + 47 * 3_600_000 });
+    expect((JSON.parse((await dir.read(SCHEDULE_FILE))!) as { schedule: Schedule }[]).map((e) => e.schedule)).toEqual([(await only(h)).schedule]);
+
+    await tickSchedule(h);
+    clock.advance(3_600_000); // 09:30：旧规则的 9 点也不再响
+    await tickSchedule(h);
+    expect(delivered).toHaveLength(1);
+    clock.advance(22.5 * 3_600_000); // 第三天 08:00
+    await tickSchedule(h);
+    expect(delivered).toHaveLength(2);
+    expect(texts()[1]).toContain(LONG);
+  });
+
+  test("schedule_list 给 prompt 全文：改 prompt 是整句替换，看不全就会改丢", async () => {
+    const { run } = setup();
+    await run("schedule_create", { prompt: LONG, every_seconds: 3600 });
+    expect((await run("schedule_list", {})).text).toEndWith(`: ${LONG}`);
+  });
+
+  test("只改 prompt：触发节奏不变，下一次响的是新的那句；已到点还没投出去的一次性任务也改得了", async () => {
+    const { h, clock, texts, run } = setup();
+    await run("schedule_create", { prompt: "旧话", every_seconds: 3600 });
+    const { id } = (await only(h)).schedule;
+    clock.advance(3_600_000);
+    await tickSchedule(h);
+    clock.advance(1_800_000);
+    const r = await run("schedule_update", { id, prompt: "新话" });
+    expect(r.text).toBe(`Updated schedule ${id}: every 3600s; next fire ${localIso(T0 + 2 * 3_600_000)}.`);
+    await tickSchedule(h);
+    expect(texts()).toHaveLength(1); // 没有因为改了一句话就提前响
+    clock.advance(1_800_000);
+    await tickSchedule(h);
+    expect(texts()).toHaveLength(2);
+    expect(texts()[1]).toContain("新话");
+    await run("schedule_cancel", { id });
+
+    await run("schedule_create", { prompt: "旧提醒", at: localIso(clock.now() + 60_000) });
+    const once = (await only(h)).schedule.id;
+    clock.advance(3_600_000); // 迟了一小时还没投：迟到也照投，改的只是那句话
+    expect((await run("schedule_update", { id: once, prompt: "新提醒" })).isError).toBe(false);
+    await tickSchedule(h);
+    expect(texts()[2]).toContain("新提醒");
+    expect(await listSchedules(h)).toEqual([]);
+  });
+
+  test("响过的周期任务改成一次性：到点照响一次，然后删掉", async () => {
+    const { h, clock, delivered, run } = setup();
+    await run("schedule_create", { prompt: "p", every_seconds: 60 });
+    const { id } = (await only(h)).schedule;
+    clock.advance(60_000);
+    await tickSchedule(h);
+    expect((await run("schedule_update", { id, at: localIso(clock.now() + 300_000) })).isError).toBe(false);
+    clock.advance(120_000);
+    await tickSchedule(h);
+    expect(delivered).toHaveLength(1);
+    clock.advance(180_000);
+    await tickSchedule(h);
+    expect(delivered).toHaveLength(2);
+    expect(await listSchedules(h)).toEqual([]);
+    expect(await run("schedule_update", { id, prompt: "晚了" })).toMatchObject({ isError: true, text: `No schedule '${id}'` });
+  });
+
+  test("改得不合法：说清原因，旧的那条一个字不动", async () => {
+    const { h, dir, run } = setup();
+    await run("schedule_create", { prompt: "p", every_seconds: 3600 });
+    const before = await only(h);
+    const saved = await dir.read(SCHEDULE_FILE);
+    const { id } = before.schedule;
+    for (const [params, says] of [
+      [{}, "Nothing to change"],
+      [{ every_seconds: 60, cron: "* * * * *" }, "at most one"],
+      [{ prompt: "  " }, "must not be empty"],
+      [{ every_seconds: 5 }, "at least 60 seconds"],
+      [{ every_seconds: "1h" }, "finite number"],
+      [{ at: "明天早上" }, "Unrecognized timestamp"],
+      [{ at: "2020-01-01T00:00:00Z" }, "already in the past"],
+      [{ cron: "nope" }, ""],
+    ] as const) {
+      const r = await run("schedule_update", { id, ...params });
+      expect(r.isError, JSON.stringify(params)).toBe(true);
+      expect(r.text).toContain(says);
+    }
+    expect(await only(h)).toBe(before);
+    expect(await dir.read(SCHEDULE_FILE)).toBe(saved);
+  });
+
+  test("落盘失败：工具报错，到点响的还是旧的那条", async () => {
+    const inner = new InMemoryDir();
+    let down = false;
+    const dir: StorageDir = {
+      read: (p) => inner.read(p),
+      write: async (p, c) => {
+        if (down) throw new Error("disk full");
+        await inner.write(p, c);
+      },
+      remove: (p) => inner.remove(p),
+      list: (p) => inner.list(p),
+    };
+    const { h, clock, texts, run } = setup(dir);
+    await run("schedule_create", { prompt: "旧话", every_seconds: 3600 });
+    const { id } = (await only(h)).schedule;
+    down = true;
+    expect(await run("schedule_update", { id, prompt: "新话", every_seconds: 60 })).toMatchObject({ isError: true, text: "disk full" });
+    down = false;
+    clock.advance(60_000);
+    await tickSchedule(h);
+    expect(texts()).toEqual([]);
+    clock.advance(3_540_000);
+    await tickSchedule(h);
+    expect(texts()).toHaveLength(1);
+    expect(texts()[0]).toContain("旧话");
+  });
+
+  test("正在投递时把一次性任务改到以后：那次照投，改后的留着、到点再响", async () => {
+    const { h, clock, run } = setup();
+    await run("schedule_create", { prompt: "p", at: localIso(T0 + 60_000) });
+    const { id } = (await only(h)).schedule;
+    let fires = 0;
+    h.deliver = async () => {
+      if (++fires === 1) await run("schedule_update", { id, at: localIso(clock.now() + 3_600_000) });
+    };
+    clock.advance(60_000);
+    await tickSchedule(h);
+    expect((await only(h)).schedule).toMatchObject({ id, at: T0 + 3_660_000 });
+    clock.advance(3_600_000);
+    await tickSchedule(h);
+    expect(fires).toBe(2);
+    expect(await listSchedules(h)).toEqual([]);
+  });
+});
+
 /* ───────────────────────── ⑤ deliver 去重 ───────────────────────── */
 
 describe("Agent.deliver 按 (source, ref) 去重", () => {
@@ -471,7 +635,7 @@ describe("Agent.deliver 按 (source, ref) 去重", () => {
 /* ───────────────────────── ⑥ Agent 集成 ───────────────────────── */
 
 describe("Agent 接线", () => {
-  test("三工具注册(source schedule);模型建任务 → tick → inbox → consumeInbox 跑一轮", async () => {
+  test("四工具注册(source schedule);模型建任务 → tick → inbox → consumeInbox 跑一轮", async () => {
     const dir = new InMemoryDir();
     const schedule = createAgentSchedule(dir);
     const agent = new Agent({
@@ -487,7 +651,7 @@ describe("Agent 接线", () => {
     });
     await mountBuiltinTools(agent); // 内建工具经 `echo:*` builtin Extension 注册
     expect(agent.state.tools.map((t) => t.name)).toEqual(
-      expect.arrayContaining(["schedule_create", "schedule_list", "schedule_cancel"]),
+      expect.arrayContaining(["schedule_create", "schedule_update", "schedule_list", "schedule_cancel"]),
     );
     expect(agent.tools.has("schedule_create")).toBe(true);
 
@@ -532,7 +696,7 @@ describe("调度工具的时间与状态", () => {
     const { host } = fakeHost();
     const h = createAgentSchedule(new InMemoryDir(), { clock });
     Object.assign(h, host);
-    const [create, list] = makeScheduleTools(inProcessSchedule(h));
+    const [create, , list] = makeScheduleTools(inProcessSchedule(h));
 
     const at = Date.parse("2026-08-05T10:30:00");
     const once = await create!.execute({ prompt: "看 CI", at: "2026-08-05T10:30:00" }, ctx);

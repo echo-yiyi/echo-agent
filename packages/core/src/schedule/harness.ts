@@ -15,7 +15,7 @@ import type { AgentMessage } from "../messages.ts";
 import { systemClock, type Clock } from "./clock.ts";
 import type { StorageDir } from "../storage/types.ts";
 import type { CapabilityFactSink } from "../observability/fact-sink.ts";
-import { SCHEDULE_ADD, SCHEDULE_FIRE, SCHEDULE_TICK, type ScheduleFact, type ScheduleLedgerFact } from "./observe.ts";
+import { SCHEDULE_ADD, SCHEDULE_FIRE, SCHEDULE_TICK, SCHEDULE_UPDATE, type ScheduleFact, type ScheduleLedgerFact } from "./observe.ts";
 import { decide, type Decision } from "../observability/decision.ts";
 import { latestMatchBefore, nextMatchAfter, processTimeZone, validateCron, validateTimeZone } from "./cron.ts";
 import { scheduleMessage } from "./delivery.ts";
@@ -42,7 +42,7 @@ export const SCHEDULE_FILE = "schedules.json";
 export type ScheduleDeps = {
   deliver?: (m: AgentMessage) => Promise<string | void> | string | void;
   report?: (d: Diagnostic) => void;
-  /** 领域观测 sink（module-local、永不抛）：created / cancelled / delivered / bookkeeping-failed 各在唯一 settle 点发一次，决定点在各自的判断处交。 */
+  /** 领域观测 sink（module-local、永不抛）：created / updated / cancelled / delivered / bookkeeping-failed 各在唯一 settle 点发一次，决定点在各自的判断处交。 */
   observe?: CapabilityFactSink<ScheduleFact>;
 };
 
@@ -89,6 +89,19 @@ export function refuseSchedule(
   return new Error(text);
 }
 
+/** 改定时任务被拒（`SCHEDULE_UPDATE`）：同上，记在改的那个决定点上。 */
+export function refuseUpdate(
+  ctx: ScheduleProbe,
+  reason: (typeof SCHEDULE_UPDATE.reasons)[number],
+  text: string,
+  attrs: Readonly<{ scheduleKind?: Schedule["kind"] }> = {},
+  toolCallId?: string,
+): Error {
+  const links = toolCallId === undefined ? {} : { links: { toolCallId } };
+  decided(ctx, decide({ point: SCHEDULE_UPDATE, outcome: "reject", reason, attrs, note: text, ...links }), ctx.clock.now());
+  return new Error(text);
+}
+
 export type ScheduleOptions = {
   maxSchedules?: number;
   minIntervalMs?: number;
@@ -128,7 +141,11 @@ export function createAgentSchedule(dir: StorageDir, opts?: ScheduleOptions & { 
  * 不看登记表就能判的那几条（2026-12-23 从 `addSchedule` 拆出来）：对进程内与外部调度系统都一样，工具在调后端之前先过它。
  * 合法返回 null；不合法返回决定的原因与给模型的那句英文。
  */
-export function checkSchedule(schedule: Schedule, now: number, minInterval: number = DEFAULT_SCHEDULE_LIMITS.minIntervalMs): { reason: (typeof SCHEDULE_ADD.reasons)[number]; text: string } | null {
+export function checkSchedule(
+  schedule: Schedule,
+  now: number,
+  minInterval: number = DEFAULT_SCHEDULE_LIMITS.minIntervalMs,
+): { reason: "empty_prompt" | "interval_too_short" | "in_past" | "bad_cron"; text: string } | null {
   if (schedule.prompt.trim() === "") return { reason: "empty_prompt", text: "prompt must not be empty" };
   // fail-closed 的写法：`!(x >= min)` 让 NaN / undefined 一并被拒（`x < min` 对 NaN 为 false，会放过去），
   // `addSchedule` 是公共入口，宿主直接调时形状不经工具那道验（review 2026-09-07）
@@ -162,6 +179,27 @@ export async function addSchedule(ctx: AgentSchedule, schedule: Schedule, at?: n
   ctx.entries.set(schedule.id, { schedule, lastFiredAt: null });
   await save(ctx);
   observeSchedule(ctx, { kind: "created", id: schedule.id, scheduleKind: schedule.kind, ...(toolCallId === undefined ? {} : { toolCallId }) }, now);
+}
+
+/**
+ * 按 id 整条替换（2026-12-24）。没有这一条返回 false，投过、只是还没从盘上删掉的一次性任务也算没有。
+ * 语义与 `AgentSchedulePort.update` 同一份：`createdAt` 变了就从它重新算、之前的游标作废，没变就保留游标。
+ * 内容合不合法由工具先判（`checkSchedule`）。落盘失败退回旧的那条再抛：说了没改成，到点响的就得是旧的。
+ */
+export async function updateSchedule(ctx: AgentSchedule, schedule: Schedule, toolCallId?: string): Promise<boolean> {
+  await ensureLoaded(ctx);
+  const old = ctx.entries.get(schedule.id);
+  if (old === undefined || isSpentAt(old)) return false;
+  const next: ScheduleEntry = { schedule, lastFiredAt: schedule.createdAt === old.schedule.createdAt ? old.lastFiredAt : null };
+  ctx.entries.set(schedule.id, next);
+  try {
+    await save(ctx);
+  } catch (e) {
+    if (ctx.entries.get(schedule.id) === next) ctx.entries.set(schedule.id, old);
+    throw e;
+  }
+  observeSchedule(ctx, { kind: "updated", id: schedule.id, scheduleKind: schedule.kind, ...(toolCallId === undefined ? {} : { toolCallId }) }, ctx.clock.now());
+  return true;
 }
 
 /** `toolCallId`：在工具里取消的，那次调用（因果，2026-12-02），`schedule.cancelled` 挂到它上面。 */
