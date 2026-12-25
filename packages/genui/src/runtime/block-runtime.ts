@@ -8,11 +8,21 @@ import { PRELUDE } from "./prelude.ts";
 export interface UiNode {
   readonly id: string;
   readonly type: string;
-  /** `props.style` 若在，一定是清洗过的 {@link UiStyle}（设计 §6.1），渲染端可以直接用。 */
+  /**
+   * `props.style` 若在，一定是清洗过的 {@link UiStyle}（设计 §6.1），渲染端可以直接用。
+   * 属性里写了组件的地方（表格单元格、列表行尾）是一个引用，用 {@link slotNodes} 取。
+   */
   readonly props: { readonly [name: string]: unknown };
   /** 这个节点挂了哪些事件，如 `onPress`。处理函数留在沙箱里，渲染端只回报「哪个节点、哪个事件、什么参数」。 */
   readonly events: readonly string[];
+  /** 先是属性里引用到的节点，再是写在标签中间的。 */
   readonly children: readonly string[];
+}
+
+/** 属性里的一个值引用了哪些节点；不是引用时返回 null。只认这个节点自己的子节点，引用不到别处去。 */
+export function slotNodes(node: UiNode, value: unknown): readonly string[] | null {
+  const ids = typeof value === "object" && value !== null ? (value as { $nodes?: unknown }).$nodes : undefined;
+  return Array.isArray(ids) ? ids.filter((id): id is string => node.children.includes(id as string)) : null;
 }
 
 /** 一次变化：扁平节点表，按 id 增删改。 */

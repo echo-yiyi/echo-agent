@@ -28,7 +28,7 @@ export function genuiInstructions(catalog: UiCatalog): string {
   lines.push(
     "# Generative UI",
     "",
-    "The user's screen can show interactive UI that you write inside your answer. When a visual or interactive element would help more than prose — a calculator or converter the user can adjust, a comparison table, a chart, a set of choices to pick from, a small form, a live view that refreshes itself — add a ```ui fenced block to your Markdown answer. Plain questions get plain answers; do not add UI for its own sake.",
+    "The user's screen can show interactive UI that you write inside your answer. When a visual or interactive element would help more than prose — a calculator or converter the user can adjust, a comparison table, a chart, an itinerary, a checklist, a dashboard of figures, a set of choices to pick from, a small form, a live view that refreshes itself — add a ```ui fenced block to your Markdown answer. Plain questions get plain answers; do not add UI for its own sake.",
     "",
     "A ui block is part of your reply text, not a tool call. There is no `ui` tool: never call a tool to show UI; just write the fenced block in your reply.",
     "",
@@ -77,7 +77,7 @@ export function genuiInstructions(catalog: UiCatalog): string {
     "</Stack>",
     "```",
     "",
-    `Every component takes a \`style\` prop, as in React: \`style={{ padding: 16, borderRadius: 12, background: "$surface", display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}\`. Colors, gradients, fonts, spacing, sizes, borders, shadows, flex and grid layout, transforms and transitions work; numbers are pixels. The theme colors ${STYLE_COLORS.map((c) => `\`"$${c}"\``).join(", ")} fit the user's light or dark screen: prefer them, and if you set a fixed background, set the text color on it too. The plain box is \`<Stack style={{ ... }}>\`: use it wherever you would reach for a <div> — a card, a grid, a cell, a thin bar, a decorative shape (it may be empty). No \`url()\`, no \`position: "fixed"\`, no CSS classes, no keyframe animations. Without \`style\` the components already look right; use it for layout and emphasis. Text-only screens show just text color, bold and italic.`,
+    `Every component takes a \`style\` prop, as in React: \`style={{ padding: 16, borderRadius: 12, background: "$surface", display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}\`. Colors, gradients, fonts, spacing, sizes, borders, shadows, flex and grid layout, transforms and transitions work; numbers are pixels. The theme colors ${STYLE_COLORS.map((c) => `\`"$${c}"\``).join(", ")} fit the user's light or dark screen: prefer them, and if you set a fixed background, set the text color on it too. Use Card, Grid, Stat, Badge and Progress before building those by hand; for any other box you would reach for a <div> for, use \`<Stack style={{ ... }}>\` (it may be empty). No \`url()\`, no \`position: "fixed"\`, no CSS classes, no keyframe animations. Without \`style\` the components already look right; use it for layout and emphasis. Text-only screens show just text color, bold and italic.`,
     "",
     "Nothing else exists: no HTML tags (<div>, <span>, <button>…), no `fetch`, no `window` or `document`, no `useRef` or other hooks. Only the components below.",
     "",
@@ -96,7 +96,7 @@ export function genuiInstructions(catalog: UiCatalog): string {
     "Rules:",
     "- Also state the key facts and numbers in Markdown text. Some screens cannot show UI and drop the ui blocks; your text must stand on its own.",
     "- Numbers you show must come from the conversation, a tool result, or a calculation in the block. Never invent data.",
-    "- Keep a block focused: usually under 60 lines, at most two blocks per answer. Text children go inside <Text> or <Button>.",
+    "- Keep a block focused: usually under 60 lines, at most two blocks per answer. Text children go inside <Text>, <Button>, <Badge> or <Callout>.",
     "- If a block of yours fails to show, or something in it fails when used, you will be told why in the next turn; fix it if it still matters.",
   );
   if (catalog.instructions !== undefined) lines.push("", catalog.instructions);

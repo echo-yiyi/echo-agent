@@ -244,6 +244,23 @@ export const PRELUDE = String.raw`
       nodes.set(node.id, node);
     }
 
+    // 属性值里的组件（表格单元格、列表行尾）也画成节点：记进 out，原位换成 { $nodes: [id] }。
+    // 界面块自己写的 $nodes 不收，引用只由这里产出。
+    function lower(v, path, out) {
+      if (v === null || typeof v !== "object") return v;
+      if (isElement(v) || (Array.isArray(v) && v.some(isElement))) {
+        var ids = [];
+        visit(v, path, ids);
+        for (var n = 0; n < ids.length; n++) out.push(ids[n]);
+        return { $nodes: ids };
+      }
+      if (typeof v.toJSON === "function") return v;
+      if (Array.isArray(v)) return v.map(function (x, i) { return lower(x, path + "." + i, out); });
+      var o = {}, ks = Object.keys(v);
+      for (var j = 0; j < ks.length; j++) if (ks[j] !== "$nodes") o[ks[j]] = lower(v[ks[j]], path + "." + ks[j], out);
+      return o;
+    }
+
     // 把一个子节点列表展开成节点 id，追加到 out；相邻的文字合成一个文字节点。
     function visitList(list, base, out) {
       var text = null, textAt = 0;
@@ -293,7 +310,7 @@ export const PRELUDE = String.raw`
       }
       if (typeof type !== "string") throw new Error("Unknown element type.");
       var id = path + ":" + type;
-      var props2 = {}, events = [], fns = null;
+      var props2 = {}, events = [], fns = null, slots = [];
       var keys = Object.keys(v.props);
       for (var k = 0; k < keys.length; k++) {
         var name = keys[k];
@@ -304,10 +321,10 @@ export const PRELUDE = String.raw`
           if (fns === null) fns = {};
           fns[name] = pv;
         } else if (pv !== undefined) {
-          props2[name] = pv;
+          props2[name] = lower(pv, id + "@" + name, slots);
         }
       }
-      var node = { id: id, type: type, props: JSON.parse(JSON.stringify(props2)), events: events, children: [] };
+      var node = { id: id, type: type, props: JSON.parse(JSON.stringify(props2)), events: events, children: slots };
       if (fns !== null) nextHandlers.set(id, fns);
       addNode(node);
       out.push(id);

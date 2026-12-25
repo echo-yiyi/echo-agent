@@ -48,6 +48,30 @@ const COMPONENTS: Record<string, string> = {
   Table: `<Table columns={[{ key: "item", label: "Item" }, { key: "qty", label: "Qty" }]} rows={[{ item: "Flour", qty: "250 g" }, { item: "Eggs", qty: 2 }]} />`,
   "Chart (bar)": `<Chart kind="bar" unit=" km" data={[{ label: "Mon", value: 3 }, { label: "Tue", value: 5.5 }, { label: "Wed", value: 1 }]} />`,
   "Chart (line)": `<Chart kind="line" data={[{ label: "W1", value: 70 }, { label: "W2", value: 69.4 }, { label: "W3", value: 68.8 }]} />`,
+  "Chart (area, two series)": `<Chart kind="area" unit="k" series={[{ key: "a", label: "2025" }, { key: "b", label: "2026" }]} data={[{ label: "Q1", a: 3, b: 4 }, { label: "Q2", a: 5 }, { label: "Q3", a: 4, b: 7 }]} />`,
+  "Chart (bar, two series)": `<Chart kind="bar" series={[{ key: "a", label: "Plan" }, { key: "b", label: "Actual" }]} data={[{ label: "Jan", a: 3, b: 4 }, { label: "Feb", a: 5, b: -1 }]} />`,
+  "Chart (pie)": `<Chart kind="pie" unit="%" data={[{ label: "Rent", value: 50 }, { label: "Food", value: 30 }, { label: "Fun", value: 20 }]} />`,
+  Card: `<Card title="Trip" subtitle="3 days"><Text>Lisbon</Text></Card>`,
+  Grid: `<Grid columns={3} gap="s"><Stat label="Orders" value={1204} delta="+4%" /><Stat label="Refunds" value="31" delta="-9%" tone="positive" /></Grid>`,
+  Stat: `<Stat label="Users" value="48.2k" />`,
+  Tabs: `const [tab, setTab] = useState("b");
+<Tabs value={tab} tabs={[{ value: "a", label: "Day 1" }, { value: "b", label: "Day 2" }]} onChange={setTab}>{tab === "a" ? <Text>one</Text> : <Text>two</Text>}</Tabs>`,
+  Collapse: `const [open, setOpen] = useState(false);
+<Collapse title="Details" open={open} onChange={setOpen}><Text>inside</Text></Collapse>`,
+  Badge: `<Stack direction="row"><Badge tone="positive">Paid</Badge><Badge>Draft</Badge></Stack>`,
+  Progress: `<Progress label="Packed" value={3} max={8} />`,
+  List: `<List items={[{ icon: "plane", title: "Flight", subtitle: "9:40", trailing: <Badge tone="warning">Delayed</Badge> }, { title: "Hotel", trailing: "$120" }]} />`,
+  Timeline: `<Timeline items={[{ title: "Ordered", time: "Mon", status: "done" }, { title: "Shipped", description: "On its way", status: "current" }, { title: "Delivered", status: "upcoming" }]} />`,
+  Callout: `<Callout tone="warning" title="Careful">Bring <Text>cash</Text></Callout>`,
+  Icon: `<Stack direction="row"><Icon name="star" style={{ color: "$accent" }} /><Icon name={"no" + "pe"} /></Stack>`,
+  TextArea: `const [t, setT] = useState("a\\nb");
+<TextArea label="Notes" value={t} placeholder="Write" onChange={setT} />`,
+  "DatePicker (date)": `const [d, setD] = useState("2026-03-05");
+<DatePicker label="Day" value={d} min="2026-01-01" onChange={setD} />`,
+  "DatePicker (datetime)": `<DatePicker mode="datetime" value="" />`,
+  Checkbox: `const [on, setOn] = useState(true);
+<Checkbox label="Passport" value={on} onChange={setOn} />`,
+  "Table (with components)": `<Table columns={[{ key: "item", label: "Item" }, { key: "state", label: "State" }]} rows={[{ item: "Rent", state: <Badge tone="positive">Paid</Badge> }, { item: "Gas", state: "–" }]} />`,
   "Image (data)": `<Image src="data:image/png;base64,iVBORw0KGgo=" alt="dot" />`,
   Divider: `<Stack><Text>a</Text><Divider /><Text>b</Text></Stack>`,
 };
@@ -116,6 +140,69 @@ describe("web renderer: behavior", () => {
     const { container } = mount(COMPONENTS["Chart (bar)"]!);
     expect(container.querySelectorAll("text.gx-chart-value").map((t) => t.textContent)).toEqual(["5.5 km"]);
     expect(container.querySelectorAll("path.gx-mark")).toHaveLength(3);
+  });
+});
+
+describe("web renderer: the larger catalog", () => {
+  test("switching tabs keeps the tab buttons and swaps the content", async () => {
+    const { container } = mount(COMPONENTS["Tabs"]!);
+    const tabs = container.querySelectorAll("button.gx-tab");
+    expect(container.querySelector(".gx-tab-panel")!.textContent).toBe("two");
+    tabs[0]!.fire("click");
+    await tick();
+    expect(container.querySelector(".gx-tab-panel")!.textContent).toBe("one");
+    expect(container.querySelectorAll("button.gx-tab")[0]).toBe(tabs[0]!);
+    expect(tabs.map((t) => t.getAttribute("aria-selected"))).toEqual(["true", "false"]);
+  });
+
+  test("a collapse and a checkbox report the opposite state and follow the block", async () => {
+    const { container } = mount(COMPONENTS["Collapse"]!);
+    const body = container.querySelector(".gx-collapse-body")!;
+    expect(body["hidden"]).toBe(true);
+    container.querySelector(".gx-collapse-head")!.fire("click");
+    await tick();
+    expect(body["hidden"]).toBe(false);
+    const c2 = mount(COMPONENTS["Checkbox"]!).container.querySelector(".gx-check")!;
+    c2.fire("click");
+    await tick();
+    expect(c2.getAttribute("aria-checked")).toBe("false");
+  });
+
+  test("text area and date picker send what was typed", async () => {
+    const { container } = mount(`const [t, setT] = useState(""); const [d, setD] = useState("")
+<Stack><TextArea label="n" value={t} onChange={setT} /><DatePicker value={d} mode="time" onChange={setD} /><Text>{t}|{d}</Text></Stack>`);
+    const area = container.querySelector("textarea")!;
+    area["value"] = "two\nlines";
+    area.fire("input");
+    const time = container.querySelector("input.gx-date")!;
+    expect(time.getAttribute("type")).toBe("time");
+    time["value"] = "14:30";
+    time.fire("input");
+    await tick();
+    expect(container.querySelector("p.gx-text")!.textContent).toBe("two\nlines|14:30");
+  });
+
+  test("typing in a table cell leaves the field in place while the rest of the row changes", async () => {
+    const { container } = mount(`const [q, setQ] = useState("2")
+<Table columns={[{ key: "n", label: "Qty" }, { key: "t", label: "Total" }]} rows={[{ n: <Input value={q} onChange={setQ} />, t: Number(q) * 5 }]} />`);
+    const input = container.querySelector("input")!;
+    const field = input.parentNode!;
+    const cell = field.parentNode!;
+    let detached = 0;
+    const remove = field.remove.bind(field);
+    field.remove = () => (detached++, remove());
+    input["value"] = "3";
+    input.fire("input");
+    await tick();
+    expect(container.querySelectorAll("td").map((t) => t.textContent)).toEqual(["", "15"]);
+    expect(field.parentNode).toBe(cell);
+    expect([container.querySelector("input"), detached]).toEqual([input, 0]);
+  });
+
+  test("a pie folds everything past the eighth color into one slice", () => {
+    const { container } = mount(`<Chart kind="pie" data={Array.from({ length: 11 }, (_, i) => ({ label: "s" + i, value: 1 }))} />`);
+    expect(container.querySelectorAll("path.gx-slice")).toHaveLength(8);
+    expect(container.querySelectorAll(".gx-legend-label").at(-1)!.textContent).toBe("+4");
   });
 });
 

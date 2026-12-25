@@ -13,6 +13,7 @@ import { createEcho, createProvider, createProviderStreams, toolOk, type AgentMe
 import { textTurn, type ScriptedTurn } from "@echo-agent/core/testing";
 import { genuiEntry, UI_MESSAGE_SOURCE } from "@echo-agent/genui";
 import { runTui } from "../src/app.ts";
+import { stepDate } from "../src/genui.ts";
 import { fakeTui } from "../src/testing.ts";
 
 process.env["ECHO_HOME"] = mkdtempSync(join(tmpdir(), "echo-tui-genui-home-"));
@@ -323,3 +324,83 @@ useEffect(() => { const id = setInterval(() => { setN((x) => x + 1); ui.tool("lo
   expect(seen.length).toBe(cleared);
   await close();
 }, 15_000);
+
+/** 屏幕上的字，去掉颜色。 */
+const plain = (ui: ReturnType<typeof fakeTui>) => ui.screen().replace(/\x1b\[[0-9;]*m/g, "");
+
+test("展示类组件在终端里都画得出来：卡片有边框，网格并排，列表、时间线、提示框、图表各有样子", async () => {
+  const { echo, ui, close } = await show(`<Stack>
+  <Card title="Trip" subtitle="3 days"><Text>Lisbon</Text></Card>
+  <Grid columns={2}><Stat label="Orders" value={1204} delta="+4%" /><Stat label="Refunds" value={31} delta="-9%" /></Grid>
+  <Progress label="Packed" value={1} max={4} />
+  <List items={[{ icon: "plane", title: "Flight", subtitle: "9:40", trailing: <Badge tone="warning">Late</Badge> }, { title: "Hotel", trailing: "$120" }]} />
+  <Timeline items={[{ title: "Ordered", time: "Mon", status: "done" }, { title: "Shipped", status: "current" }]} />
+  <Callout tone="warning" title="Careful">Bring cash</Callout>
+  <Chart kind="pie" data={[{ label: "Rent", value: 75 }, { label: "Food", value: 25 }]} />
+  <Chart kind="line" series={[{ key: "a", label: "Plan" }, { key: "b", label: "Real" }]} data={[{ label: "Q1", a: 1, b: 8 }, { label: "Q2", a: 2, b: 7 }]} />
+  <Table columns={[{ key: "n", label: "Name" }, { key: "s", label: "State" }]} rows={[{ n: "Rent", s: <Badge>Paid</Badge> }]} />
+</Stack>`);
+  await until(() => plain(ui).includes("Paid") && idle(echo), ui);
+  const s = plain(ui);
+  expect(s).toMatch(/╭─ Trip ─+╮/);
+  expect(s).toMatch(/│ 3 days +│/);
+  expect(s).toMatch(/Orders +Refunds/); // 并排
+  expect(s).toMatch(/1204 {2}▲ \+4% +31 {2}▼ -9%/);
+  expect(s).toMatch(/Packed {2}█+░+ 25%/);
+  expect(s).toMatch(/✈ Flight +‹Late›/);
+  expect(s).toMatch(/• Hotel +\$120/);
+  expect(s).toContain("● Mon  Ordered");
+  expect(s).toContain("◉ Shipped");
+  expect(s).toMatch(/┃ Careful\s+▎ ┃ Bring cash/);
+  expect(s).toMatch(/Rent █+ +75 · 75%/);
+  expect(s).toMatch(/Real\s+▎ █▇/); // 两条线同一把尺
+  expect(s).toMatch(/Rent +│ ‹Paid›/);
+  await close();
+});
+
+test("输入类组件在终端里能操作：标签页 ←→，折叠回车，勾选空格，日期分段调，多行输入回车换行", async () => {
+  const { echo, ui, close } = await show(`const [tab, setTab] = useState("a"); const [open, setOpen] = useState(false); const [on, setOn] = useState(false)
+const [d, setD] = useState("2026-01-31"); const [t, setT] = useState("")
+<Stack>
+  <Tabs value={tab} tabs={[{ value: "a", label: "One" }, { value: "b", label: "Two" }]} onChange={setTab}><Text>panel-{tab}</Text></Tabs>
+  <Collapse title="More" open={open} onChange={setOpen}><Button onPress={() => {}}>Inside</Button></Collapse>
+  <Checkbox label="Passport" value={on} onChange={setOn} />
+  <DatePicker label="Day" value={d} onChange={setD} />
+  <TextArea label="Notes" value={t} onChange={setT} />
+</Stack>`);
+  await until(() => plain(ui).includes("panel-a") && idle(echo), ui);
+  const see = (text: string) => until(() => plain(ui).includes(text), ui);
+  expect(plain(ui)).not.toContain("Inside");
+  ui.feed(TAB);
+  ui.feed(RIGHT);
+  await see("panel-b");
+  ui.feed(TAB);
+  ui.feed("\r");
+  await see("[ Inside ]");
+  ui.feed(TAB); // 展开后里面的按钮排在后面
+  ui.feed(TAB);
+  ui.feed(" ");
+  await see("[x] Passport");
+  ui.feed(TAB);
+  ui.feed("\r"); // 年 → 月
+  ui.feed(RIGHT);
+  await see("2026-02-28");
+  ui.feed(TAB);
+  for (const k of ["h", "i", "\r", "y"]) {
+    ui.feed(k);
+    await sleep(20);
+  }
+  expect(plain(ui)).toMatch(/│ hi\s+▎ │ y/);
+  await close();
+});
+
+test("日期时间按段加减：进位照日历，夹在 min / max 之间，没选过先落在现在", () => {
+  const now = new Date(2026, 11, 24, 9, 41);
+  expect(stepDate("2026-12-31", "date", 2, 1)).toBe("2027-01-01");
+  expect(stepDate("2024-02-29", "date", 0, 1)).toBe("2025-02-28");
+  expect(stepDate("23:55", "time", 1, 1)).toBe("00:00");
+  expect(stepDate("2026-03-05T14:30", "datetime", 3, -1)).toBe("2026-03-05T13:30");
+  expect(stepDate("2026-03-05", "date", 2, -1, { min: "2026-03-05" })).toBe("2026-03-05");
+  expect(stepDate("", "datetime", 0, 1, {}, now)).toBe("2026-12-24T09:45");
+  expect(stepDate("2026-99-99", "date", 0, 1, {}, now)).toBe("2026-12-24");
+});

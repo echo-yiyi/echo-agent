@@ -61,9 +61,11 @@ Send the user's own typed messages through `session.prompt(text)` so pending not
 
 ## What a ui block can do
 
-- **Components.** Only the catalog's components (`echo.base`: `Stack`, `Text`, `Button`,
-  `Slider`, `Input`, `Toggle`, `Select`, `Table`, `Chart`, `Image`, `Divider`), plus function
-  components the block defines itself. HTML tags and unknown components are compile errors.
+- **Components.** Only the catalog's components (`echo.base`), plus function components the
+  block defines itself. Layout: `Stack`, `Card`, `Grid`, `Tabs`, `Collapse`, `Divider`. Display:
+  `Text`, `Stat`, `Badge`, `Progress`, `List`, `Timeline`, `Callout`, `Icon`, `Table`, `Chart` (bar,
+  line, area, pie), `Image`. Input: `Button`, `Slider`, `Input`, `TextArea`, `DatePicker`,
+  `Checkbox`, `Toggle`, `Select`. HTML tags and unknown components are compile errors.
 - **Style.** Every component takes `style`, written as in React. Theme colors are `$accent`, `$ink`,
   `$muted`, `$surface`, `$line`, `$positive` and `$negative`. Properties outside the allow-list,
   `url()` and `position: fixed` / `sticky` are dropped before they reach a renderer.

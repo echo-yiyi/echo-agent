@@ -163,13 +163,13 @@ describe("echo:genui with a scripted model", () => {
   });
 
   test("a block that does not compile is explained to the model in the next run, not in the transcript", async () => {
-    const broken = "Here:\n```ui\n<Stack>\n  <Card title=\"x\" />\n</Stack>\n```";
+    const broken = "Here:\n```ui\n<Stack>\n  <Panel title=\"x\" />\n</Stack>\n```";
     const { echo, seen } = await start([textTurn(broken), textTurn("fixed"), textTurn("again")]);
     await echo.send("show me");
     await echo.send("thanks");
     const second = seen[1]!;
     const tail = second.messages[second.messages.length - 1]!;
-    expect(textOf(tail)).toContain("Unknown component <Card>");
+    expect(textOf(tail)).toContain("Unknown component <Panel>");
     expect(echo.agent.state.messages.some((m) => textOf(m).includes("Unknown component"))).toBe(false);
     // 只跟一个 run：再下一个 run 不再带。
     await echo.send("ok");

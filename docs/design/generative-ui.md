@@ -2,7 +2,7 @@
 
 > 读者：要让 agent 出界面的产品作者、写渲染端（终端、网页、App）的人，以及实现本设计的 agent。假设已读[扩展、装配与所有权](extensions.md)、[Prompt](prompt.md)和[客户端视图投影](../decisions/implemented/2026-09-20-client-view-projection.md)，这些不再解释<br>
 > 范围：界面块的写法、流式编译、沙箱运行时、界面补丁、组件目录与基础组件、样式、用户操作回到会话、界面调工具与定时刷新、信任边界、终端与网页参考渲染端<br>
-> 状态：已实现。第一期 2026-12-21（PR #71，[决策](../decisions/implemented/2026-12-21-generative-ui-code-in-answer.md)）；第二期 2026-12-22：界面直接调工具、定时刷新、样式（[决策](../decisions/implemented/2026-12-22-generative-ui-tools-refresh-style.md)）。更早的一版（2026-12-19）已整体回滚（PR #69）
+> 状态：已实现。第一期 2026-12-21（PR #71，[决策](../decisions/implemented/2026-12-21-generative-ui-code-in-answer.md)）；第二期 2026-12-22：界面直接调工具、定时刷新、样式（[决策](../decisions/implemented/2026-12-22-generative-ui-tools-refresh-style.md)）；2026-12-24：基础组件加到 25 个（[决策](../decisions/implemented/2026-12-24-generative-ui-more-components.md)）。更早的一版（2026-12-19）已整体回滚（PR #69）
 
 ## 导读
 
@@ -28,7 +28,7 @@
 - 界面不能自己去做有副作用的事：没有用户点击时，只能调标了 `refreshable` 的只读工具（§7.4）。
 - 不做出处类型推导。要事实可信，用 `ui.toolResult()` 绑定工具的真实结果（§7.3）。
 
-**待拍板。** 无。两期实现时补的细节都已改进正文，清单见两份决策记录。
+**待拍板。** 无。各期实现时补的细节都已改进正文，清单见三份决策记录。
 
 **待核实**（不影响方向，React Native 那一批开工前要有结论）：
 - React Native 上用哪个 QuickJS 原生模块。候选有 `react-native-quickjs-sandbox`（1.0.1，2026-07）和 `@react-native-quickjs/quickjs`（1.0.0-alpha.0），成熟度都一般（§5.3）。
@@ -229,6 +229,7 @@ interface UiPatch {
 }
 ```
 
+- **属性里的组件**：表格单元格、列表行尾可以直接写组件。运行时把它画成这个节点的子节点，属性里原位换成引用 `{ $nodes: [id] }`；渲染端用 [`slotNodes()`](../../packages/genui/src/runtime/block-runtime.ts#symbol=slotNodes) 取出来。只认节点自己的子节点，界面代码自己写的 `$nodes` 丢掉，引用不到别处。
 - **节点 id**：按「在树里的路径 + 组件类型 + `key`」生成。流式过程中，新的一版程序只要和上一版前面的结构对得上，id 就不变。
 - **状态保留**：hook 状态按「块 id + hook 序号」保存。新的一版程序的 hook 序列只要前缀和旧的一致，状态就保留。所以模型往后写的时候，用户已经拖到 5 的滑块不会跳回初值。
 - **事件**：渲染端调 `dispatch(nodeId, event, args)`，运行时在沙箱里执行对应的处理函数，产出新的补丁。
@@ -333,21 +334,37 @@ interface CapabilitySpec {
 }
 ```
 
-**基础组件 `echo.base` v1。** Echo 定名字、属性和语义。不写 `style` 时，长相由渲染端的主题决定；要自己定长相，用 `style`（§6.1）：
+**基础组件 `echo.base` v2。** Echo 定名字、属性和语义。不写 `style` 时，长相由渲染端的主题决定；要自己定长相，用 `style`（§6.1）：
 
 | 组件 | 主要属性与事件 |
 | --- | --- |
 | `Stack` | `direction: "row" \| "column"`、`gap: "s" \| "m" \| "l"`、`align` |
 | `Text` | `variant: "body" \| "caption" \| "title"`、`tone: "default" \| "muted" \| "positive" \| "negative"`；子节点为文字 |
+| `Card` | `title`、`subtitle`；子节点任意 |
+| `Grid` | `columns`（1 到 6）、`gap`；放不下时每行自动少排几个 |
+| `Tabs` | `value`、`tabs: { value, label }[]`、`onChange(value)`；子节点只写当前这一页 |
+| `Collapse` | `title`、`open`、`onChange(open)`；收着时子节点不显示，终端里也选不到 |
+| `Stat` | `label`、`value`、`delta`、`tone: "positive" \| "negative" \| "neutral"`；不写 `tone` 时按 `delta` 的正负号上色 |
+| `Badge` | `tone: "neutral" \| "accent" \| "positive" \| "warning" \| "negative"`；子节点为文字 |
+| `Progress` | `label`、`value`、`max`（缺省 100） |
+| `List` | `items: { title, subtitle, icon, trailing }[]`；`trailing` 是文字或组件 |
+| `Timeline` | `items: { title, time, description, status: "done" \| "current" \| "upcoming" }[]` |
+| `Callout` | `tone: "info" \| "positive" \| "warning" \| "negative"`、`title`；子节点任意 |
+| `Icon` | `name`，只认 [`ICON_NAMES`](../../packages/genui/src/catalog/icons.ts#symbol=ICON_NAMES) 里的 56 个 |
 | `Button` | `variant: "primary" \| "secondary"`、`onPress()`；子节点为文字 |
 | `Slider` | `label`、`value`、`min`、`max`、`step`、`onChange(value)` |
 | `Input` | `label`、`value`、`placeholder`、`onChange(text)` |
+| `TextArea` | `label`、`value`、`placeholder`、`onChange(text)` |
+| `DatePicker` | `label`、`mode: "date" \| "time" \| "datetime"`、`value`、`min`、`max`、`onChange(value)`；值是 `2026-03-05`、`14:30`、`2026-03-05T14:30` 这样的文字，没选是空字符串 |
+| `Checkbox` | `label`、`value`、`onChange(on)` |
 | `Toggle` | `label`、`value`、`onChange(on)` |
 | `Select` | `label`、`value`、`options: { value, label }[]`、`onChange(value)` |
-| `Table` | `columns: { key, label }[]`、`rows: object[]`；单元格只放文字和数字，不放组件 |
-| `Chart` | `kind: "bar" \| "line"`、`data: { label, value }[]`、`unit`。R4 加入 |
+| `Table` | `columns: { key, label }[]`、`rows: object[]`；单元格是文字、数字或组件 |
+| `Chart` | `kind: "bar" \| "line" \| "area" \| "pie"`、`data: { label, value }[]`、`unit`。多条数据写 `series: { key, label }[]`，每项数据里按 `key` 放一个数，最多 8 条；饼图只画一条 |
 | `Image` | `src`、`alt`。`src` 受渲染端的来源策略约束（§8） |
 | `Divider` | 无 |
+
+控件都是受控的：值在界面代码里，渲染端不自己记，标签页和折叠也一样。界面块里自己定义的组件和目录里的重名时，用自己定义的那个。
 
 产品在 `echo.base` 之上加自己的组件，合成一份自己的目录。第一期目录在装配时静态给出：`genuiEntry({ catalog })` 等于产品承诺自己的渲染端支持这份目录。按渲染端协商目录，以后再做。
 
@@ -407,7 +424,7 @@ interface UiHost {
 
 - 名字必须在目录里。
 - `input` 按 schema 校验，不合就直接返回错误。
-- `requiresGesture: true` 的能力只能在用户手势触发的事件处理里调用：运行时在跑事件处理函数期间打一个标记，其余时候调用一律拒绝。画界面时跑到的调用不算，哪怕这次重画是用户操作引起的；处理函数里 `await ui.call()` 之后接着跑的代码仍算同一次操作。`ui.send()` 与 `ui.openUrl()` 用同一个判断，不算用户操作的调用什么都不做。
+- `requiresGesture: true` 的能力只能在用户手势触发的事件处理里调用：运行时在跑事件处理函数期间打一个标记，其余时候调用一律拒绝。画界面时跑到的调用不算，哪怕这次重画是用户操作引起的；处理函数里 `await ui.call()` 之后接着跑的代码仍算同一次操作。`ui.send()` 与 `ui.openUrl()` 用同一个判断；不算用户操作的调用不会执行，按出错处理（§5.5）。
 - 结果以 JSON 回到沙箱。
 
 确认界面、身份、并发控制都由实现能力的产品负责。能力写完数据要让 agent 知道，就由界面块接着调用 `ui.note()`。
@@ -484,7 +501,7 @@ React Native 适配器跟 §5.3 的核实结论走，单独成批。
 
 ### 12.1 终端
 
-数字键 1–9 直接按下对应的控件。输入行为空时按 Tab 进入界面；进入后 ↑↓ 或 Tab 换控件，←→ 调滑块或切选项，回车或空格按下，Esc 回到输入行。Ctrl+C 这类控制键照常生效。这些都是 tui 键位表里的 `app.ui.*`，用户可以改键（`packages/tui/src/keybindings.ts`）。
+数字键 1–9 直接按下对应的控件。输入行为空时按 Tab 进入界面；进入后 ↑↓ 或 Tab 换控件，←→ 调滑块、切选项或换标签页，回车或空格按下，Esc 回到输入行。日期时间用 ←→ 调当前这一段（分钟一步 5 分），回车换到下一段。多行输入里回车是换行。Ctrl+C 这类控制键照常生效。这些都是 tui 键位表里的 `app.ui.*`，用户可以改键（`packages/tui/src/keybindings.ts`）。
 
 界面点出来的工具调用要问人时，和模型的一样摆在输入行上方，按 `y` / `n` 回答。两边同时在等就一条一条摆。
 
