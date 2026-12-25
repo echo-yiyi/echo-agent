@@ -63,7 +63,7 @@ flowchart TD
 - **prompt 通道**决定模型此刻看见什么：system、injections、transform、hook、projection、tools。
 - **ledger 通道**决定什么成为会话事实：`message_end`、compaction entry、error entry。
 
-一项数据可以只走其中一条。skill 正文 injection 只走 prompt 通道；工具 metadata 只走 ledger 通道；普通 user / assistant 消息先入账，再由 projection 进入 prompt 通道。两条通道当前仍共享部分消息对象，所有权限制见 §4。
+一项数据可以只走其中一条。任务清单 injection 只走 prompt 通道；工具 metadata 只走 ledger 通道；普通 user / assistant 消息先入账，再由 projection 进入 prompt 通道。两条通道当前仍共享部分消息对象，所有权限制见 §4。
 
 ## 2. 消息账本
 

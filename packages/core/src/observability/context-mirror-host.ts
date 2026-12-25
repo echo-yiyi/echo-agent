@@ -23,7 +23,8 @@ import type { ObservationBlobRef } from "./types.ts";
  *   · `transcript`：transcript 里的原消息（`source` 是角色）；
  *   · `summary` / `omitted`：压缩折掉的一段，换成摘要 / 只留一句省略说明；
  *   · `cleared_placeholder`：被清掉正文的旧工具结果的占位；
- *   · `injection`：每轮注入（`source` 是 `skill:<名>` / `task`）；
+ *   · `injection`：不在 transcript 里、由内核拼进视图的：每轮注入的任务清单（`source` 是 `task`）、
+ *     压缩之后紧跟最后一段重新附上的 skill 正文（`skill`）；
  *   · `message`：hook 改过的视图、压缩阶段自己拼的输入——来历分不出，按角色（`source`）记。
  */
 export type ContextPartKind = "prompt" | "transcript" | "summary" | "omitted" | "cleared_placeholder" | "injection" | "message";
@@ -172,6 +173,7 @@ export class ContextMirrorStore {
       for (const m of state === undefined ? transcript : buildWorkingMessages(transcript, state)) {
         if (inTranscript.has(m)) blocks.push({ m, kind: "transcript", source: roleOf(m) });
         else if (m.role === "toolResult") blocks.push({ m, kind: "cleared_placeholder" });
+        else if (m.role === "environment") blocks.push({ m, kind: "injection", source: injectionSource(m) }); // 重新附上的 skill 正文
         else blocks.push({ m, kind: spans[span++]?.summary === null ? "omitted" : "summary" });
       }
       for (const ref of handoff.view.injections) {

@@ -11,7 +11,7 @@
 // **解析模型不看凭据**：目录里有它就能装，key 有没有是运行态（见 `createAgent` 里的说明）。
 
 import { readdir, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve as resolvePath } from "node:path";
 import { Agent, type AgentOptions } from "./agent.ts";
 import type { SafetyClassifierOptions } from "./permission/classifier.ts";
 import { errText } from "./errors.ts";
@@ -303,6 +303,7 @@ export type EchoAgentOptions = Omit<
   | "schedulePort"
   | "inboxStore"
   | "skillStore"
+  | "skillDir"
   | "toolOutputStore"
   | "streamFunction"
 > & {
@@ -598,6 +599,8 @@ export async function createAgent(opts: CreateAgentOptions): Promise<Agent> {
       schedulePort: opts.agent?.schedule,
       inboxStore: parts.inboxStore,
       skillStore: parts.skillStore,
+      // 存储是真盘才有目录可说：激活 skill 时告诉模型附件在哪
+      ...(sharedStore instanceof FileDir ? { skillDir: resolvePath(sharedStore.root, SKILLS_DIR) } : {}),
       toolOutputStore: parts.toolOutputStore,
       // 收摊全部 settle 之后，**唯一的那次** close：进程域（borrow）由 assembly 收，
       // 恰好一次由 slot 的三态保证——不再是这里直接调 `store.close()`。

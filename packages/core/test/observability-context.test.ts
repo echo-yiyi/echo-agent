@@ -107,6 +107,25 @@ test("重建：messages 载体的 prompt 段排最前记 prompt、压缩折掉�
   expect(body.unresolved).toBeUndefined();
 });
 
+test("重建：压缩后重新附上的 skill 正文记 injection（skill），不冒充摘要；各段的摘要 / 省略照旧对得上（2026-12-24）", () => {
+  const messages: AgentMessage[] = [
+    userMessage("一"),
+    userMessage("二"),
+    assistantMessage([{ type: "tool_use", id: "s1", name: "skill_activate", input: { name: "h5" } }], "tool_use"),
+    toolResultMessage("s1", "skill_activate", "H5 的正文", false, { skill: "h5" }),
+    userMessage("三"),
+  ];
+  const state: CompactionState = { spans: [{ from: 0, to: 1, summary: null }, { from: 1, to: 4, summary: "摘要" }], clearedBefore: 0 };
+  const body = new ContextMirrorStore().resolve(new ContextMirror().handoff({ systemPrompt: "SYS", promptMessages: [], transcript: messages, compaction: state, injections: [], tools: [] }), META);
+  expect(body.parts.map((p) => [p.kind, p.source ?? null, p.count])).toEqual([
+    ["omitted", null, 1],
+    ["summary", null, 1],
+    ["injection", "skill", 1],
+    ["transcript", "user/human", 1],
+  ]);
+  expect(body.messages).toBe(buildWorkingMessages(messages, state).length);
+});
+
 /* ─────────────── 用完就丢：镜像不随模型调用次数涨（2026-11-13） ─────────────── */
 
 test("每轮注入用完就丢：同一段 transcript 调 500 次模型、每次注入都是新对象，镜像里留着的值不随调用次数涨；每次的构成照样算得出", () => {

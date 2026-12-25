@@ -106,7 +106,6 @@ src/provider/types.ts#ThinkingLevel
 src/session/types.ts#SessionData
 src/session/types.ts#SessionInfo
 src/skill/format.ts#SKILL_ENTRY_FILE
-src/skill/types.ts#SkillActivation
 src/skill/types.ts#SkillCreation
 src/storage/file-dir.ts#FileDir
 src/storage/lock.ts#StateLock

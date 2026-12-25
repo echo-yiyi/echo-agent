@@ -70,7 +70,7 @@ import type { AgentContext, AgentLoopConfig, AttemptResult, LoopProbes, LoopResu
 import { EMPTY_COMPACTION, type CompactionFloor, type CompactionOptions, type CompactionStage, type CompactionState } from "./compaction/types.ts";
 import { defaultCompactionPack } from "./compaction/builtin.ts";
 import { calibrationFrom, fixedOverhead, runCompaction, type CompactionOutcome } from "./compaction/pipeline.ts";
-import { buildWorkingMessages, estimateTokens, prefixEstimate, projectRange } from "./compaction/view.ts";
+import { buildWorkingMessages, estimateTokens, prefixEstimate, projectRange, visibleSkills } from "./compaction/view.ts";
 import type { CompactResult } from "./extension/runtime.ts";
 import type { SessionEntryInput, SessionService } from "./session/service.ts";
 import type { SessionPhase } from "./session/status.ts";
@@ -131,9 +131,9 @@ import type { StorageDir } from "./storage/types.ts";
 import { InMemoryDir } from "./storage/in-memory-dir.ts";
 import { makeToolOutputReadTool } from "./tools/output.ts";
 import type { ResourceChange } from "./events.ts";
-import { addSkills, listActiveSkills, type ActiveSkillMap, type SkillMap } from "./skill/harness.ts";
+import { addSkills, type SkillMap } from "./skill/harness.ts";
 import { makeSkillTools } from "./skill/tools.ts";
-import { renderSkillCatalog, renderSkillInjections, renderSkillRules } from "./skill/compose.ts";
+import { renderSkillCatalog, renderSkillRules } from "./skill/compose.ts";
 import type { ActiveSkill, Skill } from "./skill/types.ts";
 import { parseSkillText, roundTripError, serializeSkill, skillEntryPath, skillNameOfEntry } from "./skill/format.ts";
 import type { AgentMcpPort, McpServerSnapshot } from "./mcp/port.ts";
@@ -180,9 +180,8 @@ export type AgentState = {
   /* 对话：唯一真源，只 push */
   readonly messages: readonly AgentMessage[];
   /**
-   * **工作集**：本轮实际在用的 skill（激活的那些），不是池。
-   * 池在 `agent.skills.list()`——两层模型：注册进来几百个，这一轮只摆一部分给模型。
-   * 读取时从 harness 算出来（派生视图，不是第二份存储）。
+   * 激活中的 skill：正文此刻在模型看得到的对话里的那些（含压缩后重新附上的），不是池（池在 `agent.skills`）。
+   * 读取时从 `messages` 与 `compaction` 现算，没有第二份存储；它跟着那两项变，不另发 `view_changed`。
    */
   readonly activeSkills: readonly ActiveSkill[];
   /** 接了哪些 MCP 服务器、各自什么状态、给了哪些工具。派生视图；未装端口时恒空。 */
@@ -283,6 +282,11 @@ export type AgentOptions = {
    * 撞名先到先得 + 诊断（构造期 `skills` 先进池，显式传的赢过发现的）。
    */
   skillStore?: StorageDir;
+  /**
+   * `skillStore` 对应的真实目录（绝对路径）。给了，发现的 skill 才带 `dir` 与附件清单，激活时告诉模型附件在哪；
+   * 存储不是真实目录（内存、远端）就别给——给一个打不开的路径比不给更糟。
+   */
+  skillDir?: string;
   /** 初始任务清单。 */
   tasks?: TaskSpec[];
   /**
@@ -516,7 +520,7 @@ export class Agent {
 
   /* ── agent 拥有的东西。**就是数据本身**，没有包装类型、没有 store 中间层
         （2026-08-05 用户拍定）。操作它们的方法在各自的 `xxx/harness.ts` 里，
-        都是纯函数：`registerTool(agent.tools, t)`、`activateSkill(agent.skills, agent.activeSkills, "h5")`。 ── */
+        都是纯函数：`registerTool(agent.tools, t)`、`addSkills(agent.skills, list)`。 ── */
   /** 工具池。「能用 / 禁用」是工具自己的状态（`tool.disabled`），不外挂。 */
   readonly tools: ToolMap = new ObservedMap<string, AgentTool>();
   /**
@@ -538,8 +542,7 @@ export class Agent {
   /** skill 池：装进来的全部。 */
   readonly skills: SkillMap = new Map();
   private readonly skillStore?: StorageDir;
-  /** skill 工作集：激活的那些（Map 保插入序 = 激活顺序）。 */
-  readonly activeSkills: ActiveSkillMap = new ObservedMap<string, ActiveSkill>();
+  private readonly skillDir?: string;
   /** 后台活动的一整包（任务表 + 回调 + 闸）——传给 `startBackground(agent.background, spec)`。 */
   readonly background: AgentBackground;
   /**
@@ -933,6 +936,7 @@ export class Agent {
     if (opts.tools !== undefined) registerTools(this.tools, opts.tools);
     if (opts.skills !== undefined) addSkills(this.skills, opts.skills);
     this.skillStore = opts.skillStore;
+    this.skillDir = opts.skillDir;
     if (opts.tasks !== undefined) createTasks(this.tasks, opts.tasks);
 
     // **Task 与 Skill 是 Agent 自己的能力，不是产品层的挂件**（2026-08-23 用户拍板）。
@@ -950,10 +954,9 @@ export class Agent {
     // 工具说成功、盘上没有，是最坏的一种谎。resident 测试此前用干净 stop 掩盖了这个缺口。
     // 任何人改 `tasks`（工具、公开的 `createTasks()`、甚至直接 `map.set`）都会落盘
     // 现算视图的权威是这几个集合：接在集合上，不接在调用点——改它们的入口（扩展注册、角色收紧、
-    // skill 激活、热部署卸载、任务工具……）散在各处，接调用点必然漏。构造期的初始数据在这之前装，不通知。
+    // 热部署卸载、任务工具……）散在各处，接调用点必然漏。构造期的初始数据在这之前装，不通知。
     (this.tools as ObservedMap<string, AgentTool>).onChange = (): void => this.noteViewChanged("tools");
     (this.toolRestrictions as ObservedList<ReadonlySet<string>>).onChange = (): void => this.noteViewChanged("tools");
-    (this.activeSkills as ObservedMap<string, ActiveSkill>).onChange = (): void => this.noteViewChanged("activeSkills");
     (this.tasks as ObservedMap<string, TaskItem>).onChange = (): void => {
       this.noteViewChanged("tasks");
       // **取消也要说出来。** 工具路径有回执可以承载这件事，这条路径（公开的 `createTasks()`
@@ -978,7 +981,14 @@ export class Agent {
     // 交给 `builtinTools`；由装配层经 `echo:*` builtin Extension 走 `AgentTools.register` 注册。
     // 低层 `new Agent()` 因此**工具面为空**——那正是「两个使用高度」的低那一头：自己给端口、自己注册。
     const taskTools = makeTaskTools(this.tasks).map((t) => this.persistingTaskTool(t));
-    const skillDeps = { skills: this.skills, active: this.activeSkills, hasTool: (n: string) => this.tools.has(n) };
+    const skillDeps = {
+      skills: this.skills,
+      hasTool: (n: string) => this.tools.has(n),
+      // 只替主循环判：子 agent 点它时看不到主对话，照给全文
+      inConversation: (skill: { name: string; body: string }, runId: string) =>
+        runId === this.activeScope?.runId &&
+        visibleSkills(this._state.messages, this._state.compaction).some((s) => s.name === skill.name && s.body === skill.body),
+    };
     const skillTools =
       this.skillStore !== undefined
         ? // 有持久化端口 = 支持创建 → 两件都装，create 套单写者租约门（同 Task 工具的形状）
@@ -1037,7 +1047,7 @@ export class Agent {
     }
     // 每组带上它自己的 prompt 段（谁拥有工具，谁拥有讲它怎么用的段）：
     //   · skills：两段（格式归 skill/compose.ts）——规则段进 system；目录段是 `carrier: "messages"`，不进 system
-    //     （目录里的描述是各个 SKILL.md 的作者写的）。池增删只换目录那条消息，system 不变；激活/停用两段都不动。
+    //     （目录里的描述是各个 SKILL.md 的作者写的）。池增删只换目录那条消息，system 不变；激活两段都不动。
     //     门控按真实状态：skill_activate 不在工具面，两段都不出（否则是教模型用它没有的工具）。
     //   · memory：两段（格式归 memory/compose.ts）——规则段进 system；正文段是 `carrier: "messages"`，不进 system。
     //   · tasks / scheduler：不出段——description 已经装下契约。
@@ -1158,8 +1168,7 @@ export class Agent {
   /* ───────────── 读面 ───────────── */
 
   /**
-   * 运行时状态快照。`activeSkills` 是**读取时从 harness 算出来的派生视图**——
-   * 池的权威在 harness，state 里不存第二份（与 `isStreaming` 同款）。
+   * 运行时状态快照。`activeSkills` 是**读取时从对话算出来的派生视图**，state 里不存第二份（与 `isStreaming` 同款）。
    */
   /**
    * 当前有效的工作集收紧（`toolRestrictions` 的交集）。一条都没有 = `undefined` = 不收紧。
@@ -1173,7 +1182,7 @@ export class Agent {
     return {
       ...this._state,
       tools: activeTools(this.tools, this.restriction()),
-      activeSkills: listActiveSkills(this.activeSkills),
+      activeSkills: visibleSkills(this._state.messages, this._state.compaction).map((s) => ({ name: s.name, activatedAt: s.at })),
       mcp: this.mcp?.list() ?? [],
       tasks: taskSnapshot(this.tasks),
     };
@@ -2665,7 +2674,14 @@ export class Agent {
         this.reportDiagnostic({ code: "skill_name_clash", message: `skill '${skill.name}' 已在池中，忽略发现的同名`, path: key });
         continue;
       }
-      this.skills.set(skill.name, skill);
+      // 附件清单与真实目录一起给：有目录才打得开附件（`skillDir`）
+      const prefix = `${name}/`;
+      this.skills.set(
+        skill.name,
+        this.skillDir === undefined
+          ? skill
+          : { ...skill, dir: `${this.skillDir}/${name}`, files: keys.filter((k) => k.startsWith(prefix) && k !== key).map((k) => k.slice(prefix.length)).sort() },
+      );
     }
   }
 
@@ -3691,7 +3707,7 @@ export class Agent {
         runId,
         source: { kind: "extract", parentRunId: scope.runId },
         maxIterations: memory.extract.maxTurns,
-        // 每轮注入不带：它们拼在消息末尾、不进 transcript，本来就不在共享前缀里；带上只是多发一段激活 skill 正文
+        // 每轮注入不带：它们拼在消息末尾、不进 transcript，本来就不在共享前缀里；带上只是多发一段任务清单
         turnInjections: "none",
         compaction: "none",
       },
@@ -3769,7 +3785,7 @@ export class Agent {
           const task = await dreamTask(memory, layer, observe === undefined ? undefined : { observe });
           // 只给这一层的那把记忆工具。不是「过滤掉危险的」，是**只给这一件**，而且够不到别的层。
           // **事件不外发**：整理的中间过程不该混进对外事件流。
-          // 每轮注入不带（2026-11-03）：激活 skill 正文、任务清单是前台这场对话的，整理只看已有记忆——带上只是每轮多发一段
+          // 每轮注入不带（2026-11-03）：任务清单是前台这场对话的，整理只看已有记忆——带上只是每轮多发一段
           const result = await this.runSubagent(
             { prompt: task.prompt, systemPrompt: null, tools: task.tools, runId, source: { kind: "dream", parentRunId: scope.runId }, turnInjections: "none", compaction: "none" },
             scope,
@@ -3805,7 +3821,7 @@ export class Agent {
   /**
    * 隔离的子循环（2026-09-06 从 Dream 抽出，Dream 与 `subagent` 工具都走这里）：**独立 context**（主 transcript
    * 一字不动）、只给指定的工具、同一份模型绑定、不吃前台的 steer / followUp。事件去向由调用方给的 `emit` 决定。
-   * `turnInjections`：Dream 沿用父的每轮注入（激活 skill、任务清单），fresh 的子 agent 不要——它看不到这场对话；
+   * `turnInjections`：每轮注入（任务清单）要不要沿用父的。fresh 的子 agent 与整理不要——它们看不到这场对话；
    * fork 的子 agent 照父的来。`seed`：任务之前先摆的消息（fork 用它带父的 working context），缺省空白。
    *
    * **每次调用是 journal 里的一个 run**（不经 admission）：自己的 runId、`source` 链回派出它的 run，边界三拍与主循环同一套；
@@ -4157,16 +4173,14 @@ export class Agent {
 
   /**
    * 每轮注入的来源（通道 B）。system 段不再从这里供货——那些经 `AgentPrompt` registry 进两张表。
-   * 渲染函数仍住各自模块（`renderSkillInjections` / `taskInjections`：谁拥有数据谁拥有 format）。
+   * 渲染函数仍住各自模块（`taskInjections`：谁拥有数据谁拥有 format）。
    */
   private promptSources(hasTool: (name: string) => boolean): PromptSource[] {
     return [
-      // 激活的 skill 正文：每轮从工作集现算，拼消息末尾、不进 transcript
-      { turnInjections: () => renderSkillInjections(this.skills, this.activeSkills) },
       // 任务清单：**每轮重算**，因为 run 中途模型自己就会 TaskCreate / TaskUpdate。
       // 走 turnInjection 而非 system 段的理由写在 `renderTaskInjection` 的注释里（缓存）。
       //
-      // **按工具是否真在门控**，与上面 skills 那条同款（2026-08-31）。此前这里写的是
+      // **按工具是否真在门控**，与 skills 的两段同款（2026-08-31）。此前这里写的是
       // 「task 恒装，所以这条不带条件」——那个前提在工具注册搬进 `echo:tasks` builtin Extension
       // 之后就没了：不 mount builtin 的装法（低层 `new Agent()`）会让模型**每轮看见任务清单、
       // 却没有 TaskCreate 可调**。那正是 skills 那行注释说的「教模型用它没有的工具」，同一个病。
@@ -4205,7 +4219,7 @@ export class Agent {
         return [...this.tools.keys()].filter((n) => only === undefined || only.has(n));
       },
       resolveTool: (name) => resolveTool(this.tools, name, this.loadedTools, this.restriction()),
-      // 通道 B:run 中途会变的内容(激活 skill 正文),每轮从各 PromptSource 重算、
+      // 通道 B:run 中途会变的内容(任务清单),每轮从各 PromptSource 重算、
       // 拼在消息末尾、不进 transcript。
       getTurnInjections: (visibleTools) => this.promptSources((n) => visibleTools.has(n)).flatMap((s) => s.turnInjections?.() ?? []),
       // RunIntakeGate 的循环侧。两条队列出来的消息同样要过 userPromptSubmit 准入，source 如实标；
@@ -4389,7 +4403,6 @@ export class Agent {
     this.taskPersistSuppressed = true;
     this.tools.clear();
     this.skills.clear();
-    this.activeSkills.clear();
     this.background.tasks.clear();
     this.tasks.clear();
 
@@ -4511,8 +4524,8 @@ export class Agent {
   }
 
   /** 同一拍里对同一视图的多次改动合成一条 `view_changed`（恢复任务清单、热部署卸一批工具时会连着改几十次）。 */
-  private readonly viewsPending = new Set<"tools" | "activeSkills" | "tasks">();
-  private noteViewChanged(view: "tools" | "activeSkills" | "tasks"): void {
+  private readonly viewsPending = new Set<"tools" | "tasks">();
+  private noteViewChanged(view: "tools" | "tasks"): void {
     if (this.viewsPending.has(view)) return;
     this.viewsPending.add(view);
     queueMicrotask(() => {

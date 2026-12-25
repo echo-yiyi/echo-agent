@@ -195,7 +195,7 @@ export type { CreateSessionInput, EchoSessionsDeps, SendOptions, SendResult, Ses
 // `SessionPhase` 只因为是那一行的字段类型才出来
 export type { SessionPhase } from "./session/status.ts";
 export type { AgentBackground, BackgroundLimits } from "./background/types.ts";
-export type { ActiveSkill, Skill, SkillActivation, SkillCreation } from "./skill/types.ts";
+export type { ActiveSkill, Skill, SkillCreation } from "./skill/types.ts";
 export type { SessionData, SessionEntry, SessionInfo, SessionStatus, SessionStore } from "./session/types.ts";
 export { newSessionId } from "./session/types.ts";
 
