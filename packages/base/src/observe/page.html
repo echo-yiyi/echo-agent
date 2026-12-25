@@ -390,7 +390,7 @@ const STATE = {
   sessions: null, sessionsProblem: null,
   filters: { closed: false }, unfolded: new Set(),
   // session 页
-  runsPage: null, activity: null, health: null, healthDigest: null, tabErr: null, showChildren: true, actCat: "all",
+  runsPage: null, activity: null, health: null, healthDigest: null, tabErr: null, showChildren: true, showHost: false, actCat: "all",
   // run 详情
   vm: null, vmText: "", rows: [], digest: null, sessionRuns: null, runErr: null,
   expanded: null, dtab: "overview", anomCursor: {},
@@ -410,6 +410,7 @@ function runTitle(h, d) {
   const k = h.source.kind;
   const src = LEX.runSource[k]?.zh ?? k;
   if (k === "dream" || k === "extract") return { text: `记忆${src}`, full: LEX.runSource[k]?.hint ?? "" };
+  if (k === "host") return { text: `${src}调 ${d?.hostTool ?? "工具"}（${h.source.gesture ? "用户点的" : "自己查的"}）`, full: `${LEX.runSource[k]?.hint ?? ""}\n界面块 ${h.source.ref}` };
   if (d && d.input && typeof d.input === "object") return { text: firstLine(d.input.text), full: d.input.text + (d.input.truncated ? "\n…（正文已按预算截断）" : "") };
   if (d && d.input === "uncaptured") return { text: "（metadata 档：没有记下输入正文）", full: "metadata 档只记形状与计数，不记输入正文" };
   return { text: src, full: LEX.runSource[k]?.hint ?? "" };
@@ -846,16 +847,21 @@ function runsTab() {
   const ids = new Set(items.map((x) => x.header.runId));
   const children = new Map();
   const top = [];
+  const hosts = items.filter((x) => x.header.source.kind === "host").length;
   for (const x of items) {
+    if (x.header.source.kind === "host" && !STATE.showHost) continue;
     const parent = x.header.source.parentRunId;
     if (parent && ids.has(parent)) { if (!children.has(parent)) children.set(parent, []); children.get(parent).push(x); } else top.push(x);
   }
   const childBox = el("input", { type: "checkbox", onchange: (ev) => { STATE.showChildren = ev.target.checked; render(); } });
   childBox.checked = STATE.showChildren;
+  const hostBox = el("input", { type: "checkbox", onchange: (ev) => { STATE.showHost = ev.target.checked; render(); } });
+  hostBox.checked = STATE.showHost;
   const visible = (x) => matches(runTitle(x.header, x.digest).text, x.header.runId);
   box.append(el("div", { class: "filters" },
     el("label", { class: "check", title: "记忆提取 / 整理、子 agent：由某个 run 派出，挂在它下面" }, childBox, "显示子循环"),
-    el("span", { class: "count", text: `${items.length} 条${page.nextCursor ? "（更早的没列出）" : ""}` })));
+    hosts > 0 ? el("label", { class: "check", title: "回答里的界面发起的工具调用：用户点出来的，或界面自己定时查的" }, hostBox, `显示界面调用（${hosts}）`) : null,
+    el("span", { class: "count", text: `${items.length - hosts} 条${page.nextCursor ? "（更早的没列出）" : ""}` })));
   const list = el("div", { class: "panel runs", role: "table", "aria-label": "run 列表" });
   list.append(el("div", { class: "lhead", role: "row" },
     el("span", { text: "开始" }), el("span", { text: "任务与步骤" }), el("span", { text: "状态" }),
@@ -1256,7 +1262,7 @@ function describe(r, ctx) {
     const systemText = prompt
       ? `prompt 组装 ${attrsOf(prompt).sections ?? "?"} 段`
       : src.systemFrom === "given" ? "system 由派出它的模型给出" : src.systemFrom === "parent" ? "system 沿用父 run 的那份" : "没有 prompt 组装记录";
-    r.title = `开始：${systemText}，工具菜单 ${toolsN ?? "?"} 个`;
+    r.title = src.kind === "host" ? `开始：界面块 ${src.ref} 发起，${src.gesture ? "用户点的" : "界面自己查的"}` : `开始：${systemText}，工具菜单 ${toolsN ?? "?"} 个`;
     r.rel = 0;
     r.dur = started ? relOf(started) : 0;
     r.durText = r.dur > 0 ? fmtMs(r.dur) : "";
@@ -1624,7 +1630,7 @@ const textBlk = (title, text, cls = "") => blk(title, el("pre", { class: `txt ${
 /**
  * 回答里有 ```ui 界面块时，在这里现场画出来（生成式 UI，设计见 docs/design/generative-ui.md）：
  * 渲染器与 QuickJS 从本服务的 /genui/ 按需加载，块在页面里的沙箱中编译、运行。
- * 这里只预览——按钮要发的话、要记的 note 只在下面列出来，不进会话；绑定工具结果的块显示后备文字。
+ * 这里只预览——按钮要发的话、要记的 note、要调的工具只在下面列出来，不进会话；绑定工具结果的块显示后备文字。
  */
 const UI_FENCE = /^```ui[ \t]*$/m;
 let genuiModule = null;
@@ -1641,6 +1647,7 @@ function uiPreviewBlk(text, truncated) {
         onAction: (a) => say(a.kind === "send" ? `这里只预览：在会话里，这个按钮会以用户身份发出「${a.text}」`
           : a.kind === "note" ? `这里只预览：在会话里，这次操作会记一条 note：${JSON.stringify(a.data)}`
           : a.kind === "openUrl" ? `这里只预览：在会话里，会先确认再打开 ${a.url}`
+          : a.kind === "tool" ? `这里只预览：在会话里，这里会调工具 ${a.name}，结果交回给界面`
           : `这里只预览：渲染端能力 ${a.capability} 不可用`),
       });
       say(truncated ? "回答正文按预算截断过，界面只画到截断处。按钮在这里只预览，不往会话里发消息。" : "按钮在这里只预览，不往会话里发消息。");
@@ -2026,6 +2033,8 @@ function linkBlocks(row) {
       Array.isArray(src.recordIds) ? ["消费的收件", mono(src.recordIds.join("  "))] : null,
       src.mode ? ["方式", mono(`${src.mode}${src.systemFrom ? ` · system 来自 ${src.systemFrom === "parent" ? "父" : "模型给的"}` : ""}${typeof src.seedMessages === "number" ? ` · 带 ${src.seedMessages} 条` : ""}${typeof src.maxIterations === "number" ? ` · 至多 ${src.maxIterations} 轮` : ""}`)] : null,
       src.backgroundId ? ["后台任务", mono(src.backgroundId)] : null,
+      src.kind === "host" ? ["界面块", mono(src.ref)] : null,
+      src.kind === "host" ? ["怎么触发", src.gesture ? "用户点的" : "界面自己查的（定时，或一画出来就查）"] : null,
     ].filter((r) => r !== null);
     if (origin.length) out.push(kvBlk("这个 run 从哪来", origin));
     return out;

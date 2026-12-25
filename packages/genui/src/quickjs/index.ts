@@ -7,13 +7,13 @@ import {
   newQuickJSWASMModuleFromVariant,
   newVariant,
   RELEASE_SYNC,
-  shouldInterruptAfterDeadline,
   type QuickJSContext,
   type QuickJSHandle,
   type QuickJSRuntime,
   type QuickJSWASMModule,
 } from "quickjs-emscripten";
 import type { UiEngine, UiEvalResult, UiIsolate, UiLimits } from "../runtime/engine.ts";
+import { cpuDeadline } from "./deadline.ts";
 
 export interface QuickJSEngineOptions {
   /** 已经加载好的 QuickJS 模块；不给就加载 release-sync 变体。 */
@@ -27,15 +27,26 @@ export interface QuickJSEngineOptions {
 /** 栈上限：防深递归把宿主栈撑爆。 */
 const MAX_STACK_BYTES = 512 * 1024;
 
+/**
+ * 一个引擎里所有界面块共用的内存上限。QuickJS 的 `setMemoryLimit` 只拦得住单次申请：反复建小数组能一路涨到
+ * wasm 的 2 GB，途中几乎没有中断检查点，期限也拦不住，页面会卡住几秒。封在这里，涨到头就当场报内存不足。
+ * 一个正常的块占一百多 KB，够放一两千个。
+ */
+const ENGINE_MEMORY_BYTES = 256 * 1024 * 1024;
+const WASM_PAGE = 64 * 1024;
+/** 这个适配器本来就要有 WebAssembly 才跑得起来；可移植性门不给它的类型，这里按用到的写。 */
+type WasmMemory = NonNullable<NonNullable<Parameters<typeof newVariant>[1]>["wasmMemory"]>;
+const wasm = () => (globalThis as unknown as { WebAssembly: { Memory: new (size: { initial: number; maximum: number }) => WasmMemory } }).WebAssembly;
+
 /** 加载 QuickJS 并建一个引擎。加载是异步的（wasm 编译），之后建隔离环境都是同步的。 */
 export async function createQuickJSEngine(options: QuickJSEngineOptions = {}): Promise<UiEngine> {
-  const custom =
-    options.wasmBinary !== undefined
-      ? newVariant(RELEASE_SYNC, { wasmBinary: options.wasmBinary })
-      : options.wasmLocation !== undefined
-        ? newVariant(RELEASE_SYNC, { wasmLocation: options.wasmLocation })
-        : RELEASE_SYNC;
-  const mod = options.module ?? (await newQuickJSWASMModuleFromVariant(custom));
+  const variant = () =>
+    newVariant(RELEASE_SYNC, {
+      // 初值是这份 wasm 编译时定的 16 MB，小于它加载不了
+      wasmMemory: new (wasm().Memory)({ initial: (16 * 1024 * 1024) / WASM_PAGE, maximum: ENGINE_MEMORY_BYTES / WASM_PAGE }),
+      ...(options.wasmBinary !== undefined ? { wasmBinary: options.wasmBinary } : options.wasmLocation !== undefined ? { wasmLocation: options.wasmLocation } : {}),
+    });
+  const mod = options.module ?? (await newQuickJSWASMModuleFromVariant(variant()));
   return { createIsolate: (limits) => new QuickJSIsolate(mod, limits) };
 }
 
@@ -84,7 +95,7 @@ class QuickJSIsolate implements UiIsolate {
     if (this.#disposed) return { ok: false, error: "The isolate was disposed." };
     if (this.#broken !== null) return { ok: false, error: this.#broken };
     const vm = this.#vm;
-    this.#rt.setInterruptHandler(shouldInterruptAfterDeadline(Date.now() + this.#limits.deadlineMs));
+    this.#rt.setInterruptHandler(cpuDeadline(this.#limits.deadlineMs));
     try {
       const r = vm.evalCode(code, "ui-block.js");
       let out: UiEvalResult;
@@ -97,7 +108,11 @@ class QuickJSIsolate implements UiIsolate {
       }
       // 求值排下的微任务（异步事件处理、能力调用的结算）在同一个期限内跑完。
       const jobs = this.#rt.executePendingJobs();
-      if (jobs.error !== undefined) jobs.error.dispose();
+      if (jobs.error !== undefined) {
+        const jobError = errorText(vm, jobs.error);
+        jobs.error.dispose();
+        if (out.ok) out = { ...out, jobError };
+      }
       if (!out.ok && /out of memory/i.test(out.error)) this.#broken = out.error;
       return out;
     } catch (e) {

@@ -2,7 +2,7 @@ import { afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createEcho, createProvider, createProviderStreams, type AgentMessage, type Dialect, type Echo, type Provider } from "@echo-agent/core";
+import { createEcho, createProvider, createProviderStreams, toolOk, type AgentMessage, type Dialect, type Echo, type ModelTool, type Provider } from "@echo-agent/core";
 import type { ProviderEvent } from "@echo-agent/core";
 import { textTurn, type ScriptedTurn } from "@echo-agent/core/testing";
 import { ECHO_BASE_CATALOG } from "../src/compiler/index.ts";
@@ -60,7 +60,7 @@ afterEach(async () => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
-async function start(script: ScriptedTurn[]) {
+async function start(script: ScriptedTurn[], tools: ModelTool[] = []) {
   const seen: ModelInput[] = [];
   const dir = mkdtempSync(join(tmpdir(), "genui-agent-"));
   dirs.push(dir);
@@ -72,6 +72,7 @@ async function start(script: ScriptedTurn[]) {
     extensionDirs: [],
     workspace: dir,
     extensions: [genuiEntry()],
+    agent: { tools },
   });
   echos.push(echo);
   await echo.start();
@@ -173,6 +174,50 @@ describe("echo:genui with a scripted model", () => {
     // 只跟一个 run：再下一个 run 不再带。
     await echo.send("ok");
     expect(seen[2]!.messages.some((m) => textOf(m).includes("Unknown component"))).toBe(false);
+  });
+
+  test("ui.tool runs the agent's tools: a press is told to the model with the user's next message, a refresh is not", async () => {
+    const calls: unknown[] = [];
+    const tool = (name: string, extra: Partial<ModelTool>): ModelTool => ({
+      kind: "model",
+      name,
+      label: name,
+      description: name,
+      parameters: { type: "object", properties: {} },
+      execute: async (p) => (calls.push([name, p]), toolOk(`${name} done`, { structuredContent: { rows: [1, 2, 3] } })),
+      ...extra,
+    });
+    const block = `\`\`\`ui
+const [n, setN] = useState(0)
+const [err, setErr] = useState("")
+useEffect(() => { ui.tool("lookup", { q: "tides" }).then((r) => setN(r.structured.rows.length)); ui.tool("save", {}).catch((e) => setErr(e.message)) }, [])
+<Stack><Text>{n} rows {err}</Text><Button onPress={async () => { await ui.tool("save", { n }) }}>Save</Button><Button onPress={() => { null.x }}>Break</Button></Stack>
+\`\`\``;
+    const { echo, seen } = await start([chunkedTurn(block), textTurn("ok")], [tool("lookup", { refreshable: true }), tool("save", {})]);
+    const c = client(echo);
+    await echo.send("tides?");
+    for (let i = 0; i < 100 && !c.nodes("#text").some((n) => String(n.props["value"]).includes("user action")); i++) await new Promise((r) => setTimeout(r, 5));
+    const rt = c.runtimes()[0]!;
+    // 自动那次：只读的调到了，要点了才行的一次都没跑，原因回到了界面里
+    expect(calls).toEqual([["lookup", { q: "tides" }]]);
+    expect(c.nodes("#text").map((n) => n.props["value"])).toContain("3 rows Tool 'save' can only be called from a user action such as onPress.");
+    expect(c.session.pendingNotes()).toEqual([]);
+
+    const [save, bad] = c.nodes("Button");
+    await rt.dispatch(save!.id, "onPress", []);
+    for (let i = 0; i < 100 && c.session.pendingNotes().length === 0; i++) await new Promise((r) => setTimeout(r, 5));
+    await rt.dispatch(bad!.id, "onPress", []);
+    await rt.dispatch(bad!.id, "onPress", []);
+    expect(calls.at(-1)).toEqual(["save", { n: 3 }]);
+    // 结果没进对话，也没给它加「怎么在界面块里取」那一行
+    expect(echo.agent.state.messages.some((m) => textOf(m).includes("save done"))).toBe(false);
+    await c.session.prompt("what did I just do?");
+    const told = seen.at(-1)!.messages.map((m) => textOf(m)).join("\n---\n");
+    expect(told).toContain('- save {"n":3} → ok: save done');
+    expect(told).not.toContain("ui.toolResult(\"host-");
+    expect(told).not.toContain("- lookup");
+    expect(told.match(/- onPress: /g)?.length).toBe(1); // 同一个原因只说一次
+    expect(c.session.pendingNotes()).toEqual([]);
   });
 
   test("after the session is resumed from disk, the stored answer rebuilds the same UI", async () => {

@@ -447,6 +447,14 @@ test("web_search（Brave）：没配 key 如实报没配；环境变量优先于
       'Results for "bun workspace":\n1. Bun docs (2 days ago)\n   https://bun.sh/docs\n   Bun & TypeScript guide\n2. Other\n   https://x.test',
     ]);
     expect(seen.at(-1)).toEqual({ q: "bun workspace", count: "2", freshness: "pw", token: "from-store" });
+    // 同一批结果的结构化一份，给回答里的界面用
+    expect((r1.metadata as { structuredContent?: unknown }).structuredContent).toEqual({
+      query: "bun workspace",
+      results: [
+        { title: "Bun docs", url: "https://bun.sh/docs", snippet: "Bun & TypeScript guide", age: "2 days ago" },
+        { title: "Other", url: "https://x.test", snippet: "", age: "" },
+      ],
+    });
 
     process.env.BRAVE_API_KEY = "bad"; // 环境变量赢过 store
     const r2 = await withStore.execute({ query: "x" }, ctx());

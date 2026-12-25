@@ -72,6 +72,9 @@ export type RunDeps = LoopDeps & {
   readonly compactor: Compactor;
 };
 
+/** 单次工具调用用得到的那几样依赖：模型的调用（`runTurn`）与宿主的调用（`runHostTool`）共用。 */
+type ToolDeps = Pick<RunDeps, "config" | "emit" | "signal" | "probe" | "callerSignal" | "deadline">;
+
 /** 本轮工作集：开头冻一次，整轮只看它。 */
 type TurnWorkset = {
   /** 摆给模型、也是唯一会被执行的工具对象。 */
@@ -485,8 +488,8 @@ function announceCalls(uses: readonly ToolUseBlock[], tools: readonly AgentTool[
   );
 }
 
-/** 批内的授权闸：进闸的段一次只跑一个。 */
-type AskGate = <T>(fn: () => Promise<T>) => Promise<T>;
+/** 授权闸：进闸的段一次只跑一个。模型的调用一批一个闸；宿主的调用全体共用 Agent 上的一个。 */
+export type AskGate = <T>(fn: () => Promise<T>) => Promise<T>;
 
 /**
  * 串行闸：把进闸的段接成一条链。**账本本来就装得下多个 pending ask，但壳一次只答得了一个**——
@@ -494,7 +497,7 @@ type AskGate = <T>(fn: () => Promise<T>) => Promise<T>;
  * 闸只锁「挂问 + 等答复」这一段：authorize（策略自己裁决，不惊动人）在闸外，不需要问的工具压根不进闸。
  * 链尾吞掉结果与异常（只用来排队，不传播）；等在队里时 run 若中止，前面的 ask 会被 signal 封口，队伍随即排空。
  */
-function createAskGate(): AskGate {
+export function createAskGate(): AskGate {
   let tail: Promise<void> = Promise.resolve();
   return <T>(fn: () => Promise<T>): Promise<T> => {
     const started = tail.then(fn);
@@ -522,7 +525,7 @@ export const NOT_EXECUTED: Readonly<Record<SkipCause, string>> = Object.freeze({
  * 此刻还该不该启动一个调用；该就 null。`deps.signal` 是这一步的（run 的 + 中断口），所以 run 停了与被中断要再分一下：
  * 调用方的 signal 或 deadline 在场 → aborted，否则是中断。插话只在 run 还在跑时才算。
  */
-function skipCauseOf(deps: RunDeps, steered: AbortSignal | undefined): SkipCause | null {
+function skipCauseOf(deps: ToolDeps, steered: AbortSignal | undefined): SkipCause | null {
   if (deps.signal.aborted) return deps.callerSignal.aborted || deps.deadline?.aborted === true ? "aborted" : "interrupted";
   if (steered?.aborted === true) return "superseded";
   return null;
@@ -532,7 +535,7 @@ function skipCauseOf(deps: RunDeps, steered: AbortSignal | undefined): SkipCause
  * 没启动的调用当场记一条「没执行」的结果（`metadata.notExecuted` 标原因），观测记 `tool.start` 的跳过。
  * 不经 hook、不发 tool_execution_*：它从没进过执行管线。
  */
-function skipTool(use: ToolUseBlock, cause: SkipCause, deps: RunDeps, turnId: string): AgentMessage {
+function skipTool(use: ToolUseBlock, cause: SkipCause, deps: ToolDeps, turnId: string): AgentMessage {
   const reason = NOT_EXECUTED[cause];
   deps.probe({ kind: "decision", decision: decide({ point: TOOL_START, outcome: "skip", reason: cause, attrs: { toolName: use.name }, links: { toolCallId: use.id }, note: reason }) }, turnId);
   return toolResultMessage(use.id, use.name, reason, true, { notExecuted: cause });
@@ -542,7 +545,7 @@ function skipTool(use: ToolUseBlock, cause: SkipCause, deps: RunDeps, turnId: st
 
 async function runOneTool(
   use: ToolUseBlock,
-  deps: RunDeps,
+  deps: ToolDeps,
   turnId: string,
   iteration: number,
   workset: TurnWorkset,
@@ -856,6 +859,27 @@ function withUsableImages(result: AgentToolResult): AgentToolResult {
     content: [result.content, ...dropped].filter((s) => s !== "").join("\n"),
     ...(images.length > 0 ? { images } : {}),
   };
+}
+
+/**
+ * 宿主发起的一次工具调用（`AgentRuntime.callTool()`，2026-12-22）：与模型的调用走**同一个** `runOneTool`——
+ * 修参、preToolUse、授权、执行、postToolUse、每道门的决定点一步不少。它曾经有过一条绕开这些的后门（hook 直调
+ * InternalTool，2026-08-25 删掉），所以这里只换入口、不另写一条流水线。
+ *
+ * 与模型的调用只差三样：没有 turn（`turnId` 就用这次调用自己的 runId，span 直接挂在 run 下）；没有插话可吃；
+ * 结果交回给宿主、不进 transcript，所以不外存（`config.saveToolOutput` 由调用方去掉）。`config.getTools()` 就是这次能调的那些。
+ */
+export async function runHostTool(
+  use: ToolUseBlock,
+  deps: { readonly config: AgentLoopConfig; readonly probe: LoopProbeFn; readonly signal: AbortSignal; readonly askGate: AskGate },
+): Promise<AgentToolResult> {
+  const { config, probe, signal, askGate } = deps;
+  const workset: TurnWorkset = { tools: config.getTools(), knownToolNames: new Set(config.knownToolNames()), hooks: config.hooks.snapshot() };
+  // 工具事件（tool_execution_*）不发：那是给壳画对话、归约 Agent 状态用的，这次调用两样都不属于
+  const emit: Emit = () => Promise.resolve();
+  const m = await runOneTool(use, { config, emit, probe, signal, callerSignal: signal, deadline: undefined }, config.runId, 1, workset, askGate, [], undefined);
+  if (m.role !== "toolResult") throw new Error("runOneTool 交回的不是一条工具结果");
+  return { content: m.content, isError: m.isError, metadata: m.metadata, ...(m.images === undefined ? {} : { images: m.images }) };
 }
 
 /**

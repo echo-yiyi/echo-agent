@@ -4,6 +4,7 @@
  * 由 `gallery.ts` 打包进单个 HTML（数据与 wasm 内嵌）。
  */
 import { ECHO_BASE_CATALOG } from "../src/compiler/index.ts";
+import { fakeToolData } from "./fake-data.ts";
 import { createQuickJSEngine } from "../src/quickjs/index.ts";
 import { createAnswerView, createSourcePolicy, type UiEngine } from "../src/runtime/index.ts";
 import { GENUI_CSS, mountAnswer, THEME_LABELS, THEMES, themeClass, type ThemeName } from "../src/web/index.ts";
@@ -76,6 +77,7 @@ function renderConversation(host: HTMLElement, c: GalleryCase, theme: ThemeName,
   const view = createAnswerView({
     engine: state.engine!,
     catalog: ECHO_BASE_CATALOG,
+    visible: false, // 挂上页面之后由渲染器报告
     host: {
       send(text) {
         addLog(log, "send", `开一轮 → 以用户身份发送：「${text}」`);
@@ -109,6 +111,13 @@ function renderConversation(host: HTMLElement, c: GalleryCase, theme: ThemeName,
         addLog(log, "call", `ui.call("${name}") —— 画廊没有登记能力，已拒绝`);
         throw new Error("no capabilities here");
       },
+      async tool({ name, input, gesture }) {
+        addLog(log, "tool", `ui.tool("${name}", ${JSON.stringify(input)}) —— ${gesture ? "用户点的" : "界面自己查的"}`);
+        const r = fakeToolData(name);
+        if (r === null || (name === "save_note" && !gesture)) throw new Error(`Tool '${name}' can only be called from a user action such as onPress.`);
+        return r;
+      },
+      problem: (message) => addLog(log, "error", `没能执行，下一轮告诉模型：${message}`),
       // 回放评测时记下的真实工具结果（在 Echo 里由 createUiSession 从会话记录里取）。
       toolResult: (id) => c.toolResults[id] ?? null,
     },

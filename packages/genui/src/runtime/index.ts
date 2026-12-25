@@ -5,13 +5,17 @@
 export { DEFAULT_UI_LIMITS, type UiEngine, type UiEvalResult, type UiIsolate, type UiLimits } from "./engine.ts";
 export {
   createBlockRuntime,
+  MAX_AUTO_TOOL_CALLS_PER_MINUTE,
+  MAX_TOOL_CALLS_PER_GESTURE,
   type CreateBlockRuntimeOptions,
   type UiBlockRuntime,
   type UiHostHandlers,
   type UiNode,
   type UiPatch,
+  type UiToolCall,
   type UiTree,
 } from "./block-runtime.ts";
+export { STYLE_COLORS, STYLE_PROPERTIES, UNITLESS_STYLE_PROPERTIES, type StyleColor, type UiStyle } from "../catalog/style.ts";
 export { PRELUDE } from "./prelude.ts";
 export { createSourcePolicy, urlsIn, type SourcePolicy, type SourcePolicyOptions } from "./policy.ts";
 export { createAnswerView, type AnswerView, type CreateAnswerViewOptions } from "./answer-view.ts";

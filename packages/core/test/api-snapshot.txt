@@ -569,7 +569,7 @@ value  listBackground
 value  startBackground
 
 == 入口 "./extension" → src/extension/public.ts ==
-符号 62（value 20 · type 40 · both 2）
+符号 63（value 20 · type 41 · both 2）
 
 -- src/extension/abi.ts (14) --
 value  defineExtension
@@ -627,11 +627,12 @@ type   ReloadReport
 type   ReloadResult
 type   ScheduleResult
 
--- src/extension/runtime.ts (5) --
+-- src/extension/runtime.ts (6) --
 type   AgentRuntime
 value  AgentRuntimeService
 type   CompactResult
 type   EquipResult
+type   HostToolCall
 type   RuntimeTurnResult
 
 -- src/inbox/watch.ts (3) --
@@ -666,7 +667,7 @@ type   McpHost
 type   McpServerSnapshot
 
 == 入口 "./observability" → src/observability/public.ts ==
-符号 85（value 20 · type 64 · both 1）
+符号 86（value 20 · type 65 · both 1）
 
 -- src/admission/types.ts (1) --
 type   RunSource
@@ -712,7 +713,7 @@ value  renderRunObservation
 -- src/observability/store.ts (1) --
 both   ObservationCorruptionError
 
--- src/observability/types.ts (59) --
+-- src/observability/types.ts (60) --
 type   ActiveEntrySnapshot
 type   AgentAssemblyObservationSnapshot
 type   AgentOutcomeObservation
@@ -724,6 +725,7 @@ type   EchoObservations
 type   EchoObservationSnapshot
 type   EchoRunResult
 type   EchoRuntimeStatus
+type   HostCallRunSource
 type   ListRunsOptions
 value  OBSERVATION_BLOB_REFS
 value  OBSERVATION_BOUNDARY_LIMITS
