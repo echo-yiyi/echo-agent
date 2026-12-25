@@ -9,12 +9,18 @@
 // 抽成独立文件是因为 `extension.test.ts` 也要用它（2026-08-31）：
 // 复制一份就等于两处各有一个「假终端」，行为一旦分家，两边的判据就不再可比。
 
-import type { TUI } from "@earendil-works/pi-tui";
+import { visibleWidth, type TUI } from "@earendil-works/pi-tui";
 
 export function fakeTui(): TUI & { screen: () => string; lines: (width: number) => string[]; feed: (data: string) => void; renders: () => number } {
   let root: { render(width: number): string[]; handleInput?(data: string): void; focused?: boolean } | null = null;
   const listeners: ((data: string) => unknown)[] = [];
   let renders = 0;
+  // 与真 TUI 同一条门：有一行比屏幕宽就抛。不照做的话，80 列里一画就崩的界面在测试里一切正常
+  const draw = (width: number): string[] => {
+    const lines = root?.render(width) ?? [];
+    for (const line of lines) if (visibleWidth(line) > width) throw new Error(`Rendered line exceeds terminal width (${visibleWidth(line)} > ${width}): ${line}`);
+    return lines;
+  };
   const ui = {
     mode: "main" as never,
     children: [] as never[],
@@ -55,9 +61,9 @@ export function fakeTui(): TUI & { screen: () => string; lines: (width: number) 
     setTerminalColorSchemeNotifications: () => undefined,
     render: () => [],
     invalidate: () => undefined,
-    screen: () => (root?.render(80) ?? []).join("\n"),
+    screen: () => draw(80).join("\n"),
     // 按给定宽度取**原始行**（带 SGR）：宽度判据要量每一行的可见宽度，`screen()` 拼成一段就量不了了
-    lines: (width: number) => root?.render(width) ?? [],
+    lines: (width: number) => draw(width),
     feed: (data: string) => {
       // 真 TUI 的口径：监听器返回 `{consume:true}` 就**不再往组件送**（Ctrl+C 就是这么被吃掉的）
       for (const l of listeners) {

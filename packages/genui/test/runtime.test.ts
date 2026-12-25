@@ -276,6 +276,47 @@ describe("no ambient authority", () => {
   });
 });
 
+describe("speaking as the user needs a user action", () => {
+  test("rendering a block sends nothing and opens nothing: at the top level, in a component, in a promise, on a later version", async () => {
+    const h = harness();
+    const src = `function Card() { ui.send("component"); ui.openUrl("https://c.example"); return <Text>card</Text> }
+ui.send("top"); ui.openUrl("https://t.example")
+Promise.resolve().then(() => ui.send("later"))
+ui.call("peek", {}).then(() => ui.send("after peek"))
+<Stack><Card /><Text>`;
+    h.run(`${src}one</Text></Stack>`, false);
+    await tick();
+    h.run(`${src}two</Text></Stack>`);
+    await tick();
+    expect(h.failures).toEqual([]);
+    expect(h.text()).toBe("card | two"); // 界面照常显示
+    expect([h.sent, h.urls]).toEqual([[], []]);
+  });
+
+  test("a missing arrow does not send when an unrelated action re-renders the block", async () => {
+    const h = harness();
+    h.run(`const [n, setN] = useState(1)
+<Stack><Slider value={n} min={0} max={9} onChange={setN} /><Text>{n}</Text><Button onPress={ui.send("oops")}>go</Button></Stack>`);
+    await h.rt.dispatch(h.nodes("Slider")[0]!.id, "onChange", [5]);
+    await tick();
+    expect(h.text()).toContain("5");
+    expect(h.sent).toEqual([]);
+  });
+
+  test("everything after an await in the same handler still counts as that action, including after a failed call", async () => {
+    const h = harness();
+    h.run(`<Stack>
+  <Button onPress={async () => { await null; ui.send("tick") }}>a</Button>
+  <Button onPress={async () => { const r = await ui.call("save", { value: 7 }); await ui.call("peek", {}); ui.send("saved " + r.echoed.value); ui.openUrl("https://example.com") }}>b</Button>
+  <Button onPress={() => ui.call("nope", {}).catch(() => ui.send("failed"))}>c</Button>
+</Stack>`);
+    for (const b of h.nodes("Button")) await h.rt.dispatch(b.id, "onPress", []);
+    await tick();
+    expect([...h.sent].sort()).toEqual(["failed", "saved 7", "tick"]);
+    expect(h.urls).toEqual(["https://example.com"]);
+  });
+});
+
 describe("capabilities", () => {
   test("a gesture-only capability is refused during render and allowed from onPress", async () => {
     const h = harness();

@@ -16,4 +16,4 @@
 
 ## 验收
 
-Ctrl+L 列出全部五家的模型；切到没配 key 的家弹出配置段；重启后用的是上次选的模型；`--provider` / `--model` 显式给了就不读 settings；settings.json 坏了启动照常并口信。
+Ctrl+L 列出全部五家的模型；切到没配 key 的家弹出配置段；重启后用的是上次选的模型；`--provider` / `--model` 显式给了就不读 settings；settings.json 坏了启动照常并口信（2026-12-24 起，沙箱与安全分类器的开关读不出来时，管道与 `--serve` 不启动，见[安全加固](2026-11-15-security-hardening.md)第 3 步）。

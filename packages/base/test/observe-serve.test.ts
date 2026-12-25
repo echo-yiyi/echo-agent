@@ -559,7 +559,7 @@ const EMITTED_RECORD_NAMES = [
   "memory.compose", "memory.mutation.committed", "memory.mutation.rejected", "memory.mutation.failed", "memory.mutation.partial",
   "memory.extract.finished",
   "task.state.committed", "task.store.saved", "task.store.failed",
-  "schedule.created", "schedule.cancelled", "schedule.delivered", "schedule.bookkeeping-failed",
+  "schedule.created", "schedule.updated", "schedule.cancelled", "schedule.delivered", "schedule.bookkeeping-failed",
   "inbox.accepted", "inbox.rejected", "inbox.restored", "inbox.consumed", "inbox.acked", "inbox.released", "inbox.sealed",
   "extension.generation.mounted", "extension.generation.mount_failed", "extension.generation.unmounted", "extension.generation.unmount_refused", "extension.reload.completed",
 ];
@@ -571,7 +571,7 @@ const EMITTED_RECORD_NAMES = [
 const NO_LONGER_EMITTED_RECORD_NAMES = ["agent.custom_event"];
 const MODEL_VISIBLE_TOOLS = [
   "bash", "edit_file", "glob", "grep", "job_output", "job_stop", "list_dir", "read_file", "write_file",
-  "schedule_cancel", "schedule_create", "schedule_list",
+  "schedule_cancel", "schedule_create", "schedule_list", "schedule_update",
   "session_close", "session_create", "session_list", "session_send",
   "skill_activate", "skill_create", "tool_search", "memory", "ask_user",
   "TaskCreate", "TaskGet", "TaskList", "TaskUpdate",

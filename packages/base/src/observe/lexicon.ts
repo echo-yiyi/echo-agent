@@ -79,6 +79,7 @@ export const TOOL_VERBS: Readonly<Record<string, string>> = {
   skill_create: "写入",
   edit_file: "修改",
   TaskUpdate: "修改",
+  schedule_update: "修改",
   bash: "运行",
   web_fetch: "请求",
   // 写记忆 → 记住；读记忆是自动的那条 `memory.compose`，念「回忆」，两者正好一读一写
@@ -124,6 +125,7 @@ export const RECORD_TERMS: Readonly<Record<string, Term>> = {
   "task.store.saved": { zh: "任务已落盘", en: "task.store.saved", tone: "positive", hint: "真实 TaskStore.save() 成功" },
   "task.store.failed": { zh: "任务落盘失败", en: "task.store.failed", tone: "critical", hint: "真实 TaskStore.save() 抛错" },
   "schedule.created": { zh: "闹钟登记", en: "schedule.created", tone: "neutral", hint: "add 之后 save 成功" },
+  "schedule.updated": { zh: "闹钟改动", en: "schedule.updated", tone: "neutral", hint: "update 之后 save 成功：换了触发规则，或只换了到点要投的那句话" },
   "schedule.cancelled": { zh: "闹钟取消", en: "schedule.cancelled", tone: "neutral", hint: "cancel 之后 save 成功" },
   "schedule.delivered": { zh: "闹钟投递", en: "schedule.delivered", tone: "positive", hint: "到期投进 inbox 并被接受" },
   "schedule.bookkeeping-failed": { zh: "闹钟簿记失败", en: "schedule.bookkeeping-failed", tone: "critical", hint: "投递之后落盘失败，下次 tick 会再投" },
@@ -233,6 +235,7 @@ export const DECISION_POINTS: Readonly<Record<string, Term>> = {
   "inbox.refresh": { zh: "收件刷新", en: "inbox.refresh", tone: "neutral", hint: "扫盘时没收进来的记录：读不出来、旧格式、或同一个 dedupeKey 正在 ack。按记录只记变化" },
   "session.send": { zh: "发给会话", en: "session.send", tone: "neutral", hint: "发给另一段会话：没发出去是拒绝（收件人不合法、没有这段会话、已经关了、或叫不起来）；发出去了记放行，带 ref / recordId，对方的「收件」记录带的是同一个 ref" },
   "schedule.add": { zh: "建闹钟", en: "schedule.add", tone: "neutral", hint: "一条定时任务没建成：创建闸的六条，或 schedule_create 工具自己的前置校验；给模型的那句英文只在 content 档；只记拒绝" },
+  "schedule.update": { zh: "改闹钟", en: "schedule.update", tone: "neutral", hint: "一条定时任务没改成，旧的那条原样留着：schedule_update 工具的校验；给模型的那句英文只在 content 档；只记拒绝" },
   "schedule.tick": { zh: "闹钟这一拍", en: "schedule.tick", tone: "neutral", hint: "定时器每秒一拍：上一拍还卡在投递上就跳过这一拍。只记变化，卡住的那一段只有头一条" },
   "schedule.fire": { zh: "闹钟到期", en: "schedule.fire", tone: "neutral", hint: "到期的这条投不投：周期任务欠着的那次超了窗就跳过欠账、对齐到下次；投进去的另有「闹钟投递」" },
 };
@@ -345,6 +348,16 @@ export const DECISION_REASONS: Readonly<Record<string, Readonly<Record<string, T
     bad_time: { zh: "时间解析不了", en: "bad_time", tone: "caution", hint: "schedule_create：at 不是能解析的时间戳" },
     bad_interval: { zh: "间隔不是数", en: "bad_interval", tone: "caution", hint: "schedule_create：every_seconds 不是有限的秒数" },
   },
+  "schedule.update": {
+    no_change: { zh: "什么都没改", en: "no_change", tone: "caution", hint: "prompt 与 at / every_seconds / cron 一样都没给" },
+    empty_prompt: { zh: "提示词为空", en: "empty_prompt", tone: "caution", hint: "到点要投的那句话改成了空的" },
+    interval_too_short: { zh: "间隔太短", en: "interval_too_short", tone: "caution", hint: "改成的间隔低于下限（防空转）" },
+    in_past: { zh: "时间已过", en: "in_past", tone: "caution", hint: "改成的一次性触发时刻已经过去了" },
+    bad_cron: { zh: "cron 写错", en: "bad_cron", tone: "caution", hint: "cron 表达式不合法，具体哪里错在 note 里" },
+    bad_trigger: { zh: "触发方式不对", en: "bad_trigger", tone: "caution", hint: "schedule_update：at / every_seconds / cron 给了不止一种" },
+    bad_time: { zh: "时间解析不了", en: "bad_time", tone: "caution", hint: "schedule_update：at 不是能解析的时间戳" },
+    bad_interval: { zh: "间隔不是数", en: "bad_interval", tone: "caution", hint: "schedule_update：every_seconds 不是有限的秒数" },
+  },
   "schedule.tick": {
     in_flight: { zh: "上一拍没走完", en: "in_flight", tone: "neutral", hint: "上一拍还卡在投递上，这一拍不重入；条目与簿记都没动，下一拍照样判到期" },
   },
@@ -440,7 +453,7 @@ export const INFERRED: Readonly<Record<"parallel" | "maybeRetry" | "viewDelta" |
 export const ACTIVITY_CATEGORIES: Readonly<Record<string, Term>> = {
   memory: { zh: "记忆", en: "memory.", tone: "neutral", hint: "记忆的提取、整理与写入：在 run 之外判、在后台跑" },
   inbox: { zh: "收件", en: "inbox.", tone: "neutral", hint: "inbox 收进、消费、确认的消息，含别的 session 与外部投递" },
-  schedule: { zh: "闹钟", en: "schedule.", tone: "neutral", hint: "排程、到点投递、取消" },
+  schedule: { zh: "闹钟", en: "schedule.", tone: "neutral", hint: "排程、改动、到点投递、取消" },
   extension: { zh: "扩展", en: "extension.", tone: "neutral", hint: "extension 一代装上、没装上、卸下" },
   agent: { zh: "Agent", en: "agent.", tone: "neutral", hint: "agent 自己的生命周期相位、装备变更、输入的去向" },
   task: { zh: "任务", en: "task.", tone: "neutral", hint: "任务清单的状态变更与落盘" },

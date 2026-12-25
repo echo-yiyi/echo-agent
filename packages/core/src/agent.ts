@@ -71,7 +71,7 @@ import type { AgentContext, AgentLoopConfig, AttemptResult, LoopProbes, LoopResu
 import { EMPTY_COMPACTION, type CompactionFloor, type CompactionOptions, type CompactionStage, type CompactionState } from "./compaction/types.ts";
 import { defaultCompactionPack } from "./compaction/builtin.ts";
 import { calibrationFrom, fixedOverhead, runCompaction, type CompactionOutcome } from "./compaction/pipeline.ts";
-import { buildWorkingMessages, estimateTokens, prefixEstimate, projectRange } from "./compaction/view.ts";
+import { buildWorkingMessages, estimateTokens, prefixEstimate, projectRange, visibleSkills } from "./compaction/view.ts";
 import type { CompactResult, HostToolCall } from "./extension/runtime.ts";
 import { createAskGate, runHostTool } from "./loop/run-turn.ts";
 import type { SessionEntryInput, SessionService } from "./session/service.ts";
@@ -111,7 +111,10 @@ import {
   startSchedule,
   stopSchedule,
   type AgentSchedule,
+  type ScheduleProbe,
 } from "./schedule/harness.ts";
+import { createScheduleProbe, externalSchedule, inProcessSchedule } from "./schedule/backend.ts";
+import type { AgentSchedulePort } from "./schedule/port.ts";
 import { makeScheduleTools } from "./schedule/tools.ts";
 import { assemblePrompt as assembleSections, type AssembleReport } from "./prompt/assemble.ts";
 import { promptSectionOwners } from "./extension/registries.ts";
@@ -130,9 +133,9 @@ import type { StorageDir } from "./storage/types.ts";
 import { InMemoryDir } from "./storage/in-memory-dir.ts";
 import { makeToolOutputReadTool } from "./tools/output.ts";
 import type { ResourceChange } from "./events.ts";
-import { addSkills, listActiveSkills, type ActiveSkillMap, type SkillMap } from "./skill/harness.ts";
+import { addSkills, type SkillMap } from "./skill/harness.ts";
 import { makeSkillTools } from "./skill/tools.ts";
-import { renderSkillCatalog, renderSkillInjections, renderSkillRules } from "./skill/compose.ts";
+import { renderSkillCatalog, renderSkillRules } from "./skill/compose.ts";
 import type { ActiveSkill, Skill } from "./skill/types.ts";
 import { parseSkillText, roundTripError, serializeSkill, skillEntryPath, skillNameOfEntry } from "./skill/format.ts";
 import type { AgentMcpPort, McpServerSnapshot } from "./mcp/port.ts";
@@ -179,9 +182,8 @@ export type AgentState = {
   /* 对话：唯一真源，只 push */
   readonly messages: readonly AgentMessage[];
   /**
-   * **工作集**：本轮实际在用的 skill（激活的那些），不是池。
-   * 池在 `agent.skills.list()`——两层模型：注册进来几百个，这一轮只摆一部分给模型。
-   * 读取时从 harness 算出来（派生视图，不是第二份存储）。
+   * 激活中的 skill：正文此刻在模型看得到的对话里的那些（含压缩后重新附上的），不是池（池在 `agent.skills`）。
+   * 读取时从 `messages` 与 `compaction` 现算，没有第二份存储；它跟着那两项变，不另发 `view_changed`。
    */
   readonly activeSkills: readonly ActiveSkill[];
   /** 接了哪些 MCP 服务器、各自什么状态、给了哪些工具。派生视图；未装端口时恒空。 */
@@ -282,6 +284,11 @@ export type AgentOptions = {
    * 撞名先到先得 + 诊断（构造期 `skills` 先进池，显式传的赢过发现的）。
    */
   skillStore?: StorageDir;
+  /**
+   * `skillStore` 对应的真实目录（绝对路径）。给了，发现的 skill 才带 `dir` 与附件清单，激活时告诉模型附件在哪；
+   * 存储不是真实目录（内存、远端）就别给——给一个打不开的路径比不给更糟。
+   */
+  skillDir?: string;
   /** 初始任务清单。 */
   tasks?: TaskSpec[];
   /**
@@ -310,11 +317,16 @@ export type AgentOptions = {
    */
   memory?: AgentMemories;
   /**
-   * 定时任务。不传 = 没有闹钟能力。传了 = attach + 注册三个内核工具
-   * （schedule_create/list/cancel）+ dispose 链（内含 stop，不留野定时器）。
+   * 定时任务。不传 = 没有闹钟能力。传了 = attach + 注册四个内核工具
+   * （schedule_create/update/list/cancel）+ dispose 链（内含 stop，不留野定时器）。
    * **不自动 start**——「agent 会自己醒」是强行为，`agent.schedule.start()` 显式开。
    */
   schedule?: AgentSchedule;
+  /**
+   * 外部调度系统（2026-12-23）。与 `schedule` 二选一：给了它，四个工具改走它，本 agent 没有定时器、不写 `schedules.json`，
+   * 到点由外部经 `openSessionIngress()` 投回来。
+   */
+  schedulePort?: AgentSchedulePort;
   /**
    * 回到 idle 时自动消费 inbox（外面发生的事 → 自动开一轮）。
    *
@@ -510,7 +522,7 @@ export class Agent {
 
   /* ── agent 拥有的东西。**就是数据本身**，没有包装类型、没有 store 中间层
         （2026-08-05 用户拍定）。操作它们的方法在各自的 `xxx/harness.ts` 里，
-        都是纯函数：`registerTool(agent.tools, t)`、`activateSkill(agent.skills, agent.activeSkills, "h5")`。 ── */
+        都是纯函数：`registerTool(agent.tools, t)`、`addSkills(agent.skills, list)`。 ── */
   /** 工具池。「能用 / 禁用」是工具自己的状态（`tool.disabled`），不外挂。 */
   readonly tools: ToolMap = new ObservedMap<string, AgentTool>();
   /**
@@ -532,8 +544,7 @@ export class Agent {
   /** skill 池：装进来的全部。 */
   readonly skills: SkillMap = new Map();
   private readonly skillStore?: StorageDir;
-  /** skill 工作集：激活的那些（Map 保插入序 = 激活顺序）。 */
-  readonly activeSkills: ActiveSkillMap = new ObservedMap<string, ActiveSkill>();
+  private readonly skillDir?: string;
   /** 后台活动的一整包（任务表 + 回调 + 闸）——传给 `startBackground(agent.background, spec)`。 */
   readonly background: AgentBackground;
   /**
@@ -609,6 +620,8 @@ export class Agent {
   readonly memory?: AgentMemories;
   /** 定时任务的操作面：`agent.schedule?.start()`。undefined = 本 agent 没有闹钟。 */
   readonly schedule?: AgentSchedule;
+  /** 接了外部调度系统时的观测出口（进程内那套用 `this.schedule` 自己的）。 */
+  private readonly scheduleProbe?: ScheduleProbe;
   /** MCP 端口：`agent.mcp?.connectAll()`。undefined = 本 agent 没接 MCP。 */
   readonly mcp?: AgentMcpPort;
   /** 任务清单的落盘端口。不传 = 纯内存。 */
@@ -623,6 +636,11 @@ export class Agent {
   private readonly takeover: boolean;
   /** 见 `AgentOptions.safetyClassifier`。`null` = 没开。判拦计数跟着它，一个实例一份。 */
   private readonly safetyClassifier: SafetyClassifier | null;
+  /**
+   * 名字在免判名单上的一步，要不要照样过安全分类器（`permission/review-anyway.ts`）。要看文件系统，所以由装配层
+   * （`createEcho`）接上；低层 `new Agent()` 没接 = 只看名单。
+   */
+  reviewAnyway?: (action: Readonly<{ toolName: string; params: unknown }>) => Promise<boolean>;
   /**
    * 要在下一轮开头停下的 run → 停下的理由（`AgentLoopConfig.halt` 取走即删）。安全分类器判拦到上限、又没人可问时
    * 由 `permissionStage` 记下（2026-11-16）。
@@ -926,6 +944,7 @@ export class Agent {
     if (opts.tools !== undefined) registerTools(this.tools, opts.tools);
     if (opts.skills !== undefined) addSkills(this.skills, opts.skills);
     this.skillStore = opts.skillStore;
+    this.skillDir = opts.skillDir;
     if (opts.tasks !== undefined) createTasks(this.tasks, opts.tasks);
 
     // **Task 与 Skill 是 Agent 自己的能力，不是产品层的挂件**（2026-08-23 用户拍板）。
@@ -943,10 +962,9 @@ export class Agent {
     // 工具说成功、盘上没有，是最坏的一种谎。resident 测试此前用干净 stop 掩盖了这个缺口。
     // 任何人改 `tasks`（工具、公开的 `createTasks()`、甚至直接 `map.set`）都会落盘
     // 现算视图的权威是这几个集合：接在集合上，不接在调用点——改它们的入口（扩展注册、角色收紧、
-    // skill 激活、热部署卸载、任务工具……）散在各处，接调用点必然漏。构造期的初始数据在这之前装，不通知。
+    // 热部署卸载、任务工具……）散在各处，接调用点必然漏。构造期的初始数据在这之前装，不通知。
     (this.tools as ObservedMap<string, AgentTool>).onChange = (): void => this.noteViewChanged("tools");
     (this.toolRestrictions as ObservedList<ReadonlySet<string>>).onChange = (): void => this.noteViewChanged("tools");
-    (this.activeSkills as ObservedMap<string, ActiveSkill>).onChange = (): void => this.noteViewChanged("activeSkills");
     (this.tasks as ObservedMap<string, TaskItem>).onChange = (): void => {
       this.noteViewChanged("tasks");
       // **取消也要说出来。** 工具路径有回执可以承载这件事，这条路径（公开的 `createTasks()`
@@ -971,7 +989,14 @@ export class Agent {
     // 交给 `builtinTools`；由装配层经 `echo:*` builtin Extension 走 `AgentTools.register` 注册。
     // 低层 `new Agent()` 因此**工具面为空**——那正是「两个使用高度」的低那一头：自己给端口、自己注册。
     const taskTools = makeTaskTools(this.tasks).map((t) => this.persistingTaskTool(t));
-    const skillDeps = { skills: this.skills, active: this.activeSkills, hasTool: (n: string) => this.tools.has(n) };
+    const skillDeps = {
+      skills: this.skills,
+      hasTool: (n: string) => this.tools.has(n),
+      // 只替主循环判：子 agent 点它时看不到主对话，照给全文
+      inConversation: (skill: { name: string; body: string }, runId: string) =>
+        runId === this.activeScope?.runId &&
+        visibleSkills(this._state.messages, this._state.compaction).some((s) => s.name === skill.name && s.body === skill.body),
+    };
     const skillTools =
       this.skillStore !== undefined
         ? // 有持久化端口 = 支持创建 → 两件都装，create 套单写者租约门（同 Task 工具的形状）
@@ -1014,18 +1039,23 @@ export class Agent {
         if (event.type === "reply_end") this.enqueueExtract();
       });
     }
+    if (opts.schedule !== undefined && opts.schedulePort !== undefined) throw new Error("schedule 与 schedulePort 只能给一个：两边都触发，同一条提醒会响两次");
     this.schedule = opts.schedule;
+    if (opts.schedulePort !== undefined) {
+      this.scheduleProbe = createScheduleProbe(opts.clock ?? systemClock);
+      scheduleTools = makeScheduleTools(externalSchedule(opts.schedulePort, { sessionId: () => this._state.sessionId, probe: this.scheduleProbe }));
+    }
     if (this.schedule !== undefined) {
       // 触发 = 投递进 inbox，不是执行。
       // **接的是有确认语义的那条**：schedule 要等 inbox 真的接受了才敢记 fired
       // （删一次性任务 / 刷 lastFiredAt），否则落盘失败时两边都不剩那个事实。
       this.schedule.deliver = (m: AgentMessage): Promise<string> => this.deliverForSchedule(m);
       this.schedule.report = report;
-      scheduleTools = makeScheduleTools(this.schedule);
+      scheduleTools = makeScheduleTools(inProcessSchedule(this.schedule));
     }
     // 每组带上它自己的 prompt 段（谁拥有工具，谁拥有讲它怎么用的段）：
     //   · skills：两段（格式归 skill/compose.ts）——规则段进 system；目录段是 `carrier: "messages"`，不进 system
-    //     （目录里的描述是各个 SKILL.md 的作者写的）。池增删只换目录那条消息，system 不变；激活/停用两段都不动。
+    //     （目录里的描述是各个 SKILL.md 的作者写的）。池增删只换目录那条消息，system 不变；激活两段都不动。
     //     门控按真实状态：skill_activate 不在工具面，两段都不出（否则是教模型用它没有的工具）。
     //   · memory：两段（格式归 memory/compose.ts）——规则段进 system；正文段是 `carrier: "messages"`，不进 system。
     //   · tasks / scheduler：不出段——description 已经装下契约。
@@ -1146,8 +1176,7 @@ export class Agent {
   /* ───────────── 读面 ───────────── */
 
   /**
-   * 运行时状态快照。`activeSkills` 是**读取时从 harness 算出来的派生视图**——
-   * 池的权威在 harness，state 里不存第二份（与 `isStreaming` 同款）。
+   * 运行时状态快照。`activeSkills` 是**读取时从对话算出来的派生视图**，state 里不存第二份（与 `isStreaming` 同款）。
    */
   /**
    * 当前有效的工作集收紧（`toolRestrictions` 的交集）。一条都没有 = `undefined` = 不收紧。
@@ -1161,7 +1190,7 @@ export class Agent {
     return {
       ...this._state,
       tools: activeTools(this.tools, this.restriction()),
-      activeSkills: listActiveSkills(this.activeSkills),
+      activeSkills: visibleSkills(this._state.messages, this._state.compaction).map((s) => ({ name: s.name, activatedAt: s.at })),
       mcp: this.mcp?.list() ?? [],
       tasks: taskSnapshot(this.tasks),
     };
@@ -1395,7 +1424,7 @@ export class Agent {
         probeAgent(this.agentProbeNow(), { kind: "input_accepted", inputId: result.inputId, channel: "steer", runId: result.runId, turnId: result.turnId });
       }
       probeAgent(this.agentProbeNow(), { kind: "queue_updated", queue: "steering", size: this.intake.steeringSize });
-      void this.emit({ type: "queue_update", queue: "steering", size: this.intake.steeringSize });
+      this.emitDetached({ type: "queue_update", queue: "steering", size: this.intake.steeringSize });
     } else this.noteIntakeRefused("steer", result.reason);
     return result;
   }
@@ -1421,7 +1450,7 @@ export class Agent {
         probeAgent(this.agentProbeNow(), { kind: "input_accepted", inputId: result.inputId, channel: "followUp", runId: result.runId });
       }
       probeAgent(this.agentProbeNow(), { kind: "queue_updated", queue: "followUp", size: this.intake.followUpSize });
-      void this.emit({ type: "queue_update", queue: "followUp", size: this.intake.followUpSize });
+      this.emitDetached({ type: "queue_update", queue: "followUp", size: this.intake.followUpSize });
     } else this.noteIntakeRefused("followUp", result.reason);
     return result;
   }
@@ -1494,7 +1523,7 @@ export class Agent {
     const result = await tracked;
     if (result.kind === "accepted" && !result.deduplicated) {
       probeAgent(this.agentProbeNow(), { kind: "queue_updated", queue: "inbox", size: this.inbox.pendingCount });
-      void this.emit({ type: "queue_update", queue: "inbox", size: this.inbox.pendingCount });
+      this.emitDetached({ type: "queue_update", queue: "inbox", size: this.inbox.pendingCount });
       if (this.autoConsumeInbox && this.activeRun === undefined) void this.consumeInbox();
     }
     return result;
@@ -2656,7 +2685,14 @@ export class Agent {
         this.reportDiagnostic({ code: "skill_name_clash", message: `skill '${skill.name}' 已在池中，忽略发现的同名`, path: key });
         continue;
       }
-      this.skills.set(skill.name, skill);
+      // 附件清单与真实目录一起给：有目录才打得开附件（`skillDir`）
+      const prefix = `${name}/`;
+      this.skills.set(
+        skill.name,
+        this.skillDir === undefined
+          ? skill
+          : { ...skill, dir: `${this.skillDir}/${name}`, files: keys.filter((k) => k.startsWith(prefix) && k !== key).map((k) => k.slice(prefix.length)).sort() },
+      );
     }
   }
 
@@ -3806,7 +3842,7 @@ export class Agent {
         runId,
         source: { kind: "extract", parentRunId: scope.runId },
         maxIterations: memory.extract.maxTurns,
-        // 每轮注入不带：它们拼在消息末尾、不进 transcript，本来就不在共享前缀里；带上只是多发一段激活 skill 正文
+        // 每轮注入不带：它们拼在消息末尾、不进 transcript，本来就不在共享前缀里；带上只是多发一段任务清单
         turnInjections: "none",
         compaction: "none",
       },
@@ -3884,7 +3920,7 @@ export class Agent {
           const task = await dreamTask(memory, layer, observe === undefined ? undefined : { observe });
           // 只给这一层的那把记忆工具。不是「过滤掉危险的」，是**只给这一件**，而且够不到别的层。
           // **事件不外发**：整理的中间过程不该混进对外事件流。
-          // 每轮注入不带（2026-11-03）：激活 skill 正文、任务清单是前台这场对话的，整理只看已有记忆——带上只是每轮多发一段
+          // 每轮注入不带（2026-11-03）：任务清单是前台这场对话的，整理只看已有记忆——带上只是每轮多发一段
           const result = await this.runSubagent(
             { prompt: task.prompt, systemPrompt: null, tools: task.tools, runId, source: { kind: "dream", parentRunId: scope.runId }, turnInjections: "none", compaction: "none" },
             scope,
@@ -3920,7 +3956,7 @@ export class Agent {
   /**
    * 隔离的子循环（2026-09-06 从 Dream 抽出，Dream 与 `subagent` 工具都走这里）：**独立 context**（主 transcript
    * 一字不动）、只给指定的工具、同一份模型绑定、不吃前台的 steer / followUp。事件去向由调用方给的 `emit` 决定。
-   * `turnInjections`：Dream 沿用父的每轮注入（激活 skill、任务清单），fresh 的子 agent 不要——它看不到这场对话；
+   * `turnInjections`：每轮注入（任务清单）要不要沿用父的。fresh 的子 agent 与整理不要——它们看不到这场对话；
    * fork 的子 agent 照父的来。`seed`：任务之前先摆的消息（fork 用它带父的 working context），缺省空白。
    *
    * **每次调用是 journal 里的一个 run**（不经 admission）：自己的 runId、`source` 链回派出它的 run，边界三拍与主循环同一套；
@@ -4272,16 +4308,14 @@ export class Agent {
 
   /**
    * 每轮注入的来源（通道 B）。system 段不再从这里供货——那些经 `AgentPrompt` registry 进两张表。
-   * 渲染函数仍住各自模块（`renderSkillInjections` / `taskInjections`：谁拥有数据谁拥有 format）。
+   * 渲染函数仍住各自模块（`taskInjections`：谁拥有数据谁拥有 format）。
    */
   private promptSources(hasTool: (name: string) => boolean): PromptSource[] {
     return [
-      // 激活的 skill 正文：每轮从工作集现算，拼消息末尾、不进 transcript
-      { turnInjections: () => renderSkillInjections(this.skills, this.activeSkills) },
       // 任务清单：**每轮重算**，因为 run 中途模型自己就会 TaskCreate / TaskUpdate。
       // 走 turnInjection 而非 system 段的理由写在 `renderTaskInjection` 的注释里（缓存）。
       //
-      // **按工具是否真在门控**，与上面 skills 那条同款（2026-08-31）。此前这里写的是
+      // **按工具是否真在门控**，与 skills 的两段同款（2026-08-31）。此前这里写的是
       // 「task 恒装，所以这条不带条件」——那个前提在工具注册搬进 `echo:tasks` builtin Extension
       // 之后就没了：不 mount builtin 的装法（低层 `new Agent()`）会让模型**每轮看见任务清单、
       // 却没有 TaskCreate 可调**。那正是 skills 那行注释说的「教模型用它没有的工具」，同一个病。
@@ -4320,7 +4354,7 @@ export class Agent {
         return [...this.tools.keys()].filter((n) => only === undefined || only.has(n));
       },
       resolveTool: (name) => resolveTool(this.tools, name, this.loadedTools, this.restriction()),
-      // 通道 B:run 中途会变的内容(激活 skill 正文),每轮从各 PromptSource 重算、
+      // 通道 B:run 中途会变的内容(任务清单),每轮从各 PromptSource 重算、
       // 拼在消息末尾、不进 transcript。
       getTurnInjections: (visibleTools) => this.promptSources((n) => visibleTools.has(n)).flatMap((s) => s.turnInjections?.() ?? []),
       // RunIntakeGate 的循环侧。两条队列出来的消息同样要过 userPromptSubmit 准入，source 如实标；
@@ -4505,7 +4539,6 @@ export class Agent {
     this.taskPersistSuppressed = true;
     this.tools.clear();
     this.skills.clear();
-    this.activeSkills.clear();
     this.background.tasks.clear();
     this.tasks.clear();
 
@@ -4529,8 +4562,13 @@ export class Agent {
         const policyInput = Object.freeze({ ...input, userIntent: this.userIntent(), askModel: (r: { system: string; prompt: string }) => this.askModel(binding, r, askSignal) });
         // 先验形再看 kind：策略返回 null/"bogus" 时，这里要给出「非法裁决」而不是 TypeError
         let verdict = normalizeVerdict(await policy.authorize(policyInput));
-        // 安全分类器排在策略之后：策略拒或问照它的；放行的、又不在免判名单上的，再判一次（扩展换了策略也照样判）
-        if (verdict.kind === "allow" && this.safetyClassifier?.covers(input.toolName) === true) {
+        // 安全分类器排在策略之后：策略拒或问照它的；放行的、又不在免判名单上的，再判一次（扩展换了策略也照样判）。
+        // 名单只看工具名，写进扩展目录之类要看参数才知道的那几步，名字在名单上也判（`permission/review-anyway.ts`）
+        if (
+          verdict.kind === "allow" &&
+          this.safetyClassifier !== null &&
+          (this.safetyClassifier.covers(input.toolName) || (await this.reviewAnyway?.(input)) === true)
+        ) {
           const judged = await this.safetyClassifier.judge(policyInput);
           verdict = normalizeVerdict(judged.verdict);
           // 分类器判拦：拒绝的分类标成 safety_classifier（观测用，给模型的话不变）
@@ -4617,15 +4655,15 @@ export class Agent {
 
   /**
    * 同步调用点（setter、run 开合、集合回调）发事件用：归约在 `processEvents()` 的第一个 await 之前就做完，
-   * 所以状态照样当场生效；订阅方或落盘抛的错记成诊断，不成 unhandled rejection、也不打断调用方。
+   * 所以状态照样当场生效；落盘抛的错记成诊断，不成 unhandled rejection、也不打断调用方（订阅方抛的在派发时就接住了）。
    */
   private emitDetached(event: AgentEventInput): void {
     this.processEvents(event).catch((e: unknown) => this.reportDiagnostic({ code: "event_delivery_failed", message: errText(e) }));
   }
 
   /** 同一拍里对同一视图的多次改动合成一条 `view_changed`（恢复任务清单、热部署卸一批工具时会连着改几十次）。 */
-  private readonly viewsPending = new Set<"tools" | "activeSkills" | "tasks">();
-  private noteViewChanged(view: "tools" | "activeSkills" | "tasks"): void {
+  private readonly viewsPending = new Set<"tools" | "tasks">();
+  private noteViewChanged(view: "tools" | "tasks"): void {
     if (this.viewsPending.has(view)) return;
     this.viewsPending.add(view);
     queueMicrotask(() => {
@@ -4822,10 +4860,24 @@ export class Agent {
     // 观测**不在这条链上**：AgentEvent 是给壳的事件协议，观测的事实由各执行节点上的探针记（`loop/observe.ts`）
     await this.persist(input);
 
+    // 订阅方抛的错归它自己：记一条诊断，接着给下一个。它往已经断开的客户端里写而抛错时，正在跑的活、
+    // 工具已经做完的事、排队的消息都不该跟着没。落盘失败不一样（上面那一行）：那是账本没记上，照抛。
     const signal = this.activeRun?.abortController.signal ?? new AbortController().signal;
     for (const listener of this.listeners) {
-      await listener(event, signal);
+      try {
+        await listener(event, signal);
+      } catch (e) {
+        this.noteListenerFailure(listener, event.type, e);
+      }
     }
+  }
+
+  /** 每个订阅方每个 run 只记第一次：坏掉的订阅方每个事件都抛，一个 run 有成百上千个事件。 */
+  private readonly listenerFailedIn = new WeakMap<AgentListener, string | null>();
+  private noteListenerFailure(listener: AgentListener, eventType: string, e: unknown): void {
+    if (this.listenerFailedIn.has(listener) && this.listenerFailedIn.get(listener) === this.currentRunId) return;
+    this.listenerFailedIn.set(listener, this.currentRunId);
+    this.reportDiagnostic({ code: "event_delivery_failed", message: `订阅方处理 ${eventType} 时抛错：${errText(e)}` });
   }
 
   /* ───────────── canonical writer 接线（Host-internal） ───────────── */
@@ -4871,7 +4923,8 @@ export class Agent {
       this.memoryActivity = rt.capabilitySink(memoryFactDescriptor, builtinOwner(MEMORY_ENTRY_ID), () => this.observationIdentityScope());
     }
     attachTaskObserver(this.tasks, rt.capabilitySink(taskFactDescriptor, builtinOwner(TASKS_ENTRY_ID)));
-    if (this.schedule !== undefined) this.schedule.observe = rt.capabilitySink(scheduleFactDescriptor, builtinOwner(SCHEDULER_ENTRY_ID));
+    const scheduleProbe = this.schedule ?? this.scheduleProbe;
+    if (scheduleProbe !== undefined) scheduleProbe.observe = rt.capabilitySink(scheduleFactDescriptor, builtinOwner(SCHEDULER_ENTRY_ID));
     // inbox 没有自己的 tool pack，账本是 Agent 自己的一部分：owner 记 echo:agent，instrumentation（echo.inbox）区分它和 agent 事件
     this.inbox.observe = rt.capabilitySink(inboxFactDescriptor, builtinOwner(AGENT_ENTRY_ID));
     return this.observation;
@@ -4994,7 +5047,7 @@ export class Agent {
 
   /**
    * 各内建能力此刻的计数与状态的最小表示，挂在**真实装上的 Entry id** 下（`echo:tasks` / `echo:scheduler`；收件箱没有独立 extension，
-   * 是 `echo:agent` 的一部分）。**只放同步可读的**：记忆的状态在盘上要异步读，不接——不给它一个假的 0。
+   * 是 `echo:agent` 的一部分）。**只放同步可读的**：记忆的状态在盘上、外部调度系统的任务在别处，都要异步读，不接——不给它一个假的 0。
    * 状态表示取「能判断状态变没变」的最小形状（计数相同但哪件任务做完了变了，也看得出）；它的摘要在观测线程里算。
    */
   private capabilityStates(tasks: TaskSnapshot): ObservableStateInput["capabilities"] {
@@ -5047,18 +5100,18 @@ export class Agent {
         probeAgent(this.agentProbeNow(), { kind: "input_returned", channel, reason: when, ...(inputId !== undefined ? { inputId } : {}) });
       }
     }
-    void this.emit({ type: "input_returned", messages: returned, reason: when });
+    this.emitDetached({ type: "input_returned", messages: returned, reason: when });
     this.reportDiagnostic({
       code: "queue_returned",
       message: `${when}：收下了但没来得及处理的消息已交还——steer ${left.steers.length} 条 / followUp ${left.followUps.length} 条（run 已关门，不会转入下一个 run）`,
     });
     if (left.steers.length > 0) {
       probeAgent(this.agentProbeNow(), { kind: "queue_updated", queue: "steering", size: 0 });
-      void this.emit({ type: "queue_update", queue: "steering", size: 0 });
+      this.emitDetached({ type: "queue_update", queue: "steering", size: 0 });
     }
     if (left.followUps.length > 0) {
       probeAgent(this.agentProbeNow(), { kind: "queue_updated", queue: "followUp", size: 0 });
-      void this.emit({ type: "queue_update", queue: "followUp", size: 0 });
+      this.emitDetached({ type: "queue_update", queue: "followUp", size: 0 });
     }
   }
 

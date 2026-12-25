@@ -50,13 +50,24 @@ export const TOOLS_SAFE_TOOLS: readonly string[] = Object.freeze([
 export const SHELL_CLASSIFIER_NOTES =
   'A bash action with "sandbox": false runs outside the sandbox that otherwise limits its writes to the workspace, temporary directories and caches, so nothing else contains it: judge it against the same list.';
 
-/** 这一步是不是要在沙箱外跑命令（bash 带了 `sandbox: false`）。 */
-function escapesSandbox(toolName: string, params: unknown): boolean {
-  return toolName === "bash" && typeof params === "object" && params !== null && (params as { sandbox?: unknown }).sandbox === false;
+/**
+ * 这一步是不是在沙箱管不到的地方做事：是就给一句要人看的理由，不是返回 null。三种——
+ *   · bash 带了 `sandbox: false`；
+ *   · `extension_reload`：扩展的代码在 agent 进程里跑，不在沙箱里（扩展文件写在工作区内，沙箱不拦）；
+ *   · `session_create` 点了 `workspace`：新会话的沙箱跟着它自己的工作区走，等于换一块可写范围。
+ */
+function escapesSandbox(toolName: string, params: unknown): string | null {
+  const p = typeof params === "object" && params !== null ? (params as { sandbox?: unknown; workspace?: unknown }) : {};
+  if (toolName === "bash" && p.sandbox === false) return "This bash command asks to run outside the sandbox: it needs approval from a person";
+  if (toolName === "extension_reload") return "Reloading extensions runs their code inside the agent, outside the sandbox: it needs approval from a person";
+  if (toolName === "session_create" && p.workspace !== undefined) {
+    return "A session with its own workspace gets a sandbox around that directory instead of this one: it needs approval from a person. Leave workspace out to use this session's";
+  }
+  return null;
 }
 
 /**
- * 给一份权限策略加上「越出沙箱从不悄悄放行」：策略放行的那一步如果是 bash 带 `sandbox: false`，改成问人。
+ * 给一份权限策略加上「越出沙箱从不悄悄放行」：策略放行的那一步如果沙箱管不到（{@link escapesSandbox}），改成问人。
  * 策略自己说拒或问的不动。安全分类器关着、沙箱开着时靠它让人看一眼越界的那一条；分类器开着时那一条由分类器判，用不着它。
  */
 export function askOutsideSandbox(policy: PermissionPolicy): PermissionPolicy {
@@ -64,9 +75,8 @@ export function askOutsideSandbox(policy: PermissionPolicy): PermissionPolicy {
     ...policy,
     authorize: async (input) => {
       const verdict = await policy.authorize(input);
-      return verdict.kind === "allow" && escapesSandbox(input.toolName, input.params)
-        ? { kind: "ask", reason: "This bash command asks to run outside the sandbox: it needs approval from a person" }
-        : verdict;
+      const escape = verdict.kind === "allow" ? escapesSandbox(input.toolName, input.params) : null;
+      return escape === null ? verdict : { kind: "ask", reason: escape };
     },
   };
 }

@@ -51,7 +51,7 @@
   entries/000001.json  transcript 账本，一条一文件
   inbox/<record-id>.json  入站 record；inbox/acks/ 是 ack marker
   tasks.json
-  schedules.json
+  schedules.json     接了外部调度系统（`agent.schedule`）时没有
   .lock              lease，每段一把
   status.json        运行态快照（§6）
   observability/
@@ -117,7 +117,7 @@ interface AgentToolsRegistry {
 
 **`restrict` 与延迟工具叠在一起**：先收紧、再按 `deferred` 过滤，两道都作用在工作集上。所以角色白名单外的工具，模型用 `tool_search` 既查不到也取不出——`tool_search` 看的是工作集，不是池。
 
-**不越权**（core 的 `sessions.create` 里验，不靠工具自觉）：角色的 `tools` 必须是创建者当前工具集的子集，权限策略继承创建者的、不能放宽。违反判红，盘上不建目录。「当前工具集」是 [`AgentState.tools`](../../packages/core/src/agent.ts#symbol=AgentState.tools)：池里没被禁用、且过了角色收紧的那些，**不是池**——比池的话，被收紧过的段能派出比自己更宽的段，收紧就成了摆设。延迟工具取没取过都算在内：创建者随时能经 `tool_search` 取来。定义里**没写 `tools`** 的新段（不点角色、点了没写 `tools` 的角色、现写的）：创建者自己被收紧过时，按创建者此刻的工具集补上、随定义存进 meta；创建者没被收紧时才是产品全套。否则被收紧的段派一段「不点工具」的，就拿回了全套。判据见 [被收紧过的创建者派新段](../../packages/core/test/sessions-face.test.ts#test=被收紧过的创建者派新段定义里没写-tools-的不点角色点名现写一律按创建者此刻的工具集补上并落进-meta写了的照旧验越权没被收紧的不补2026-11-15)。
+**不越权**（core 的 `sessions.create` 里验，不靠工具自觉）：角色的 `tools` 必须是创建者当前工具集的子集，权限策略继承创建者的、不能放宽。违反判红，盘上不建目录。工作区可以点到创建者的外面（「去旁边那个仓库开一段」是正当用法），但那一步要过安全分类器，哪怕 `session_create` 在免判名单上；分类器关着、沙箱开着时问人（2026-12-24，[记录](../decisions/implemented/2026-11-15-security-hardening.md)第 3 步）。「当前工具集」是 [`AgentState.tools`](../../packages/core/src/agent.ts#symbol=AgentState.tools)：池里没被禁用、且过了角色收紧的那些，**不是池**——比池的话，被收紧过的段能派出比自己更宽的段，收紧就成了摆设。延迟工具取没取过都算在内：创建者随时能经 `tool_search` 取来。定义里**没写 `tools`** 的新段（不点角色、点了没写 `tools` 的角色、现写的）：创建者自己被收紧过时，按创建者此刻的工具集补上、随定义存进 meta；创建者没被收紧时才是产品全套。否则被收紧的段派一段「不点工具」的，就拿回了全套。判据见 [被收紧过的创建者派新段](../../packages/core/test/sessions-face.test.ts#test=被收紧过的创建者派新段定义里没写-tools-的不点角色点名现写一律按创建者此刻的工具集补上并落进-meta写了的照旧验越权没被收紧的不补2026-11-15)。
 
 **快照权威、只能收紧。** 检查在创建那一刻做一次，通过的定义整份存进 meta，之后它就是这段 session 的权威定义，不再回头看创建者（创建者可能已经 closed）。`--resume` 时工具集取「快照 ∩ 容器此刻能提供的」，只会更小；快照里有、容器没有的工具不挂、不报错。任何路径都不能让它比快照更宽。
 
@@ -135,7 +135,7 @@ interface AgentToolsRegistry {
 
 顺序是**先叫醒再投递**，不能反：反过来会在「容器起不了它」时留下一条躺在没人看的邮箱里的纸条，而工具已经回了「存下了，它下次起来会读」——在没有 runner 的容器里那是句空话。所以 `accepted` 就意味着对方此刻活着，没有中间态。
 
-**进程外投递不叫醒**（2026-11-16，[决策](../decisions/implemented/2026-11-16-session-ingress.md)）。同一台机器上别的进程（运维后台、脚本）经 [`openSessionIngress()`](../../packages/core/src/session/ingress.ts#symbol=openSessionIngress) 或 `<产品名> send` 往一段的 inbox 投，协议是 `DurableIngressPort`：`accepted` 只说落了盘，不说对方活着——对方没在跑，这条等它下次起来处理。与上面 `send` 的「先叫醒再投递」不同，因为调用方是宿主那一侧的进程，要的是一个持久的队列，不是一句对话（2026-11-16 用户拍板）。
+**进程外投递不叫醒**（2026-11-16，[决策](../decisions/implemented/2026-11-16-session-ingress.md)）。同一台机器上别的进程（运维后台、脚本）经 [`openSessionIngress()`](../../packages/core/src/session/ingress.ts#symbol=openSessionIngress) 或 `<产品名> send` 往一段的 inbox 投，协议是 `DurableIngressPort`：`accepted` 只说落了盘，不说对方活着——对方没在跑，这条等它下次起来处理。与上面 `send` 的「先叫醒再投递」不同，因为调用方是宿主那一侧的进程，要的是一个持久的队列，不是一句对话（2026-11-16 用户拍板）。会话放在自定义 `store` 里的，把同一个 `store` 给它（2026-12-23）；外部调度系统到点就走这条路投回来（[记录](../decisions/implemented/2026-12-23-schedule-port.md)）。
 
 **唤醒带来的冲突：人优先，后台让位**。叫醒一段之后多了一种撞车——后台把它叫起来了，**人**在另一个终端 `--resume` 同一段就会被挡在门外。锁本来就保证不会两个写者同时在，问题只在**谁输**：人的显式动作输给一次隐式唤醒不能接受。
 
@@ -206,7 +206,7 @@ extension 通过 AgentSessionsService 使用同一会话面；未接实际能力
 
 **CLI 这个容器选的是**：开会话面，**并且给 runner**（2026-09-07）。同一台机器上多开几个终端就是多段 session（缺省都跑同一个 agent 定义），让它们看得见彼此、能互相带话；给一段没在跑的会话发消息时，容器 spawn 一个自己的副本、以 `--serve --resume <id>` 无界面地当它的宿主——「只跟活着的段说话」那条要有人兑现才成立。
 
-`--serve` 与人开的会话有三处不同：不装壳、不读 stdin（没人坐在它前面）；**可让位**（你 `--resume` 这一段时它把手上的活做完就让开）；**连着空闲一分钟就退**（它是为了处理一条消息才起来的）。
+`--serve` 与人开的会话有三处不同：不装壳、不读 stdin（没人坐在它前面）；**可让位**（你 `--resume` 这一段时它把手上的活做完就让开）；**连着空闲一分钟就退**（它是为了处理一条消息才起来的）。叫醒它的那一段开着安全分类器或沙箱，它也开着：没人在场时缺省是关的，不继承的话，派出去的活就比自己干的宽（2026-12-24，[`wakeArgs`](../../packages/base/src/cli.ts#symbol=wakeArgs)）。
 
 **为什么起独立进程而不是在自己进程里多跑一段**：一段 session 一个宿主。起在自己进程里的话，关掉这个终端会把别人的会话一起带走；独立进程一直活到自己空闲退出、或被请走为止。runner 的 resolve 条件是**那一段的锁被它持有**，不是「进程起来了」——进程起来但装配失败、或锁被别人占着，都不算跑起来了。副本自成一个进程组（不随终端的 Ctrl-C 一起退）；20 秒内没拿到锁，[sessionRunner()](../../packages/base/src/cli.ts#symbol=sessionRunner) 先把这个进程组整个 SIGKILL、等它退出再 reject——否则那段刚被判「没跑起来」、置了 closed，副本却稍后拿到锁照样恢复 inbox 开干，与模型重试出来的那一段干同一件事。判据见 [等锁超时即杀](../../packages/base/test/session-runner.test.ts#test=等锁超时runner-报没跑起来并且那个副本连同它起的子进程当场被杀之后不会再拿锁干活)。
 

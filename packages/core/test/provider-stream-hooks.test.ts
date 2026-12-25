@@ -97,3 +97,31 @@ test("onResponse：三个内建方言都在判状态码之前调一次，交没�
     expect(none).toHaveLength(0);
   }
 });
+
+test("请求体里没有被切开的半个字符：正文、工具参数、工具结果里的都换成 U+FFFD，完整的表情不动；三个内建方言一样", async () => {
+  // 一个孤立的 surrogate 会让 Anthropic 判整个请求体不是合法 JSON；它在历史里，之后每次请求都带着
+  const half = "人均 80 \ud83d 元";
+  const ctx: Context = {
+    systemPrompt: "s",
+    messages: [
+      { role: "user", content: [{ type: "text", text: `😀 ${half}` }] },
+      { role: "assistant", content: [{ type: "tool_use", id: "c1", name: "t", input: { q: half } }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "c1", content: half, is_error: false }] },
+    ],
+    tools: [],
+  };
+  for (const c of cases) {
+    const raw: string[] = [];
+    const provider = c.make((async (_url: unknown, init?: RequestInit) => {
+      raw.push(String(init?.body));
+      return new Response("boom", { status: 500 });
+    }) as typeof fetch);
+    const models = new Models();
+    models.setProvider(provider);
+    await models.complete(c.pick(provider), ctx, { apiKey: "sk-test" });
+    expect(raw).toHaveLength(1);
+    expect([c.dialect, /\\u[dD][89a-fA-F]/.test(raw[0]!)]).toEqual([c.dialect, false]);
+    expect(raw[0]!.split("人均 80 \ufffd 元").length - 1).toBe(3);
+    expect(raw[0]).toContain("😀");
+  }
+});

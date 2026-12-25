@@ -3,13 +3,17 @@
 // 三件事都在这一个文件里，因为它们共用同一条切点规则：
 //   · 估算（`estimateTokens` / `measureContext`）
 //   · 切点合法性与吸附（`isLegalCut` / `snapBack` / `normalizeCompaction` / `assertCompactionFits`）
-//   · 投影（`projectRange` / `buildWorkingMessages`）
+//   · 投影（`projectRange` / `buildWorkingMessages`），连同「哪些 skill 正文还看得见」（`visibleSkills`）
+//
+// **skill 正文压不丢**（2026-12-24）：它是模型接下来一直要照做的指令，不是过了就没用的工具输出。
+// 所以清旧工具结果时不清它；折进段里的，紧跟在最后一段后面重新附上（`carriedSkills`）。
 //
 // **配对保证只在这里**：切点永远不落在 tool_use 与它的 toolResult 之间；清理只换 `content` 不删消息。
 // 策略（阶段）产出的状态无论多离谱，经 `normalizeCompaction` 之后送模的消息都不会撕裂配对。
 
-import { userMessage, type AgentMessage, type ToolResultMessage } from "../messages.ts";
+import { environmentMessage, userMessage, type AgentMessage, type ToolResultMessage } from "../messages.ts";
 import { imageTokens } from "../image.ts";
+import { pickCarriedSkills, renderCarriedSkills, skillOfResult, type SkillBody } from "../skill/compose.ts";
 import type { CompactionSpan, CompactionState } from "./types.ts";
 
 /* ───────────────────────── 估算 ───────────────────────── */
@@ -217,9 +221,70 @@ function clearedCopy(m: ToolResultMessage & { readonly at: number }, index: numb
   return { ...rest, content: clearedNotice(index, m.content.length, images?.length ?? 0, m.toolCallId) };
 }
 
+/** 这条工具结果清不清得掉：skill 正文不清（见头注）。清理阶段与投影读同一个判据。 */
+export function isClearable(m: AgentMessage): boolean {
+  return m.role === "toolResult" && skillOfResult(m) === null;
+}
+
 /**
- * transcript 的 `[from, to)` 在 `state` 下长什么样。段 → 一条 user/harness 消息（摘要或省略说明）；
- * 被清的 toolResult → 占位副本；其余原样（同一个对象，不复制）。
+ * 折进各段里的 skill 正文，同名只留最后一次、按激活先后。只看段里的：段后面又激活过同一个也不改这份名单——
+ * 这条消息排在摘要后面、近期对话前面，它一变后面整段缓存就要重付。
+ */
+function foldedSkills(messages: readonly AgentMessage[], state: CompactionState): SkillBody[] {
+  const latest = new Map<string, SkillBody>();
+  for (const span of state.spans) {
+    for (let i = span.from; i < span.to; i++) {
+      const m = messages[i]!;
+      const name = skillOfResult(m);
+      if (name === null) continue;
+      latest.delete(name); // 重新插到末尾：顺序跟最后一次激活走
+      latest.set(name, { name, body: (m as ToolResultMessage).content, at: m.at });
+    }
+  }
+  return [...latest.values()];
+}
+
+/**
+ * 紧跟最后一段重新附上的那条消息；段里没有 skill 正文就没有。
+ * **最后一段是「直接省略」时不附**：那是应急阶梯的最后一级，摘要都没做成，先保证能发出去——
+ * 目录还在对话最前面，模型要用再激活一次。
+ */
+function carriedSkills(messages: readonly AgentMessage[], state: CompactionState): AgentMessage | null {
+  const last = state.spans[state.spans.length - 1];
+  if (last === undefined || last.summary === null) return null;
+  const folded = foldedSkills(messages, state);
+  if (folded.length === 0) return null;
+  return environmentMessage(renderCarriedSkills(pickCarriedSkills(folded)), "skill", undefined, messages[last.from]?.at ?? 0);
+}
+
+/** 此刻视图里看得见的 skill 正文，同名只留最后一次：没被折的那些，加上重新附上的。「激活中的 skill」就是它。 */
+export function visibleSkills(messages: readonly AgentMessage[], state: CompactionState): SkillBody[] {
+  const out = new Map<string, SkillBody>();
+  const put = (s: SkillBody): void => {
+    out.delete(s.name);
+    out.set(s.name, s);
+  };
+  if (state.spans.length > 0 && state.spans[state.spans.length - 1]!.summary !== null) {
+    for (const s of pickCarriedSkills(foldedSkills(messages, state)).kept) put(s);
+  }
+  let si = 0;
+  for (let i = 0; i < messages.length; i++) {
+    const span = state.spans[si];
+    if (span !== undefined && i >= span.from) {
+      i = span.to - 1;
+      si++;
+      continue;
+    }
+    const m = messages[i]!;
+    const name = skillOfResult(m);
+    if (name !== null) put({ name, body: (m as ToolResultMessage).content, at: m.at });
+  }
+  return [...out.values()];
+}
+
+/**
+ * transcript 的 `[from, to)` 在 `state` 下长什么样。段 → 一条 user/harness 消息（摘要或省略说明），
+ * 最后一段后面接着重新附上的 skill 正文；被清的 toolResult → 占位副本；其余原样（同一个对象，不复制）。
  */
 export function projectRange(messages: readonly AgentMessage[], state: CompactionState, from: number, to: number): AgentMessage[] {
   const out: AgentMessage[] = [];
@@ -232,11 +297,15 @@ export function projectRange(messages: readonly AgentMessage[], state: Compactio
     const span = spans[si];
     if (span !== undefined && span.from <= i) {
       out.push(spanMessage(span, messages));
+      if (si === spans.length - 1) {
+        const skills = carriedSkills(messages, state);
+        if (skills !== null) out.push(skills);
+      }
       i = span.to;
       continue;
     }
     const m = messages[i]!;
-    if (m.role === "toolResult" && i < state.clearedBefore) out.push(clearedCopy(m, i));
+    if (m.role === "toolResult" && i < state.clearedBefore && isClearable(m)) out.push(clearedCopy(m, i));
     else out.push(m);
     i++;
   }

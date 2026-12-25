@@ -74,10 +74,12 @@ Send the user's own typed messages through `session.prompt(text)` so pending not
 - **Tools.** `await ui.tool(name, input)` calls one of the agent's tools through the same permission
   checks as a model call and resolves to `{ content, structured }`. Without a user press only tools
   marked `refreshable` can be called, and a call that would need to ask the user fails instead.
-- **Back to the session.** `ui.send(text)` starts a turn as a user message, once per press; `ui.note(data)` is
-  delivered as context with the user's next message; `ui.toolResult(id)` reads a real tool result
-  from the transcript; `ui.openUrl(url)` asks the renderer to open an https link after the user
-  confirms; `ui.call(name, input)` calls a capability the renderer registered.
+- **Back to the session.** `ui.send(text)` starts a turn as a user message, only from an event
+  handler the user triggered and once per press (a call made while rendering sends nothing);
+  `ui.note(data)` is delivered as context with the user's next message; `ui.toolResult(id)` reads a
+  real tool result from the transcript; `ui.openUrl(url)` asks the renderer to open an https link
+  after the user confirms, also only from an event handler; `ui.call(name, input)` calls a capability
+  the renderer registered.
 - **Nothing else.** No `fetch`, `require`, `process`, DOM, or `Intl`. Each block runs in its
   own QuickJS context with a memory limit (16 MB), a per-call deadline (50 ms) and a node limit
   (500) by default. A block that fails to compile or exceeds a limit shows one fallback line; the

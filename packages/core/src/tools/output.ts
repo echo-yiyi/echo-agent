@@ -56,6 +56,22 @@ export function estimateOutputTokens(text: string): number {
   return cjk + Math.ceil((text.length - cjk) / 4);
 }
 
+/** 开头不超过 `limit` 个 token（同一把尺子）的那一截。数到上限就停，不把后面数完；不切开一对 surrogate。 */
+export function headByTokens(text: string, limit: number): { readonly text: string; readonly tokens: number } {
+  let cjk = 0;
+  let tokens = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (isCjk(text.charCodeAt(i))) cjk++;
+    const next = cjk + Math.ceil((i + 1 - cjk) / 4);
+    if (next > limit) {
+      const prev = text.charCodeAt(i - 1);
+      return { text: text.slice(0, prev >= 0xd800 && prev <= 0xdbff ? i - 1 : i), tokens };
+    }
+    tokens = next;
+  }
+  return { text, tokens };
+}
+
 /**
  * 超不超上限。两头先判，免得几 MB 的输出逐字数：全按一字一 token 也不超 → 不超；
  * 全按四字一 token 也超 → 超。只有中间那段才数。

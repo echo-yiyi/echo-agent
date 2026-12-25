@@ -51,8 +51,8 @@
 |---|---|---|---|
 | memory | `packages/core/src/memory/harness.ts`：模块表、唯一写路径、索引重建、预算校验、文件锁；作用域由产品声明（`memory/scope.ts`）；提取与整理各走一条后台通道 | `echo:memory`：`memory` 工具、记忆的两段 prompt（规则段进 system；正文段是 messages 载体，不进 system）、内建三个记忆模块 | `AgentMemory.module()`：第三方注册自己的记忆模块，与内建的同一条 |
 | tasks | `packages/core/src/task/harness.ts`：DAG、落盘尾巴 | `echo:tasks`：四件 Task 工具 | 无 |
-| schedule | `packages/core/src/schedule/harness.ts`：cron、tick、补跑 | `echo:scheduler`：三件工具 | 无 |
-| skills | `packages/core/src/skill/harness.ts`：池与激活 | `echo:skills`：激活 / 创建工具、目录段 | `AgentSkills` registry |
+| schedule | `packages/core/src/schedule/harness.ts`：cron、tick、补跑 | `echo:scheduler`：四件工具 | `AgentSchedulePort`：整套换成外部调度系统，经 `createEcho({ agent: { schedule } })` 传入（[记录](decisions/implemented/2026-12-23-schedule-port.md)） |
+| skills | `packages/core/src/skill/harness.ts`：池 | `echo:skills`：激活 / 创建工具、目录段 | `AgentSkills` registry |
 | inbox | `packages/core/src/inbox/store.ts`：at-least-once、dedupe、ack、轮询 | 无工具 | 无 |
 
 工具对象在 `Agent` 构造函数里造好（含持久化与租约包装），由 `builtinEntriesFor()` 变成 entry 交给 Host 注册——**注册与第三方同一条路、同一本所有权账本**，`echo.extensions` 因此列得出内建。业务状态与默认内容分开，不以 Agent 类的代码体积判断边界。

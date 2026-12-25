@@ -168,6 +168,11 @@ export { defaultExtractPrompt } from "./memory/extract.ts";
 /** 整理指令的缺省写法（`MemoryDreamOptions.prompt` 不给时用它）。 */
 export { defaultDreamPrompt } from "./memory/dream.ts";
 export type { AgentSchedule } from "./schedule/harness.ts";
+// 定时任务端口（2026-12-23）：使用方实现它就能接自己的调度系统，经 `createEcho({ agent: { schedule } })` 传入；
+// 到点时用 `scheduleDelivery()` 拼出要投的消息，经 `openSessionIngress()` 投回会话
+export type { AgentSchedulePort, ScheduleCall, ScheduleListing } from "./schedule/port.ts";
+export type { CronSchedule, IntervalSchedule, OneShotSchedule, Schedule } from "./schedule/types.ts";
+export { scheduleDelivery } from "./schedule/delivery.ts";
 export type { InboxStore } from "./inbox/store.ts";
 // durable ingress 的公共协议（`agent.ingress` 的类型）与两份持久 schema。
 // `DurableDeliveryDeferred` 是 Host-internal 的 adapter 转接口，**不出**。
@@ -190,7 +195,7 @@ export type { CreateSessionInput, EchoSessionsDeps, SendOptions, SendResult, Ses
 // `SessionPhase` 只因为是那一行的字段类型才出来
 export type { SessionPhase } from "./session/status.ts";
 export type { AgentBackground, BackgroundLimits } from "./background/types.ts";
-export type { ActiveSkill, Skill, SkillActivation, SkillCreation } from "./skill/types.ts";
+export type { ActiveSkill, Skill, SkillCreation } from "./skill/types.ts";
 export type { SessionData, SessionEntry, SessionInfo, SessionStatus, SessionStore } from "./session/types.ts";
 export { newSessionId } from "./session/types.ts";
 

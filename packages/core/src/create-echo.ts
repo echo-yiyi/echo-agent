@@ -47,6 +47,7 @@ import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 
 import { pathToFileURL } from "node:url";
 import type { Agent } from "./agent.ts";
 import { createAgent, resolveSessionsRoot, resolveStateDir, type CreateAgentOptions } from "./create-agent.ts";
+import { needsReviewAnyway } from "./permission/review-anyway.ts";
 import { EchoSessions, type SessionRunner } from "./session/sessions.ts";
 import type { AgentInboxPort } from "./inbox/watch.ts";
 import { makeSessionTools, sessionToolsSection } from "./session/tools.ts";
@@ -556,6 +557,8 @@ export async function createEcho(opts: CreateEchoOptions): Promise<Echo> {
     ...(agentOpts === undefined ? {} : { agent: agentOpts as CreateAgentOptions["agent"] }),
   });
   selfSessionId = agent.state.sessionId; // 到这里本段的 id 才定；`sessionDirOf` 从此对自己那一段认 `stateDir`
+  agent.reviewAnyway = ({ toolName, params }) =>
+    needsReviewAnyway({ toolName, params, readOnly: agent.tools.get(toolName)?.concurrent === true, workspace: agent.state.workspace, extensionDirs: dirs });
   // canonical writer 是 `createAgent()` 挂上的 Host-internal 接线；这里只把查询面与 `send()` 露出去
   const observation = observationHostOf(agent)?.runtime;
   if (observation === undefined) throw new Error("createAgent() 没有挂观测接线：composition root 装配不完整");
@@ -614,7 +617,7 @@ export async function createEcho(opts: CreateEchoOptions): Promise<Echo> {
       // 于是「本地扩展把 echo-agent 长成另一个 agent」这条路不再差预算与权限那一截
       policies: agent.policySlots,
       hooks: agent.hooks,
-      skills: { pool: agent.skills, active: agent.activeSkills },
+      skills: agent.skills,
       // **能力端口**（2026-08-31）：扩展要挂后台任务得拿得到这个。不给的话扩展面就只有
       // 「往里注册」没有「用起来」，产品层只能绕到 `createEcho()` 外面自己造 Agent。
       background: agent.background,

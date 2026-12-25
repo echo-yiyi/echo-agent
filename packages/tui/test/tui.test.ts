@@ -1890,11 +1890,11 @@ test("Ctrl+L：选择器顶替输入行，当前项 ✓ 且预选中；选另一
     // 「Enter 发送 · Shift+Enter」欢迎头里恒有一句；选择器顶替输入行时**只剩那一句**（输入行下的短提示没了）
     expect(s.split("Enter 发送 · Shift+Enter").length - 1, "选择器打开时输入行不该在").toBe(1);
 
-    ui.feed("2"); // 数字直选 kimi-k2.7-code
+    ui.feed("2"); // 数字直选 kimi-k3.1-pro
     await flush();
-    expect(ui.screen()).toContain("[模型] 已换到 kimi-k2.7-code");
-    expect(echo.agent.state.model.id).toBe("kimi-k2.7-code");
-    expect(ui.screen().split("\n").at(-1)!).toContain("kimi-k2.7-code"); // 状态栏现读 state
+    expect(ui.screen()).toContain("[模型] 已换到 kimi-k3.1-pro");
+    expect(echo.agent.state.model.id).toBe("kimi-k3.1-pro");
+    expect(ui.screen().split("\n").at(-1)!).toContain("kimi-k3.1-pro"); // 状态栏现读 state
 
     quit(ui);
     await done;
@@ -2154,7 +2154,7 @@ test("Ctrl+L 选 DeepSeek 的模型：换过去、onModelChange 拿到 provider 
 
     ui.feed(CTRL_L);
     await flush();
-    ui.feed("5"); // 平铺清单：1–4 是 kimi 的，5 = DeepSeek V4.1 Flash
+    ui.feed("4"); // 平铺清单：1–3 是 kimi 的，4 = DeepSeek V4.1 Flash
     await flush(100);
 
     expect(ui.screen()).toContain("[模型] 已换到 deepseek-flash（deepseek，下一轮生效）");
@@ -2213,10 +2213,10 @@ test("Ctrl+L 选已配好那家的模型：换过去就完，不弹配置段", a
 
     ui.feed(CTRL_L);
     await flush();
-    ui.feed("2"); // kimi-k2.7-code，同一家
+    ui.feed("2"); // kimi-k3.1-pro，同一家
     await flush(100);
 
-    expect(echo.agent.state.model.id).toBe("kimi-k2.7-code");
+    expect(echo.agent.state.model.id).toBe("kimi-k3.1-pro");
     expect(ui.screen()).not.toContain("的 API key"); // 配好了就别烦人
     quit(ui);
     await done;
@@ -2777,6 +2777,73 @@ test("执行中的工具标记跟着帧走（不再是静态 ⋯），完成后�
     await flush();
     expect(toolLine()).toContain("✓ bash"); // 收尾回静态勾，动效只挂在 running 上
 
+    quit(ui);
+    await done;
+  } finally {
+    restore();
+  }
+});
+
+/* ─────────────── 每一屏在窄窗口里都画得出来（真 TUI 对超宽行直接抛，`fakeTui` 同一条门） ─────────────── */
+
+const WIDTHS = [120, 80, 72, 54, 40, 20];
+/** 每种宽度画一遍：超宽由 fakeTui 抛。 */
+const drawEveryWidth = (ui: ReturnType<typeof fakeTui>): void => {
+  for (const width of WIDTHS) expect(ui.lines(width).length).toBeGreaterThan(0);
+};
+
+test("窄窗口里的模型选择器、授权（工具名很长）、三种提问：都不超宽，提示还在", async () => {
+  const restore = isolateKeys();
+  try {
+    const ui = fakeTui();
+    const echo = await kimiEcho([textTurn("好")]);
+    const credentials = new InMemoryCredentialStore();
+    await credentials.write("kimi", { type: "api_key", key: "sk-ok" });
+    const done = runTui({ agent: runtimeOf(echo), ui, configure: configureWith({ credentials }) });
+    await flush();
+    ui.feed(CTRL_L);
+    await flush();
+    expect(ui.screen()).toContain("选择模型");
+    drawEveryWidth(ui);
+    ui.feed(ESC_KEY);
+    const ask = async (n: number, options: { label: string }[], multiSelect: boolean): Promise<void> => {
+      emitLifecycle(echo, { type: "question", questionId: `q${n}`, toolCallId: `c${n}`, question: "用哪个测试框架？", options, multiSelect });
+      await flush();
+      expect(ui.screen()).toContain("用哪个测试框架？");
+      drawEveryWidth(ui);
+    };
+    await ask(1, [{ label: "vitest" }, { label: "bun test" }], false);
+    await ask(2, [{ label: "vitest" }, { label: "bun test" }], true);
+    await ask(3, [], false);
+    emitLifecycle(echo, { type: "permissionRequest", permissionId: "p1", toolCallId: "c9", toolName: `mcp__a_long_server_name__${"tool_name_".repeat(8)}`, params: { path: "/very/long/".repeat(20) }, reason: "ask" });
+    await flush();
+    expect(ui.screen()).toContain("[y/n]");
+    drawEveryWidth(ui);
+    quit(ui);
+    await done;
+  } finally {
+    restore();
+  }
+});
+
+test("窄窗口里配 key：验不过的长原因、比窗口还长的 key 都不超宽，内容折行不丢", async () => {
+  const restore = isolateKeys();
+  try {
+    const why = "401 Incorrect API key provided: sk-proj-****. You can find your API key at https://platform.example.com/account/api-keys.";
+    const ui = fakeTui();
+    const echo = await kimiEcho([textTurn("好")]);
+    const done = runTui({ agent: runtimeOf(echo), ui, configure: configureWith({ credentials: new InMemoryCredentialStore(), verify: async () => ({ ok: false, reason: why }) }) });
+    await flush();
+    expect(ui.screen()).toContain("的 API key");
+    drawEveryWidth(ui);
+    ui.feed("k".repeat(164));
+    drawEveryWidth(ui);
+    expect(ui.lines(80).join("").match(/•/g)).toHaveLength(164); // 折了，没丢
+    ui.feed(ENTER);
+    await flush();
+    expect(ui.lines(80).join(" ")).toContain("验不过");
+    drawEveryWidth(ui);
+    ui.feed(String.fromCharCode(3)); // Ctrl+C 清空
     quit(ui);
     await done;
   } finally {

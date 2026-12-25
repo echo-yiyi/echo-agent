@@ -1,23 +1,19 @@
 // skill 的操作方法。
 //
 // **这个文件里全是方法,没有 interface、没有类、没有状态**（2026-08-05 用户拍定）:
-// 数据是 agent 的——`agent.skills` 是 `Map<string, Skill>`（装 **Skill 本体**,
-// 不是 `SkillEntry` 包装）、`agent.activeSkills` 是 `Map<string, ActiveSkill>`。
-// 这里只封装对它们的操作。
+// 数据是 agent 的——`agent.skills` 是 `Map<string, Skill>`（装 **Skill 本体**,不是 `SkillEntry` 包装）。
+// 这里只封装对它的操作。
 //
-// **两层模型**:池（装进来的全部,可能几百个）与工作集（激活的那些,正文进 prompt）。
-// 装进来只是「可用」,**不激活**——这正是渐进式披露的落点。
+// **装进来只是「可用」,不激活**——这正是渐进式披露的落点。激活没有单独的状态：正文就是 `skill_activate`
+// 那条工具结果，在对话里就是激活着（`compaction/view.ts` 的 `visibleSkills`）。
 //
 // 加载器（扫盘 + YAML + ignore）**不在 core 里**:判据是「**别人写的 skill 能不能在我们这跑起来**」,
 // 兼容外部生态要真的 YAML 解析器。加载器产出 `Skill[]`,`addSkills()` 收下即可。
 
-import type { ActiveSkill, Skill, SkillActivation, SkillCreation } from "./types.ts";
-import { activeSkillCost, SKILL_ACTIVE_TOTAL_CAP } from "./compose.ts";
+import type { Skill, SkillCreation } from "./types.ts";
 
 /** 池:装进来的全部。 */
 export type SkillMap = Map<string, Skill>;
-/** 工作集:激活的那些。**Map 保插入序 = 激活顺序**。 */
-export type ActiveSkillMap = Map<string, ActiveSkill>;
 
 /* ─────────────── 池 ─────────────── */
 
@@ -27,17 +23,16 @@ export type ActiveSkillMap = Map<string, ActiveSkill>;
  * ——否则 fs 回调里抛出就是未捕获拒绝。
  *
  * 返回的卸载器**只认对象身份**:某个名字若已被显式 replace 成另一个 Skill 对象,
- * 它不动那条。给了 `active` 时,卸掉的同时撤下激活（与 `removeSkill` 同规矩）。返回真卸掉的名字。
+ * 它不动那条。返回真卸掉的名字。已经进了对话的正文不受影响：那是说过的话，不随池变。
  */
 export function addSkills(
   skills: SkillMap,
   list: readonly Skill[],
-  opts?: { replace?: boolean; active?: ActiveSkillMap },
+  opts?: { replace?: boolean },
 ): () => readonly string[] {
-  // **先拷一份**：`list` 与 `opts` 都是调用方的对象，注册后可以合法地改/清；卸载器只认注册那一刻的快照，
+  // **先拷一份**：`list` 是调用方的对象，注册后可以合法地改/清；卸载器只认注册那一刻的快照，
   // 否则热重载会留下旧 generation 的 orphan（实测：注册后清空 `list`，卸载器一个都不卸）。
   const registered = [...list];
-  const active = opts?.active;
   if (opts?.replace !== true) {
     const clash = registered.find((s) => skills.has(s.name));
     if (clash !== undefined) throw new Error(`skill '${clash.name}' 已存在；覆盖须显式 replace:true`);
@@ -48,17 +43,14 @@ export function addSkills(
       .filter((s) => {
         if (skills.get(s.name) !== s) return false;
         skills.delete(s.name);
-        active?.delete(s.name);
         return true;
       })
       .map((s) => s.name);
 }
 
-/** 卸一个。**若它正激活,一并撤下**——否则渲染会去找一个不存在的 skill。 */
-export function removeSkill(skills: SkillMap, active: ActiveSkillMap, name: string): boolean {
-  if (!skills.delete(name)) return false;
-  active.delete(name);
-  return true;
+/** 卸一个。没有这个名字 = false。 */
+export function removeSkill(skills: SkillMap, name: string): boolean {
+  return skills.delete(name);
 }
 
 export function getSkill(skills: SkillMap, name: string): Skill | undefined {
@@ -67,55 +59,6 @@ export function getSkill(skills: SkillMap, name: string): Skill | undefined {
 
 export function listSkills(skills: SkillMap): readonly Skill[] {
   return [...skills.values()];
-}
-
-/* ─────────────── 工作集 ─────────────── */
-
-/**
- * 激活。**不抛,返回结果**:not_found / missing_tools（带缺哪几个）。
- * 已激活再调 = ok 且更新 instructions,**不改激活顺序**。
- *
- * **不查 `modelInvocable`**——那是给模型的门（在 `skill_activate` 工具里查）,
- * 人和 hook 有权激活任何一个。
- *
- * `hasTool` 由调用方给（Agent 传 `(n) => agent.tools.has(n)`）:
- * 工具面的权威在 agent,不在某个集合的副本。
- */
-export function activateSkill(
-  skills: SkillMap,
-  active: ActiveSkillMap,
-  name: string,
-  opts?: { instructions?: string; hasTool?: (name: string) => boolean },
-): SkillActivation {
-  const skill = skills.get(name);
-  if (skill === undefined) return { ok: false, reason: "not_found" };
-
-  const missing = skill.requiredTools.filter((t) => opts?.hasTool?.(t) !== true);
-  if (missing.length > 0) return { ok: false, reason: "missing_tools", missing };
-
-  // 总预算闸（2026-09-01）：重复激活同一个不重复计费；池里已卸掉的激活项不计（渲染时也会跳过它）
-  const others = [...active.keys()].filter((n) => n !== name);
-  const used = others.reduce((sum, n) => sum + activeSkillCost(skills.get(n)?.content ?? ""), 0);
-  const needed = activeSkillCost(skill.content);
-  if (used + needed > SKILL_ACTIVE_TOTAL_CAP) {
-    return { ok: false, reason: "budget", used, needed, cap: SKILL_ACTIVE_TOTAL_CAP, active: others };
-  }
-
-  const prev = active.get(name);
-  active.set(name, {
-    name,
-    ...(opts?.instructions !== undefined ? { instructions: opts.instructions } : {}),
-    activatedAt: prev?.activatedAt ?? Date.now(), // 重复激活不改顺序,只更新 instructions
-  });
-  return { ok: true, skill };
-}
-
-export function deactivateSkill(active: ActiveSkillMap, name: string): boolean {
-  return active.delete(name);
-}
-
-export function listActiveSkills(active: ActiveSkillMap): readonly ActiveSkill[] {
-  return [...active.values()];
 }
 
 /* ─────────────── 创建 ─────────────── */

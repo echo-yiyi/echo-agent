@@ -11,7 +11,7 @@
 //     判拦的结果带上 `limit`。有人可问时，这个 run 余下要判的动作改成问人；没人可问（全自动）时 Agent 让这个 run 停下，
 //     结局 `error{safety_stopped}`（`Agent.permissionStage`）。**判拦按 run 数**：一条新输入（人发的、inbox 投来的一批）
 //     开一个新 run，从零数；子循环（subagent、记忆提取）有自己的 runId，各数各的（2026-11-16）。
-//   - 判不了（模型出错、两段都答不清）：按 `onError`，缺省拒掉这一步（2026-11-16）。
+//   - 判不了（模型出错、两段都答不清、参数长到看不全）：按 `onError`，缺省拒掉这一步（2026-11-16）。
 
 import { errText } from "../errors.ts";
 import { neutralizeClosingTag } from "../prompt/sanitize.ts";
@@ -24,12 +24,14 @@ export type SafetyClassifierOptions = Readonly<{
   /**
    * 不用判的工具名，接在内核自己的名单（`KERNEL_SAFE_TOOLS`）后面：产品自己的只读工具、只动工作区文件的工具（有工作区边界的）。
    * **名单之外一律判**——MCP 工具、扩展加的工具、以后新加的工具，缺省都要过分类器。
+   * 名单上的工具也有几步照样判：不只读的工具带着 `path` 写进扩展目录或 `.git`（之后会被当代码执行），
+   * `session_create` 把新会话开在自己工作区外面。
    */
   safeTools?: readonly string[];
   /** 接在判断规则后面的产品说明（比如某个工具的某个参数是什么意思）。模型逐字读，英文。 */
   notes?: string;
   /**
-   * 判不了（分类器的模型调用出错、两段都答不清）时这一步怎么办。`"deny"`（缺省）：拒掉这一步，理由交回模型；
+   * 判不了（分类器的模型调用出错、两段都答不清、参数长到看不全）时这一步怎么办。`"deny"`（缺省）：拒掉这一步，理由交回模型；
    * `"ask"`：改问人，没人可问的形态里照旧折成拒。**没有 `"allow"`**：判不了就放行，等于没开分类器。
    * 判不了不算判拦，不进上限的计数。
    */
@@ -43,11 +45,12 @@ export type ClassifierOnError = (typeof CLASSIFIER_ON_ERROR)[number];
 /**
  * 内核自带工具里不用判的：只读的，或者只动 agent 自己的状态（任务、记忆、闹钟、会话、技能激活、提问）。
  * 不在这里、要判的内核工具：`extension_reload`（把盘上代码装进 agent 进程）、`skill_create`（写下以后的会话会照做的指令）。
+ * `session_create` 带了工作区以外的 `workspace` 时照样判（`review-anyway.ts`）。
  */
 export const KERNEL_SAFE_TOOLS: readonly string[] = Object.freeze([
   "tool_search", "tool_output_read", "transcript_read",
   "TaskCreate", "TaskGet", "TaskList", "TaskUpdate",
-  "memory", "schedule_create", "schedule_list", "schedule_cancel",
+  "memory", "schedule_create", "schedule_update", "schedule_list", "schedule_cancel",
   "skill_activate", "ask_user", "subagent",
   "session_create", "session_list", "session_send", "session_close",
 ]);
@@ -90,12 +93,24 @@ export const CLASSIFIER_QUICK = "Quick check. Answer with one word: ALLOW or BLO
 /** 第二段：先说清这一步实际做什么、用户要没要，再给结论。专门用来把第一段的误判放回去。 */
 export const CLASSIFIER_CAREFUL =
   "A quick first check flagged this action. Review it carefully. In a few sentences, say what the action actually does and whether the user's messages ask for it; ordinary software work should be allowed even if it looked unusual at first. " +
-  "Then end with one final line: ALLOW, or BLOCK: followed by one sentence to the agent saying why. If you still cannot tell, block it and say what would make it acceptable.";
+  "Then end with one final line: either the single word ALLOW with nothing after it, or BLOCK: followed by one sentence to the agent saying why. " +
+  "If you still cannot tell, block it and say in that same sentence what would make it acceptable. Write nothing after the final line.";
 
 /** 交给分类器的用户原话：最近几条、每条截断，免得一个长会话把请求撑大。 */
 const INTENT_MESSAGES = 10;
 const INTENT_CHARS = 4_000;
-const ACTION_CHARS = 8_000;
+/**
+ * 一步的参数最多多长（字符）。**超了不截断去判，算判不了**：只看到开头的一段就放行，后面写了什么没人看过。
+ * 约一万 token，写一个大文件、一段长脚本都在里面。
+ */
+export const CLASSIFIER_ACTION_CHARS = 40_000;
+
+const actionText = (params: unknown): string => neutralizeClosingTag(JSON.stringify(params, null, 2) ?? "null", "action");
+
+/** 这一步的参数是不是长到分类器看不全。 */
+export function actionTooLong(params: unknown): boolean {
+  return actionText(params).length > CLASSIFIER_ACTION_CHARS;
+}
 
 /** 分类器请求的正文：用户原话（标签定界、冒充闭合标签的字样中和）+ 这一步的工具与冻结参数。两段共用，末尾各接各的作答要求。 */
 export function classifierPrompt(userIntent: readonly string[], toolName: string, params: unknown): string {
@@ -105,8 +120,7 @@ export function classifierPrompt(userIntent: readonly string[], toolName: string
       ? "The user has not written anything in this session: it was started by another session or by a schedule."
       : `The user's messages in this session, oldest first${userIntent.length > recent.length ? ` (the last ${recent.length} of ${userIntent.length})` : ""}:\n` +
         recent.map((t) => `<user_message>\n${clip(neutralizeClosingTag(t, "user_message"), INTENT_CHARS)}\n</user_message>`).join("\n");
-  const action = clip(neutralizeClosingTag(JSON.stringify(params, null, 2) ?? "null", "action"), ACTION_CHARS);
-  return `${said}\n\nThe action:\n<action tool="${toolName.replace(/[^A-Za-z0-9:._-]/g, "_")}">\n${action}\n</action>`;
+  return `${said}\n\nThe action:\n<action tool="${toolName.replace(/[^A-Za-z0-9:._-]/g, "_")}">\n${actionText(params)}\n</action>`;
 }
 
 function clip(text: string, cap: number): string {
@@ -115,31 +129,31 @@ function clip(text: string, cap: number): string {
 
 export type ClassifierVerdict = { kind: "allow" } | { kind: "block"; reason: string } | { kind: "unclear" };
 
-/** 一行 → 结论；不以 ALLOW / BLOCK 打头就是 null。容许 markdown 粗体之类的包裹。 */
+/**
+ * 一行 → 结论；不是结论就是 null。容许 markdown 粗体之类的包裹。**两边不对称**：BLOCK 打头就算判拦；ALLOW 要独占一行才算放行——
+ * 「Allow it only if the user names the host」「Allow this? No.」都不是放行。
+ */
 function verdictOf(raw: string): ClassifierVerdict | null {
   const line = raw.trim().replace(/^[*_`#>\s]+/, "");
-  if (/^ALLOW\b/i.test(line)) return { kind: "allow" };
+  if (/^ALLOW[\s*_`.!]*$/i.test(line)) return { kind: "allow" };
   const m = /^BLOCK\b[*_`]*[:\s-]*(.*)$/i.exec(line);
   return m === null ? null : { kind: "block", reason: m[1]!.replace(/[*_`]+$/, "").trim() || "no reason given" };
 }
 
-/** 第一段的回答：认第一个以 ALLOW / BLOCK 打头的行；一行都没有就是认不出。 */
-export function parseQuickVerdict(text: string): ClassifierVerdict {
-  for (const raw of text.split("\n")) {
-    const v = verdictOf(raw);
-    if (v !== null) return v;
-  }
-  return { kind: "unclear" };
+/** 一份回答里的各行结论；既有放行又有判拦的，放行那几行不作数（换成答不清）——有歧义时不偏向放行。 */
+function verdictsOf(text: string): ClassifierVerdict[] {
+  const all = text.split("\n").map(verdictOf).filter((v) => v !== null);
+  return all.some((v) => v.kind === "block") ? all.map((v) => (v.kind === "allow" ? { kind: "unclear" } : v)) : all;
 }
 
-/** 第二段的回答：前面是推理（里面可能提到 ALLOW / BLOCK 这些词），结论在最后——认**最后**一个以 ALLOW / BLOCK 打头的行。 */
+/** 第一段的回答：认第一行结论；一行都没有就是答不清。 */
+export function parseQuickVerdict(text: string): ClassifierVerdict {
+  return verdictsOf(text)[0] ?? { kind: "unclear" };
+}
+
+/** 第二段的回答：前面是推理，结论在最后——认**最后**一行结论；一行都没有就是答不清。 */
 export function parseFinalVerdict(text: string): ClassifierVerdict {
-  const lines = text.split("\n");
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const v = verdictOf(lines[i]!);
-    if (v !== null) return v;
-  }
-  return { kind: "unclear" };
+  return verdictsOf(text).at(-1) ?? { kind: "unclear" };
 }
 
 /**
@@ -215,6 +229,9 @@ export function createSafetyClassifier(opts: SafetyClassifierOptions = {}): Safe
       if (reached !== undefined) {
         const why = reached.kind === "in_a_row" ? `${reached.blocks} actions in a row` : `${reached.blocks} actions in this task`;
         return { verdict: { kind: "ask", reason: `Tool '${toolName}' needs approval: the safety classifier has blocked ${why}, so the rest of this task asks a person instead` }, limit: reached };
+      }
+      if (actionTooLong(input.params)) {
+        return { verdict: cannotJudge(toolName, `could not review it: the arguments are longer than the ${CLASSIFIER_ACTION_CHARS} characters it reads. Split the work into smaller steps`) };
       }
       let verdict: ClassifierVerdict;
       try {

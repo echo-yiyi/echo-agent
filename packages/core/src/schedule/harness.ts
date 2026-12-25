@@ -11,13 +11,14 @@
 // 是机制的另一半。
 
 import { errText, type Diagnostic } from "../errors.ts";
-import { environmentMessage, type AgentMessage } from "../messages.ts";
+import type { AgentMessage } from "../messages.ts";
 import { systemClock, type Clock } from "./clock.ts";
 import type { StorageDir } from "../storage/types.ts";
 import type { CapabilityFactSink } from "../observability/fact-sink.ts";
-import { SCHEDULE_ADD, SCHEDULE_FIRE, SCHEDULE_TICK, type ScheduleFact, type ScheduleLedgerFact } from "./observe.ts";
+import { SCHEDULE_ADD, SCHEDULE_FIRE, SCHEDULE_TICK, SCHEDULE_UPDATE, type ScheduleFact, type ScheduleLedgerFact } from "./observe.ts";
 import { decide, type Decision } from "../observability/decision.ts";
-import { latestMatchBefore, nextMatchAfter, validateCron } from "./cron.ts";
+import { latestMatchBefore, nextMatchAfter, processTimeZone, validateCron, validateTimeZone } from "./cron.ts";
+import { scheduleMessage } from "./delivery.ts";
 import {
   CRON_GRACE_MS,
   DEFAULT_SCHEDULE_LIMITS,
@@ -28,7 +29,6 @@ import {
   type ScheduleEntry,
 } from "./types.ts";
 
-export const SCHEDULE_KIND = "schedule";
 export const SCHEDULE_FILE = "schedules.json";
 
 /**
@@ -42,12 +42,15 @@ export const SCHEDULE_FILE = "schedules.json";
 export type ScheduleDeps = {
   deliver?: (m: AgentMessage) => Promise<string | void> | string | void;
   report?: (d: Diagnostic) => void;
-  /** 领域观测 sink（module-local、永不抛）：created / cancelled / delivered / bookkeeping-failed 各在唯一 settle 点发一次，决定点在各自的判断处交。 */
+  /** 领域观测 sink（module-local、永不抛）：created / updated / cancelled / delivered / bookkeeping-failed 各在唯一 settle 点发一次，决定点在各自的判断处交。 */
   observe?: CapabilityFactSink<ScheduleFact>;
 };
 
+/** 记观测要的两件：时钟与出口。`AgentSchedule` 就是一个；接了外部调度系统时由 Agent 单独造一份。 */
+export type ScheduleProbe = Pick<ScheduleDeps, "observe"> & { readonly clock: Clock };
+
 /** sink 按契约永不抛；这里再兜一层，观测层的异常不进 schedule 状态机。 */
-function observe(ctx: ScheduleDeps, fact: Omit<ScheduleLedgerFact, "occurredAt">, at: number): void {
+export function observeSchedule(ctx: Pick<ScheduleDeps, "observe">, fact: Omit<ScheduleLedgerFact, "occurredAt">, at: number): void {
   try {
     ctx.observe?.offer({ ...fact, occurredAt: at });
   } catch {
@@ -61,7 +64,7 @@ function recordOf(recordId: string | void): { recordId?: string } {
 }
 
 /** 一个决定点的判断交给同一个观测出口（同样再兜一层）。 */
-function decided(ctx: ScheduleDeps, decision: Decision, at: number): void {
+function decided(ctx: Pick<ScheduleDeps, "observe">, decision: Decision, at: number): void {
   try {
     ctx.observe?.offer({ kind: "decision", decision, occurredAt: at });
   } catch {
@@ -75,7 +78,7 @@ function decided(ctx: ScheduleDeps, decision: Decision, at: number): void {
  * `toolCallId`：在工具里建的，那次调用（因果，2026-12-02），决定链回它。
  */
 export function refuseSchedule(
-  ctx: AgentSchedule,
+  ctx: ScheduleProbe,
   reason: (typeof SCHEDULE_ADD.reasons)[number],
   text: string,
   attrs: Readonly<{ scheduleKind?: Schedule["kind"] }> = {},
@@ -83,6 +86,19 @@ export function refuseSchedule(
 ): Error {
   const links = toolCallId === undefined ? {} : { links: { toolCallId } };
   decided(ctx, decide({ point: SCHEDULE_ADD, outcome: "reject", reason, attrs, note: text, ...links }), ctx.clock.now());
+  return new Error(text);
+}
+
+/** 改定时任务被拒（`SCHEDULE_UPDATE`）：同上，记在改的那个决定点上。 */
+export function refuseUpdate(
+  ctx: ScheduleProbe,
+  reason: (typeof SCHEDULE_UPDATE.reasons)[number],
+  text: string,
+  attrs: Readonly<{ scheduleKind?: Schedule["kind"] }> = {},
+  toolCallId?: string,
+): Error {
+  const links = toolCallId === undefined ? {} : { links: { toolCallId } };
+  decided(ctx, decide({ point: SCHEDULE_UPDATE, outcome: "reject", reason, attrs, note: text, ...links }), ctx.clock.now());
   return new Error(text);
 }
 
@@ -122,6 +138,29 @@ export function createAgentSchedule(dir: StorageDir, opts?: ScheduleOptions & { 
 /* ───────────── 登记表 ───────────── */
 
 /**
+ * 不看登记表就能判的那几条（2026-12-23 从 `addSchedule` 拆出来）：对进程内与外部调度系统都一样，工具在调后端之前先过它。
+ * 合法返回 null；不合法返回决定的原因与给模型的那句英文。
+ */
+export function checkSchedule(
+  schedule: Schedule,
+  now: number,
+  minInterval: number = DEFAULT_SCHEDULE_LIMITS.minIntervalMs,
+): { reason: "empty_prompt" | "interval_too_short" | "in_past" | "bad_cron"; text: string } | null {
+  if (schedule.prompt.trim() === "") return { reason: "empty_prompt", text: "prompt must not be empty" };
+  // fail-closed 的写法：`!(x >= min)` 让 NaN / undefined 一并被拒（`x < min` 对 NaN 为 false，会放过去），
+  // `addSchedule` 是公共入口，宿主直接调时形状不经工具那道验（review 2026-09-07）
+  if (schedule.kind === "every" && !(Number.isFinite(schedule.everyMs) && schedule.everyMs >= minInterval)) {
+    return { reason: "interval_too_short", text: `Interval must be at least ${Math.floor(minInterval / 1000)} seconds (prevents busy loops)` };
+  }
+  if (schedule.kind === "at" && schedule.at < now - ONESHOT_GRACE_MS) return { reason: "in_past", text: "The trigger time is already in the past" };
+  if (schedule.kind === "cron") {
+    const err = validateCron(schedule.cron) ?? validateTimeZone(schedule.timeZone);
+    if (err !== null) return { reason: "bad_cron", text: err };
+  }
+  return null;
+}
+
+/**
  * 创建闸:坏任务在**创建时**拿到明确拒绝,不排一个注定炸的。fail-loud,工具层转 error 结果。
  * `toolCallId`：在工具里建的，那次调用（因果，2026-12-02）：`schedule.created` 与拒绝的决定都挂到它上面。宿主直接调时不给。
  */
@@ -135,20 +174,32 @@ export async function addSchedule(ctx: AgentSchedule, schedule: Schedule, at?: n
   const kind = { scheduleKind: schedule.kind };
   if (ctx.entries.has(schedule.id)) throw refuseSchedule(ctx, "duplicate_id", `Schedule '${schedule.id}' already exists`, kind, toolCallId);
   if (ctx.entries.size >= max) throw refuseSchedule(ctx, "limit_reached", `Schedule limit reached (${max}); cancel some with schedule_cancel first`, kind, toolCallId);
-  if (schedule.prompt.trim() === "") throw refuseSchedule(ctx, "empty_prompt", "prompt must not be empty", kind, toolCallId);
-  // fail-closed 的写法：`!(x >= min)` 让 NaN / undefined 一并被拒（`x < min` 对 NaN 为 false，会放过去），
-  // `addSchedule` 是公共入口，宿主直接调时形状不经工具那道验（review 2026-09-07）
-  if (schedule.kind === "every" && !(Number.isFinite(schedule.everyMs) && schedule.everyMs >= minInterval)) {
-    throw refuseSchedule(ctx, "interval_too_short", `Interval must be at least ${Math.floor(minInterval / 1000)} seconds (prevents busy loops)`, kind, toolCallId);
-  }
-  if (schedule.kind === "at" && schedule.at < now - ONESHOT_GRACE_MS) throw refuseSchedule(ctx, "in_past", "The trigger time is already in the past", kind, toolCallId);
-  if (schedule.kind === "cron") {
-    const err = validateCron(schedule.cron);
-    if (err !== null) throw refuseSchedule(ctx, "bad_cron", err, kind, toolCallId);
-  }
+  const bad = checkSchedule(schedule, now, minInterval);
+  if (bad !== null) throw refuseSchedule(ctx, bad.reason, bad.text, kind, toolCallId);
   ctx.entries.set(schedule.id, { schedule, lastFiredAt: null });
   await save(ctx);
-  observe(ctx, { kind: "created", id: schedule.id, scheduleKind: schedule.kind, ...(toolCallId === undefined ? {} : { toolCallId }) }, now);
+  observeSchedule(ctx, { kind: "created", id: schedule.id, scheduleKind: schedule.kind, ...(toolCallId === undefined ? {} : { toolCallId }) }, now);
+}
+
+/**
+ * 按 id 整条替换（2026-12-24）。没有这一条返回 false，投过、只是还没从盘上删掉的一次性任务也算没有。
+ * 语义与 `AgentSchedulePort.update` 同一份：`createdAt` 变了就从它重新算、之前的游标作废，没变就保留游标。
+ * 内容合不合法由工具先判（`checkSchedule`）。落盘失败退回旧的那条再抛：说了没改成，到点响的就得是旧的。
+ */
+export async function updateSchedule(ctx: AgentSchedule, schedule: Schedule, toolCallId?: string): Promise<boolean> {
+  await ensureLoaded(ctx);
+  const old = ctx.entries.get(schedule.id);
+  if (old === undefined || isSpentAt(old)) return false;
+  const next: ScheduleEntry = { schedule, lastFiredAt: schedule.createdAt === old.schedule.createdAt ? old.lastFiredAt : null };
+  ctx.entries.set(schedule.id, next);
+  try {
+    await save(ctx);
+  } catch (e) {
+    if (ctx.entries.get(schedule.id) === next) ctx.entries.set(schedule.id, old);
+    throw e;
+  }
+  observeSchedule(ctx, { kind: "updated", id: schedule.id, scheduleKind: schedule.kind, ...(toolCallId === undefined ? {} : { toolCallId }) }, ctx.clock.now());
+  return true;
 }
 
 /** `toolCallId`：在工具里取消的，那次调用（因果，2026-12-02），`schedule.cancelled` 挂到它上面。 */
@@ -158,7 +209,7 @@ export async function cancelSchedule(ctx: AgentSchedule, id: string, toolCallId?
   const removed = ctx.entries.delete(id);
   if (removed) {
     await save(ctx);
-    observe(ctx, { kind: "cancelled", id, ...(kind === undefined ? {} : { scheduleKind: kind }), ...(toolCallId === undefined ? {} : { toolCallId }) }, ctx.clock.now());
+    observeSchedule(ctx, { kind: "cancelled", id, ...(kind === undefined ? {} : { scheduleKind: kind }), ...(toolCallId === undefined ? {} : { toolCallId }) }, ctx.clock.now());
   }
   return removed;
 }
@@ -194,7 +245,7 @@ export function nextFireAt(entry: ScheduleEntry): number | null {
     case "every":
       return (entry.lastFiredAt ?? s.createdAt) + s.everyMs;
     case "cron":
-      return nextMatchAfter(s.cron, entry.lastFiredAt ?? s.createdAt - 1);
+      return nextMatchAfter(s.cron, entry.lastFiredAt ?? s.createdAt - 1, s.timeZone);
   }
 }
 
@@ -263,9 +314,9 @@ async function tickOnce(ctx: AgentSchedule, at?: number): Promise<void> {
       }
       // **等接受成功再簿记**：投递抛错时下面几行不执行，条目原样留着，下一 tick 重来。
       fireDecision(ctx, entry.schedule, "pass", "tick", now);
-      const recordId = await ctx.deliver?.(environmentMessage(renderFire(entry.schedule, now), SCHEDULE_KIND, entry.schedule.id));
+      const recordId = await ctx.deliver?.(scheduleMessage(entry.schedule, now));
       // deliver 返回 = 投递被接受：这是 delivered 的唯一 emission point
-      observe(ctx, { kind: "delivered", id: entry.schedule.id, scheduleKind: entry.schedule.kind, via: "tick", ...recordOf(recordId) }, now);
+      observeSchedule(ctx, { kind: "delivered", id: entry.schedule.id, scheduleKind: entry.schedule.kind, via: "tick", ...recordOf(recordId) }, now);
       fired.push(entry.schedule);
       // **await 回来之后重新校验**（review 2026-09-07）：投递期间这条可能已被 schedule_cancel 取消、或同 id 重建
       //（`createdAt` 不同 = 另一个事实，与 agent.ts 的 incarnation 判据同一条）。按快照簿记会把取消的那条写回盘上复活。
@@ -293,7 +344,7 @@ async function saveAfterFire(ctx: AgentSchedule, fired: readonly Schedule[], now
   try {
     await save(ctx);
   } catch (e) {
-    for (const s of fired) observe(ctx, { kind: "bookkeeping-failed", id: s.id, scheduleKind: s.kind, message: errText(e) }, now);
+    for (const s of fired) observeSchedule(ctx, { kind: "bookkeeping-failed", id: s.id, scheduleKind: s.kind, message: errText(e) }, now);
     throw e;
   }
 }
@@ -367,8 +418,8 @@ async function catchUp(ctx: AgentSchedule, now: number): Promise<void> {
       } else if (due !== null) {
         // 补跑同样：接受成功才记 fired，否则下次启动还会补
         fireDecision(ctx, s, "pass", "catch-up", now);
-        const recordId = await ctx.deliver?.(environmentMessage(renderFire(s, now), SCHEDULE_KIND, s.id));
-        observe(ctx, { kind: "delivered", id: s.id, scheduleKind: s.kind, via: "catch-up", ...recordOf(recordId) }, now);
+        const recordId = await ctx.deliver?.(scheduleMessage(s, now));
+        observeSchedule(ctx, { kind: "delivered", id: s.id, scheduleKind: s.kind, via: "catch-up", ...recordOf(recordId) }, now);
         fired.push(s);
         ctx.entries.set(s.id, { ...entry, lastFiredAt: due });
         dirty = true;
@@ -394,11 +445,15 @@ async function ensureLoaded(ctx: AgentSchedule): Promise<void> {
     const parsed = JSON.parse(raw) as ScheduleEntry[];
     for (const entry of parsed) {
       // 逐条校验,坏条目丢弃留痕——单个坏任务不拖垮启动
-      const s = entry?.schedule;
+      let s = entry?.schedule;
       if (s === undefined || typeof s.id !== "string" || typeof s.prompt !== "string") continue;
-      if (s.kind === "cron" && validateCron(s.cron) !== null) {
-        ctx.report?.({ code: "schedule_bad_entry", message: `'${s.id}' cron 非法,已丢弃` });
-        continue;
+      if (s.kind === "cron") {
+        // 2026-12-23 之前写下的 cron 条目没有时区，一直按进程的时区算：补成它，下次写盘时落下来
+        if (s.timeZone === undefined) s = { ...s, timeZone: processTimeZone() };
+        if (validateCron(s.cron) !== null || validateTimeZone(s.timeZone) !== null) {
+          ctx.report?.({ code: "schedule_bad_entry", message: `'${s.id}' cron 或时区非法,已丢弃` });
+          continue;
+        }
       }
       ctx.entries.set(s.id, { schedule: s, lastFiredAt: entry.lastFiredAt ?? null });
     }
@@ -459,11 +514,11 @@ const nextCronOccurrence = new WeakMap<ScheduleEntry, number | null>();
 function cronDue(entry: ScheduleEntry, s: CronSchedule, now: number): number | "missed" | null {
   let next = nextCronOccurrence.get(entry);
   if (next === undefined) {
-    next = nextMatchAfter(s.cron, entry.lastFiredAt ?? s.createdAt - 1);
+    next = nextMatchAfter(s.cron, entry.lastFiredAt ?? s.createdAt - 1, s.timeZone);
     nextCronOccurrence.set(entry, next);
   }
   if (next === null || next > now) return null;
-  return latestMatchBefore(s.cron, now, CRON_GRACE_MS / 60_000) ?? "missed";
+  return latestMatchBefore(s.cron, now, CRON_GRACE_MS / 60_000, s.timeZone) ?? "missed";
 }
 
 /** cron 超宽限:不投,游标跳到 now(之前的匹配全部作废),记 `SCHEDULE_FIRE` 的跳过 · missed。调用方负责落盘。 */
@@ -476,27 +531,4 @@ function skipMissedCron(ctx: AgentSchedule, entry: ScheduleEntry, now: number, v
 function fireDecision(ctx: AgentSchedule, s: Schedule, outcome: "pass" | "missed", via: "tick" | "catch-up", now: number): void {
   const attrs = { scheduleId: s.id, scheduleKind: s.kind, via };
   decided(ctx, outcome === "pass" ? decide({ point: SCHEDULE_FIRE, outcome: "pass", attrs }) : decide({ point: SCHEDULE_FIRE, outcome: "skip", reason: "missed", attrs }), now);
-}
-
-/** 迟到到这个份上才在正文里说一句——正常一拍(1s)内的抖动不值得写进给模型的话。 */
-const LATE_NOTE_MS = 60_000;
-
-/**
- * 给模型看的那句话。一次性任务迟到就带上**本应何时触发、迟了多久**:它照投不删(见 catchUp),
- * 迟到与否要由读到的人判断还做不做,而不是由调度器替他决定。
- */
-function renderFire(s: Schedule, now: number): string {
-  const head = `[Schedule fired: ${s.id}]`;
-  if (s.kind !== "at" || now - s.at < LATE_NOTE_MS) return `${head}\n${s.prompt}`;
-  return `${head} (scheduled for ${new Date(s.at).toISOString()}, ${formatLate(now - s.at)} late)\n${s.prompt}`;
-}
-
-/** 迟到时长的人话:天 / 小时 / 分钟两级,给模型读的,不要毫秒。 */
-function formatLate(ms: number): string {
-  const minutes = Math.floor(ms / 60_000);
-  const hours = Math.floor(minutes / 60);
-  const days = Math.floor(hours / 24);
-  if (days > 0) return `${days}d ${hours % 24}h`;
-  if (hours > 0) return `${hours}h ${minutes % 60}m`;
-  return `${minutes}m`;
 }

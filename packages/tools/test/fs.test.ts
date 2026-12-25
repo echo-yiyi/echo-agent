@@ -2,7 +2,7 @@
 // 直接调工具对象（不经装配）：这里只判单个工具的输入输出。
 
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ModelTool, ToolExecutionContext } from "@echo-agent/core";
@@ -182,6 +182,28 @@ test("工作区路径本身经软链：realpath 形式的绝对路径照常读�
   // 公共面的 `resolveSafe` 形状不变（路径或 null），判据同一条：换算回工作区形式
   expect(await resolveSafe(ctxAt(ws), realFile)).toBe(join(ws, "a.txt"));
   expect(await resolveSafe(ctxAt(ws), "../outside.txt")).toBeNull();
+});
+
+test("软链指的文件还不存在：指到工作区外的不写（写文件时系统会顺着它在外面建出来），连着几跳、成环的一样拒；指回工作区内的照写", async () => {
+  const outside = await mkdtemp(join(tmpdir(), "echo-outside-"));
+  try {
+    await symlink(join(outside, "new.txt"), join(root, "a.md"));
+    await symlink("a.md", join(root, "b.md")); // b → a → 外面
+    await symlink(join(outside, "newdir"), join(root, "dir"));
+    await symlink("loop2", join(root, "loop1"));
+    await symlink("loop1", join(root, "loop2"));
+    await symlink("real/later.txt", join(root, "inside.md"));
+    for (const path of ["a.md", "b.md", "dir/x.txt", "loop1"]) {
+      const r = await tool(makeFsTools(), "write_file").execute({ path, content: "x" }, ctx());
+      expect([path, r.isError]).toEqual([path, true]);
+    }
+    expect(await readdir(outside)).toEqual([]);
+    await mkdir(join(root, "real"));
+    const ok = await tool(makeFsTools(), "write_file").execute({ path: "inside.md", content: "x" }, ctx());
+    expect([ok.isError ?? false, await readFile(join(root, "real", "later.txt"), "utf8")]).toEqual([false, "x"]);
+  } finally {
+    await rm(outside, { recursive: true, force: true });
+  }
 });
 
 test("经软链出工作区仍拒（monorepo 里 node_modules 指到兄弟包），报错说清是软链、指到哪、建议用 bash 读", async () => {

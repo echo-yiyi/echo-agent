@@ -3,8 +3,9 @@
 Echo's coding agent: file, search, shell and web tools, as a product built from
 `@echo-agent/base`, `@echo-agent/tools` and `@echo-agent/tui`. Installs the `echo-coding` command.
 
-> **Requires [Bun](https://bun.sh/).** The executable is TypeScript with a `#!/usr/bin/env bun`
-> shebang, and the package entry point is TypeScript source. Node is not supported for this
+> **Requires [Bun](https://bun.sh/).** The executable is TypeScript with a Bun shebang that keeps Bun
+> from loading `.env` and `bunfig.toml` from the current directory (it needs an `env` that supports
+> `-S`, which BusyBox does not), and the package entry point is TypeScript source. Node is not supported for this
 > package.
 
 > **Status: `0.x`.** Until `1.0`, a minor version may contain breaking changes.
@@ -37,6 +38,10 @@ Both switches are yours, in `$ECHO_HOME/settings.json`:
   cannot read echo's credential file. Off by default, because the usual setup already runs the whole
   agent inside a container. Where no sandbox can start, each command has to run explicitly outside
   it and is checked by the classifier; with the classifier off, such a command asks you first.
+
+Sessions this one starts or wakes run with whatever of the two is on here. If either switch, or the
+whole file, cannot be read, a piped run refuses to start; the interactive UI starts and says which of
+the two is on.
 
 Sessions belong to a directory *and* a command, so `echo-agent` and `echo-coding` never share a
 conversation even in the same directory.

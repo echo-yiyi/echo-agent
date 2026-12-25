@@ -32,7 +32,7 @@
 | 启动恢复 | `session_restored{sessionId, messages, compaction, workspace}` | 新建会话也发 |
 | run 开合 | `status_changed{generating, startedAt}` / `status_changed{idle}` | 只管不依附循环事件的两条边；循环里的 acting / compacting 仍由各自的事件归约 |
 | 接不接活 | `availability_changed{acceptsWork, reason}` | 与 status 是两个维度 |
-| 现算的视图 | `view_changed{view: tools \| activeSkills \| tasks}` | 接在集合上（`ObservedMap` / `ObservedList`），同一拍合成一条 |
+| 现算的视图 | `view_changed{view: tools \| tasks}` | 接在集合上（`ObservedMap` / `ObservedList`），同一拍合成一条。原来还有 `activeSkills`，2026-12-24 起它从 `messages` 与 `compaction` 现算，跟着那两项的事件变（[决策](2026-12-24-skill-body-once.md)） |
 | 提问答上了 | lifecycle `questionAnswered` | 与 `question` / `questionCancelled` 凑齐三拍，和权限那一族同在 lifecycle |
 
 附五条：

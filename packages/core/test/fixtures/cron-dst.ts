@@ -76,7 +76,7 @@ test("调度器：回拨日固定时刻只投一次；拨快日跳过的那次�
     const delivered: AgentMessage[] = [];
     const h = createAgentSchedule(new InMemoryDir());
     h.deliver = (m) => void delivered.push(m);
-    await addSchedule(h, { id: "j", kind: "cron", cron, prompt: "p", createdAt }, createdAt);
+    await addSchedule(h, { id: "j", kind: "cron", cron, timeZone: "America/New_York", prompt: "p", createdAt }, createdAt);
     for (let t = Date.parse(from); t <= Date.parse(to); t += 60_000) await tickSchedule(h, t + 5_000); // 每分钟一拍
     return { delivered: delivered.length, cursor: (await listSchedules(h))[0]!.lastFiredAt };
   };

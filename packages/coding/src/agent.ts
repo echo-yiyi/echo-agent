@@ -93,7 +93,7 @@ export const CODING_DEFAULT_MODEL = { provider: "kimi", model: "kimi-k3" } as co
 
 /**
  * 缺省思考档（2026-11-03 拍板，`docs/decisions/implemented/2026-11-03-coding-default-thinking-medium.md`）：
- * core 新建 agent 缺省 `"off"`，能真关思考的模型（DeepSeek、Kimi K2.6）一起来就不思考，管道形态又没有档位可切。
+ * core 新建 agent 缺省 `"off"`，能真关思考的模型（DeepSeek）一起来就不思考，管道形态又没有档位可切。
  * coding 要多步推理，缺省开 medium（codex 的缺省 reasoning effort 也是 medium）；各家怎么映射见模型目录的 `thinkingLevelMap`。
  */
 const CODING_DEFAULT_THINKING: ThinkingLevel = "medium";
@@ -126,6 +126,7 @@ const AGENT_BUILTIN_TOOLS = [
   "schedule_cancel",
   "schedule_create",
   "schedule_list",
+  "schedule_update",
   "skill_activate",
   "skill_create",
   "tool_search", // 2026-09-02 渐进式披露的入口，core 恒装（在不在菜单上另算，这里是池）

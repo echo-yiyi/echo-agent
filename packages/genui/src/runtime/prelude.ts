@@ -59,6 +59,7 @@ export const PRELUDE = String.raw`
   var store = new Map();      // 组件路径 -> { kinds, values, setters }
   var current = null;          // { slot, index }
   var dirty = false;
+  var rendering = false;       // 正在画界面：此刻调到的 ui.send / openUrl / call 不算用户的操作
 
   function slotFor(path) {
     var s = store.get(path);
@@ -205,15 +206,15 @@ export const PRELUDE = String.raw`
     }));
   }
   var ui = Object.freeze({
-    send: function (text) { hostSend(String(text)); },
+    send: function (text) { hostSend(String(text), rendering); },
     note: function (data) { hostNote(json(data)); },
-    call: function (name, input) { return request(function (id) { hostCall(id, String(name), json(input)); }); },
+    call: function (name, input) { return request(function (id) { hostCall(id, String(name), json(input), rendering); }); },
     tool: function (name, input) {
       // 渲染时不许调：界面每重画一次就会再调一次
-      if (current !== null) return track(Promise.reject(new Error("ui.tool cannot be called while rendering. Call it inside useEffect or an event handler.")));
+      if (rendering) return track(Promise.reject(new Error("ui.tool cannot be called while rendering. Call it inside useEffect or an event handler.")));
       return request(function (id) { hostTool(id, String(name), json(input)); });
     },
-    openUrl: function (url) { hostOpenUrl(String(url)); },
+    openUrl: function (url) { hostOpenUrl(String(url), rendering); },
     toolResult: function (id) { var r = hostToolResult(String(id)); return r === undefined ? null : r; }
   });
 
@@ -229,6 +230,10 @@ export const PRELUDE = String.raw`
 
   /** 把界面算一遍：节点表、处理函数、这一遍里出现过的组件。 */
   function build() {
+    rendering = true;
+    try { return buildTree(); } finally { rendering = false; }
+  }
+  function buildTree() {
     var nodes = new Map();
     var nextHandlers = new Map();
     var visited = new Set();

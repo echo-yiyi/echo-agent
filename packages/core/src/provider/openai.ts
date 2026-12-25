@@ -29,7 +29,7 @@ import type {
   ThinkingBlock,
   Usage,
 } from "../messages.ts";
-import { createProviderStreams, notifyPayload, notifyResponse, type Dialect } from "./dialect.ts";
+import { createProviderStreams, notifyPayload, notifyResponse, toRequestJson, type Dialect } from "./dialect.ts";
 import { createProvider } from "./models.ts";
 import { OPENAI_RESPONSES_API, openaiResponsesDialect } from "./openai-responses.ts";
 import type { Model, Provider, ProviderAuth, StreamOptions, ThinkingLevel } from "./types.ts";
@@ -103,7 +103,7 @@ export function openAiDialect(opts: OpenAiDialectOptions): Dialect {
       let body: string;
       try {
         request = buildRequest(model, context, opts.alwaysSendReasoningField === true, options?.thinkingLevel);
-        body = JSON.stringify(request);
+        body = toRequestJson(request);
       } catch (e) {
         yield { type: "error", error: agentError("provider", "internal", `构造请求体失败：${errText(e)}`, false) };
         return;
@@ -265,7 +265,7 @@ function convertMessage(m: ProviderMessage, model: Model, alwaysSendReasoningFie
         bucket.push(b.thinking);
         reasoning.set(field, bucket);
       } else if (b.type === "tool_use") {
-        toolCalls.push({ id: b.id, type: "function", function: { name: b.name, arguments: JSON.stringify(b.input ?? {}) } });
+        toolCalls.push({ id: b.id, type: "function", function: { name: b.name, arguments: toRequestJson(b.input ?? {}) } });
       }
     }
     // 没有正文也没有工具调用：整条不发——`content: null` 又没有 `tool_calls` 的 assistant 消息各家会拒。
@@ -694,6 +694,7 @@ const CONTEXT_OVERFLOW_PATTERNS: readonly RegExp[] = [
   /context[_ ]length[_ ]exceeded/i, // OpenAI 的错误码、通用说法
   /context window exceed/i, // MiniMax（exceeds limit）、LiteLLM（exceeded）
   /exceeded model token limit/i, // Kimi
+  /input token length too long/i, // Kimi（现行错误码文档的写法，400 invalid_request_error）
   /model_context_window_exceeded/i, // z.ai
   /maximum prompt length is \d+/i, // xAI
   /reduce the length of the messages/i, // Groq
@@ -859,16 +860,15 @@ function readEnv(name: string): string | undefined {
 /**
  * Kimi(moonshot)。key:`MOONSHOT_API_KEY` / `ECHO_LLM_API_KEY` 择一(与 EDD 同口径)。
  *
- * 目录按 2026-09-01 官方文档（platform.kimi.com；`platform.moonshot.cn/docs` 已 301 过去，API 域名没变）：
- * 现役四款；`kimi-k2` 整个系列 2026-05-25 下线（含上一版表里的 `kimi-k2-turbo-preview`，调用回 404）。
- * 四款都收图、思考都走 `reasoning_content`：K3 与 K2.7-code 思考常开，K2.6 缺省开、可关（K2.x 的 `thinking` 参数）。
- * 深度只有 K3 有：请求顶层 `reasoning_effort` low / high / max，缺省 `max`（2026-09-08 官方 use-reasoning-effort 指南），
- * 目录映射 `LOW_HIGH_MAX_FOLD`；K2.6 只有 `thinking.type` 开关（`KIMI_K2_TOGGLE`）；K2.7-code 官方既没给深度也没给开关，
- * 不填表。`.cn` 与 `.ai` 两站模型 id 相同，key 不通用。
+ * 目录按 2026-12-24 官方文档（platform.kimi.com）：现役三款，K3、K3.1 Pro 与它的高速版。K2.x 全系列
+ * （`kimi-k2.7-code`、`kimi-k2.7-code-highspeed`、`kimi-k2.6`）官方写明 2026 年 12 月底全面下线、11-01 之后注册的
+ * 账号已经用不了，所以摘掉。
+ * 三款都是 1,048,576 上下文，思考走 `reasoning_content`、**关不掉**；深度是请求顶层的 `reasoning_effort` low / high / max，
+ * 缺省 `max`，目录映射 `LOW_HIGH_MAX_FOLD`。高速版官方只说「参数相同」，收图没有单独写，按同一款算。
+ * `.cn` 与 `.ai` 两站模型 id 相同，key 不通用。
  *
- * **不填 `maxOutputTokens`**：官方只给缺省输出（K3 131,072、K2.x 32,768），上限没有明确数字，
- * 而且 K3 的 `max_tokens` 已标 deprecated（改 `max_completion_tokens`）。方言只在该字段有值时才发
- * `max_tokens`（见 `buildRequest`），留空即不发、由服务端用缺省——与 MiniMax 那条同一规矩：没确认的数宁可不发。
+ * **不填 `maxOutputTokens`**：官方给的缺省 131,072 与上限 1,048,576 都是 `max_completion_tokens` 的口径，`max_tokens` 已标
+ * deprecated；方言只在该字段有值时才发 `max_tokens`（见 `buildRequest`），留空即不发、由服务端用缺省——与 MiniMax 那条同一规矩。
  */
 export function kimiProvider(opts: BuiltinProviderOptions = {}): Provider {
   const baseUrl = opts.baseUrl ?? readEnv("ECHO_LLM_BASE_URL") ?? "https://api.moonshot.cn/v1";
@@ -878,13 +878,12 @@ export function kimiProvider(opts: BuiltinProviderOptions = {}): Provider {
     baseUrl,
     auth: envApiKey(KIMI_KEY_ENV),
     // 目录里不止一个模型，不声明缺省的话 `await createAgent({ provider })` 会 fail-loud（D17 第 4 级）。
-    // 选 K3 是官方口径：「建议优先从 Kimi K3 开始」；追求出字速度的编程场景官方推 k2.7-code-highspeed。
+    // 留在 K3：官方把 K3.1 Pro 定位成更强的旗舰，但换缺省等于替所有没选过模型的人换一款；要用就 Ctrl+L 或 `--model`。
     defaultModelId: "kimi-k3",
     models: [
       { id: "kimi-k3", api: OPENAI_COMPLETIONS_API, name: "Kimi K3", capabilities: { reasoning: true, vision: true, contextWindow: 1_048_576 }, thinkingLevelMap: LOW_HIGH_MAX_FOLD },
-      { id: "kimi-k2.7-code", api: OPENAI_COMPLETIONS_API, name: "Kimi K2.7 Code", capabilities: { reasoning: true, vision: true, contextWindow: 262_144 } },
-      { id: "kimi-k2.7-code-highspeed", api: OPENAI_COMPLETIONS_API, name: "Kimi K2.7 Code HighSpeed", capabilities: { reasoning: true, vision: true, contextWindow: 262_144 } },
-      { id: "kimi-k2.6", api: OPENAI_COMPLETIONS_API, name: "Kimi K2.6", capabilities: { reasoning: true, vision: true, contextWindow: 262_144 }, thinkingLevelMap: KIMI_K2_TOGGLE },
+      { id: "kimi-k3.1-pro", api: OPENAI_COMPLETIONS_API, name: "Kimi K3.1 Pro", capabilities: { reasoning: true, vision: true, contextWindow: 1_048_576 }, thinkingLevelMap: LOW_HIGH_MAX_FOLD },
+      { id: "kimi-k3.1-pro-highspeed", api: OPENAI_COMPLETIONS_API, name: "Kimi K3.1 Pro HighSpeed", capabilities: { reasoning: true, vision: true, contextWindow: 1_048_576 }, thinkingLevelMap: LOW_HIGH_MAX_FOLD },
     ],
     api: createProviderStreams(openAiDialect({ baseUrl, ...(opts.fetchFn !== undefined ? { fetchFn: opts.fetchFn } : {}) })),
   });
@@ -946,29 +945,22 @@ export function openaiProvider(opts: BuiltinProviderOptions = {}): Provider {
 
 /**
  * 七档 `ThinkingLevel` → 请求体参数（目录数据，方言不认字段名，见 `buildRequest`；review 2026-09-07 接上，
- * 2026-09-08 按官方文档刷全、值改成参数对象）。三张表各按各家文档：
- * - `LOW_HIGH_MAX_FOLD`：官方只给 `reasoning_effort` low / high / max、没给折法的（GLM 5.3 系、Kimi K3），两两一折。
+ * 2026-09-08 按官方文档刷全、值改成参数对象）。两张表各按各家文档：
+ * - `LOW_HIGH_MAX_FOLD`：官方只给 `reasoning_effort` low / high / max、没给折法的（GLM 5.3 系、Kimi K3 系），两两一折。
  *   **没有 `off`**：这两家思考关不掉，不假装能关——那一档不发参数、服务端按缺省跑（壳据此显示「缺省」）。
  * - `DEEPSEEK_THINKING_LEVELS`：DeepSeek 官方自己给了兼容表（thinking_mode 指南：medium / high / **xhigh → high**），照抄；
  *   `minimal` 表里没有，按最低档发 low；服务端也认 medium / xhigh，但请求体只发文档里的三个值。
  *   `off` = `thinking: { type: "disabled" }`（官方能关；2026-09-08 用户拍板 `off` 要真关）。
- * - `KIMI_K2_TOGGLE`：K2.6 只有开关没有档位（官方 K2.6 quickstart：`thinking.type` enabled / disabled，缺省 enabled）：
- *   `off` 关，其余六档都显式开。
  * 官方没给档位也没给开关的模型不填表，选了档位请求体一个字节不变；哪款为什么没有，看各家 provider 的 JSDoc。
  */
 const effort = (level: "low" | "high" | "max"): Readonly<Record<string, unknown>> => Object.freeze({ reasoning_effort: level });
 const THINKING_OFF: Readonly<Record<string, unknown>> = Object.freeze({ thinking: Object.freeze({ type: "disabled" }) });
-const THINKING_ON: Readonly<Record<string, unknown>> = Object.freeze({ thinking: Object.freeze({ type: "enabled" }) });
 const LOW_HIGH_MAX_FOLD = Object.freeze({
   minimal: effort("low"), low: effort("low"), medium: effort("high"), high: effort("high"), xhigh: effort("max"), max: effort("max"),
 });
 const DEEPSEEK_THINKING_LEVELS = Object.freeze({
   off: THINKING_OFF,
   minimal: effort("low"), low: effort("low"), medium: effort("high"), high: effort("high"), xhigh: effort("high"), max: effort("max"),
-});
-const KIMI_K2_TOGGLE = Object.freeze({
-  off: THINKING_OFF,
-  minimal: THINKING_ON, low: THINKING_ON, medium: THINKING_ON, high: THINKING_ON, xhigh: THINKING_ON, max: THINKING_ON,
 });
 
 /**

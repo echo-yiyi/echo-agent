@@ -4,7 +4,7 @@ import { FAKE_MODEL, scriptedStreamFn, textTurn, toolTurn, type ScriptedTurn } f
 import { toolOk, type AgentTool, type ModelTool } from "../src/tools/types.ts";
 import { registerTool, registerTools, enableTools, disableTools } from "../src/tools/harness.ts";
 import { addSkills } from "../src/skill/harness.ts";
-import type { ActiveSkillMap, SkillMap } from "../src/skill/harness.ts";
+import type { SkillMap } from "../src/skill/harness.ts";
 import type { Skill } from "../src/skill/types.ts";
 import { HookRuntime, INTERCEPTABLE, isInterceptable, type HookContext } from "../src/hooks/runtime.ts";
 import type { LifecycleEventType } from "../src/events.ts";
@@ -209,6 +209,44 @@ test("工具交回来的不是一份结果（忘了 return、content 不是字�
   expect(rs[0]!.content).toContain("returned undefined instead of a tool result");
   expect(rs[1]!.content).toContain("content is not a string");
   expect(failed).toEqual(["c1:crashed", "c2:crashed"]);
+});
+
+test("工具带回来的图入账前验一遍：认不出的、太大的、没有数据的换成一句说明，能用的留下且格式以文件头为准；事件与对话记录是同一份", async () => {
+  // 各家接口不收的图进了历史，之后每次请求都带着它、每次都被拒
+  const png = (w: number, h: number): string =>
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, w >> 8, w & 255, 0, 0, h >> 8, h & 255, 8, 6, 0, 0, 0]).toString("base64");
+  const shot = tool("shot", async () =>
+    toolOk("截好了", {}, [
+      { type: "image", mimeType: "image/jpeg", data: png(10, 20) }, // 声明写错了，图本身是好的
+      { type: "image", mimeType: "image/svg+xml", data: Buffer.from("<svg/>").toString("base64") },
+      { type: "image", mimeType: "image/png", data: png(9000, 10) },
+      { type: "image", mimeType: "image/png" } as never,
+    ]),
+  );
+  const onlyBad = tool("bad", async () => toolOk("", {}, [{ type: "image", mimeType: "image/svg+xml", data: "PHN2Zy8+" }]));
+  const agent = new Agent({
+    model: FAKE_MODEL,
+    streamFunction: scriptedStreamFn([toolTurn("c1", "shot", {}), toolTurn("c2", "bad", {}), textTurn("done")]),
+    tools: [shot, onlyBad],
+  });
+  const ended: unknown[] = [];
+  agent.subscribe((e) => {
+    if (e.type === "tool_execution_end") ended.push(e.result.images?.length ?? 0);
+  });
+  const result = await agent.prompt("go");
+  expect(result.outcome).toEqual({ kind: "completed" });
+  const [first, second] = toolResults(result.messages);
+  expect(first!.images).toEqual([{ type: "image", mimeType: "image/png", data: png(10, 20) }]);
+  const lines = first!.content.split("\n");
+  expect(lines[0]).toBe("截好了");
+  expect(lines.slice(1).map((l) => l.replace(/^\[(image \d)[^:]*: (.*)\]$/, "$1|$2"))).toEqual([
+    "image 2|not a PNG, JPEG, GIF or WebP image",
+    "image 3|image is too large (9000×10, 0.0 MB; the limit is 5 MB and 8000 pixels on the long edge)",
+    "image 4|it has no base64 data",
+  ]);
+  expect(second!.images).toBeUndefined();
+  expect(second!.content).toStartWith("[image 1 (image/svg+xml)");
+  expect(ended).toEqual([1, 0]);
 });
 
 test("postToolUse 把结果改成了错的形状（null、content 不是字符串）：当这条 hook 没说话，入账的是工具自己的那份", async () => {
@@ -453,20 +491,17 @@ test("registerTools 的卸载器逐条认身份，只报真卸掉的名字", () 
   expect(map.get("y")).toBe(y2); // y 是别人的了，旧卸载器没碰它
 });
 
-test("addSkills 的卸载器认对象身份，并顺手撤下激活", () => {
+test("addSkills 的卸载器认对象身份", () => {
   const skills: SkillMap = new Map();
-  const active: ActiveSkillMap = new Map();
   const s1 = { name: "s", description: "d", content: "c", requiredTools: [] } as unknown as Skill;
   const s2 = { name: "s", description: "d2", content: "c", requiredTools: [] } as unknown as Skill;
-  const off1 = addSkills(skills, [s1], { active });
-  active.set("s", { name: "s", activatedAt: 1 });
-  addSkills(skills, [s2], { replace: true, active });
+  const off1 = addSkills(skills, [s1]);
+  addSkills(skills, [s2], { replace: true });
   expect(off1()).toEqual([]); // s 已经是 s2 的了
   expect(skills.get("s")).toBe(s2);
-  expect(active.has("s")).toBe(true);
-  const off2 = addSkills(skills, [s1], { replace: true, active });
+  const off2 = addSkills(skills, [s1], { replace: true });
   expect(off2()).toEqual(["s"]);
-  expect(active.has("s")).toBe(false);
+  expect(skills.size).toBe(0);
 });
 
 test("卸载器只认注册那一刻的快照：注册后清空/改动调用方的数组与 config，仍能完整卸载", () => {
@@ -478,19 +513,14 @@ test("卸载器只认注册那一刻的快照：注册后清空/改动调用方�
   expect(offTools().slice().sort()).toEqual(["a", "b"]);
   expect([...map.keys()]).toEqual([]);
 
-  // skills：注册后清空原数组、换掉 opts 对象里的 active
+  // skills：注册后清空原数组
   const skills: SkillMap = new Map();
-  const active: ActiveSkillMap = new Map();
   const s = { name: "s", description: "d", content: "c", requiredTools: [] } as unknown as Skill;
   const skillList = [s];
-  const opts = { active };
-  const offSkills = addSkills(skills, skillList, opts);
-  active.set("s", { name: "s", activatedAt: 1 });
+  const offSkills = addSkills(skills, skillList);
   skillList.length = 0;
-  (opts as { active?: ActiveSkillMap }).active = undefined;
   expect(offSkills()).toEqual(["s"]);
   expect(skills.size).toBe(0);
-  expect(active.has("s")).toBe(false); // 用的是注册时快照下来的 active
 
   // script hook：注册后改 config.event / args
   const hooks = new HookRuntime({ externalRunner: async () => undefined });

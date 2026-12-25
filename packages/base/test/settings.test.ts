@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readSettings, settingsPath, writeSettings, SETTINGS_FILE } from "../src/settings.ts";
+import { readSettings, readSettingsFile, settingsPath, writeSettings, SETTINGS_FILE } from "../src/settings.ts";
 
 let home: string;
 let savedHome: string | undefined;
@@ -39,24 +39,37 @@ test("写 → 读一轮；合并写不丢别的键；写完不留临时文件", 
   await writeSettings({ model: { provider: "kimi", id: "kimi-k3" } });
   const after = JSON.parse(readFileSync(settingsPath(), "utf8")) as Record<string, unknown>;
   expect(after["model"]).toEqual({ provider: "kimi", id: "kimi-k3" });
-  // 认不出的键读的时候不进 settings，但**写的时候不该被抹掉**……的前提是读得回来——
-  // readSettings 只认 model、trustedWorkspaces、safetyClassifier、sandbox 与 mcpServers，所以 futureKey 会丢。这是已知取舍：合并基于「读得懂的那份」，
-  // 宁可丢未知键也不把坏内容原样并回去。
+  expect(after["futureKey"]).toBe(true); // 认不出的键读的时候不进 settings，写的时候原样留着
   expect(readdirSync(home).filter((n) => n.endsWith(".tmp"))).toEqual([]);
 });
 
-test("坏 JSON：口信 + 空缺省，**不抛**——配置是运行态，记忆坏了不挡启动", async () => {
-  writeFileSync(settingsPath(), "{ 这不是 JSON");
-  const r = await readSettings();
-  expect(r.settings).toEqual({});
-  expect(r.problem).toContain("不是合法 JSON");
+test("整份读不动（不是合法 JSON、顶层不是对象）：口信、不抛，并标明沙箱与分类器的设置没读到", async () => {
+  for (const [text, why] of [["{ 这不是 JSON", "不是合法 JSON"], ['{ "sandbox": true, }', "不是合法 JSON"], ["[1]", "应当是一个对象"]] as const) {
+    writeFileSync(settingsPath(), text);
+    const r = await readSettings();
+    expect([text, r.settings]).toEqual([text, {}]);
+    expect(r.problem).toContain(why);
+    expect([text, (await readSettingsFile()).safetyUnread]).toEqual([text, true]);
+  }
 });
 
-test("model 那条形状不对：口信 + 空缺省", async () => {
-  writeFileSync(settingsPath(), JSON.stringify({ model: { provider: 42 } }));
-  const r = await readSettings();
-  expect(r.settings).toEqual({});
-  expect(r.problem).toContain("认不出来");
+test("一条写坏了只丢那一条、口信点名它，其余照用——模型或 MCP 写错不该把沙箱一起关了", async () => {
+  writeFileSync(settingsPath(), JSON.stringify({ sandbox: true, safetyClassifier: true, model: { provider: 42 }, trustedWorkspaces: "/a", mcpServers: { ok: { command: "x" }, bad: { command: "" } } }));
+  const r = await readSettingsFile();
+  expect(r.settings).toEqual({ sandbox: true, safetyClassifier: true, mcpServers: { ok: { command: "x" } } });
+  for (const named of ["model", "trustedWorkspaces", "'bad'"]) expect(r.problem).toContain(named);
+  expect(r.safetyUnread).toBe(false);
+});
+
+test("写回时整份读不动就不写：手写的内容多一个逗号，不该换来被整份覆盖；一条写坏的也原样留着", async () => {
+  const typo = '{ "sandbox": true, "mcpServers": { "fs": { "command": "npx" } }, }';
+  writeFileSync(settingsPath(), typo);
+  expect((await writeSettings({ model: { provider: "kimi", id: "kimi-k3" } })).problem).toContain("没有动它");
+  expect(readFileSync(settingsPath(), "utf8")).toBe(typo);
+
+  writeFileSync(settingsPath(), JSON.stringify({ sandbox: "on" }));
+  expect(await writeSettings({ model: { provider: "kimi", id: "kimi-k3" } })).toEqual({});
+  expect(JSON.parse(readFileSync(settingsPath(), "utf8"))).toEqual({ sandbox: "on", model: { provider: "kimi", id: "kimi-k3" } });
 });
 
 test("信任的工作区（2026-11-03）：写 → 读回；与 model 互不覆盖", async () => {
@@ -67,7 +80,7 @@ test("信任的工作区（2026-11-03）：写 → 读回；与 model 互不覆�
   expect((await readSettings()).settings.trustedWorkspaces).toEqual(["/work/a", "/work/b"]);
 });
 
-test("安全分类器开关（2026-11-15）：手写进文件读得回；切模型写回时不丢——它是认得的键；不是布尔就口信 + 空缺省", async () => {
+test("安全分类器开关（2026-11-15）：手写进文件读得回；切模型写回时不丢；不是布尔就口信 + 不用它", async () => {
   writeFileSync(settingsPath(), JSON.stringify({ safetyClassifier: false }));
   expect(await readSettings()).toEqual({ settings: { safetyClassifier: false } });
   await writeSettings({ model: { provider: "kimi", id: "kimi-k3" } }); // 界面里切模型会走这一下
@@ -77,9 +90,10 @@ test("安全分类器开关（2026-11-15）：手写进文件读得回；切模�
   const r = await readSettings();
   expect(r.settings).toEqual({});
   expect(r.problem).toContain("safetyClassifier");
+  expect((await readSettingsFile()).safetyUnread).toBe(true); // 写过、但不知道写的是开还是关
 });
 
-test("沙箱开关（2026-11-16）：手写进文件读得回；切模型写回时不丢；不是布尔就口信 + 空缺省", async () => {
+test("沙箱开关（2026-11-16）：手写进文件读得回；切模型写回时不丢；不是布尔就口信 + 不用它", async () => {
   writeFileSync(settingsPath(), JSON.stringify({ sandbox: true }));
   expect(await readSettings()).toEqual({ settings: { sandbox: true } });
   await writeSettings({ model: { provider: "kimi", id: "kimi-k3" } });
@@ -88,6 +102,7 @@ test("沙箱开关（2026-11-16）：手写进文件读得回；切模型写回�
   const r = await readSettings();
   expect(r.settings).toEqual({});
   expect(r.problem).toContain("sandbox");
+  expect((await readSettingsFile()).safetyUnread).toBe(true);
 });
 
 test("MCP 服务器（2026-12-07）：stdio 与 HTTP 两种、可带 type，手写进文件读得回；切模型写回时整条不丢（条目里认不出的键也留着）", async () => {
@@ -103,7 +118,7 @@ test("MCP 服务器（2026-12-07）：stdio 与 HTTP 两种、可带 type，手�
   expect((JSON.parse(readFileSync(settingsPath(), "utf8")) as { mcpServers: unknown }).mcpServers).toEqual(mcpServers);
 });
 
-test("MCP 服务器形状不对：口信点名哪一台、哪里不对 + 空缺省，不抛", async () => {
+test("MCP 服务器形状不对：口信点名哪一台、哪里不对，不抛；别的设置照用", async () => {
   const cases: [unknown, string][] = [
     [["fs"], "名字 → 配置"],
     [{ fs: "npx" }, "'fs'：应是一个对象"],
@@ -122,13 +137,13 @@ test("MCP 服务器形状不对：口信点名哪一台、哪里不对 + 空缺�
   for (const [value, why] of cases) {
     writeFileSync(settingsPath(), JSON.stringify({ sandbox: true, mcpServers: value }));
     const r = await readSettings();
-    expect([why, r.settings]).toEqual([why, {}]);
+    expect([why, r.settings.sandbox, Object.keys(r.settings.mcpServers ?? {})]).toEqual([why, true, []]);
     expect(r.problem).toContain("mcpServers");
     expect(r.problem).toContain(why);
   }
 });
 
-test("trustedWorkspaces 形状不对：口信 + 空缺省（不是字符串列表就一条都不信）", async () => {
+test("trustedWorkspaces 形状不对：口信 + 不用它（不是字符串列表就一条都不信）", async () => {
   writeFileSync(settingsPath(), JSON.stringify({ trustedWorkspaces: ["/ok", 42] }));
   const r = await readSettings();
   expect(r.settings).toEqual({});

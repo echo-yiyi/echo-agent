@@ -65,6 +65,8 @@ test("等锁超时：runner 报没跑起来，并且那个副本连同它起的�
   expect(String(error)).toContain("没拿到锁");
   expect(spawned).toHaveLength(1);
   expect(spawned[0]!.cmd).toEqual(expect.arrayContaining(["--serve", "--resume", "s-late"]));
+  // 副本与可执行文件的启动行一样，不让 bun 读当前目录的 .env 与 bunfig.toml
+  expect(spawned[0]!.cmd.slice(0, 3)).toEqual([process.execPath, "--no-env-file", "--config=/dev/null"]);
 
   // 副本死了（不是还在跑、等着之后拿锁）
   const child = spawned[0]!.child;

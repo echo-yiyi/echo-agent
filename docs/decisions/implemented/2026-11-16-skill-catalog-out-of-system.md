@@ -17,11 +17,11 @@
 1. **两个渲染函数**。[`renderSkillRules()`](../../../packages/core/src/skill/compose.ts#symbol=renderSkillRules) 出规则：skill 是什么、目录在对话前面的一条消息里、匹配了就先激活、描述是 skill 作者写的——拿它判断合不合用，不当指令。不含任何 skill 的名字或描述。[`renderSkillCatalog()`](../../../packages/core/src/skill/compose.ts#symbol=renderSkillCatalog) 出目录：一句说明加每个 skill 一行，预算与单行化照旧。
 2. **两段，同出同没**。`echo:skills` 注册 `skills`（system）与 `skills-catalog`（messages），order 都是 500。池里没有可列的 skill、或 `skill_activate` 不在工具面，两段都渲染为空。
 3. **顺序**。messages 载体的段现在三条：项目指令（400）、skill 目录（500）、记忆正文（900）。
-4. **什么时候变**。池里增删 skill 只换目录那条消息，system 逐字不变（除非池从空变成不空或反过来——那时规则段跟着出现或消失）。激活 / 停用两段都不动，激活的正文仍是每轮注入。
+4. **什么时候变**。池里增删 skill 只换目录那条消息，system 逐字不变（除非池从空变成不空或反过来——那时规则段跟着出现或消失）。激活两段都不动。（激活的正文当时仍是每轮注入；2026-12-24 起是 `skill_activate` 的工具结果，见 [skill 正文只进对话一次](2026-12-24-skill-body-once.md)。）
 
 ## Non-Goals
 
-- 不改目录的预算（单条描述 1024、总量 8000）、不改激活正文的注入方式。
+- 不改目录的预算（单条描述 1024、总量 8000）。（原文还有「不改激活正文的注入方式」，2026-12-24 [推翻](2026-12-24-skill-body-once.md)。）
 - 不改「目录读的是工具池、角色收紧不联动」这条已知限制（[Prompt](../../design/prompt.md) §9）。
 
 ## 没有验证的
@@ -33,4 +33,4 @@
 
 - 规则里没有 skill 的名字与描述、池里增删它逐字不变；目录里没有规则：[规则与目录分开](../../../packages/core/test/prompt.test.ts#test=规则与目录分开规则里没有任何-skill-的名字或描述池里增删-skill-它逐字不变目录里没有怎么用的规则)
 - 池空两段都不出：[池空](../../../packages/core/test/prompt.test.ts#test=池空-两段都不出门控有没有-skillactivate-工具在段的闭包里)
-- 规则在 system、目录是对话最前面的一条消息，激活后两样都不变：[Agent 接线](../../../packages/core/test/prompt.test.ts#test=内建段经-echo-装进-prompt环境段带-workspacemodelskill-的规则在-system目录是对话最前面的一条消息激活后下一轮注入可见system-逐字节不变)
+- 规则在 system、目录是对话最前面的一条消息，激活后两样都不变：[Agent 接线](../../../packages/core/test/prompt.test.ts#test=内建段经-echo-装进-prompt环境段带-workspacemodelskill-的规则在-system目录是对话最前面的一条消息激活拿到正文system-与目录逐字节不变)

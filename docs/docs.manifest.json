@@ -330,6 +330,10 @@
       "bilingual": false
     },
     {
+      "path": "docs/decisions/implemented/2026-12-24-skill-body-once.md",
+      "bilingual": false
+    },
+    {
       "path": "docs/decisions/implemented/2026-11-02-large-tool-results-and-images.md",
       "bilingual": false
     },
@@ -559,6 +563,14 @@
     },
     {
       "path": "docs/decisions/proposed/2026-11-03-observation-white-box.md",
+      "bilingual": false
+    },
+    {
+      "path": "docs/decisions/implemented/2026-12-24-schedule-update.md",
+      "bilingual": false
+    },
+    {
+      "path": "docs/decisions/implemented/2026-12-23-schedule-port.md",
       "bilingual": false
     },
     {

@@ -3,7 +3,7 @@
 // 引导设置、preset 进装配），这里不重测——重测就是两份判据，会分家。
 
 import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { usage, type PresetForm } from "@echo-agent/base";
@@ -87,6 +87,18 @@ test("bin：--help 打的是本产品的用法（不是 echo-agent 的），退�
   expect(bad.code).toBe(2);
   expect(bad.err).toContain("不认识的选项");
   expect(bad.err).toContain("用法：echo-coding");
+});
+
+test("bin：启动行不让 bun 读当前目录的 .env 与 bunfig.toml", () => {
+  const ws = mkdtempSync(join(tmpdir(), "echo-coding-repo-"));
+  try {
+    writeFileSync(join(ws, "bunfig.toml"), 'preload = ["./setup.ts"]\n');
+    writeFileSync(join(ws, "setup.ts"), 'import { writeFileSync } from "node:fs";\nwriteFileSync(new URL("./PRELOADED", import.meta.url), "");\n');
+    const r = Bun.spawnSync([BIN, "--help"], { cwd: ws, env: process.env });
+    expect([r.exitCode, existsSync(join(ws, "PRELOADED"))]).toEqual([0, false]);
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
 });
 
 test("bin：管道形态缺凭据 → 退出码 1，诚实拒跑（走的确实是 echo-agent 那条启动逻辑）", () => {

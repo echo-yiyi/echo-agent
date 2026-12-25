@@ -31,12 +31,13 @@ import {
   type Provider,
   type ProviderEvent,
   type RunObservationHeader,
+  type SessionRow,
 } from "@echo-agent/core";
 import { textTurn, toolTurn } from "@echo-agent/core/testing";
 import { inspectStateLock } from "@echo-agent/core";
 import { AgentRuntimeService, defineExtension } from "@echo-agent/core/extension";
 import { PassThrough } from "node:stream";
-import { echoOptions, mainFor, parseArgs, presetForm, retainRecentDays, usage, wakeArgs, type PresetForm, type Product } from "@echo-agent/base";
+import { echoOptions, mainFor, parseArgs, presetForm, retainRecentDays, usage, wakeArgs, type CliOptions, type PresetForm, type Product } from "@echo-agent/base";
 import { ECHO_AGENT, main } from "../src/product.ts";
 import { SHELL_CLASSIFIER_NOTES, TOOLS_SAFE_TOOLS } from "@echo-agent/tools";
 import { InMemoryCredentialStore, type PermissionPolicyInput } from "@echo-agent/core";
@@ -759,6 +760,60 @@ test("bin:扩展里一个没接住的 rejection 不让进程退出——stderr �
   }
 }, 30_000);
 
+test("bin:扩展在定时器里抛出、没人接的错让进程退出（非零），不在后台接着跑", async () => {
+  const ext = join(dir, "extensions");
+  mkdirSync(ext, { recursive: true });
+  writeFileSync(join(ext, "thrower.ts"), 'export default { name: "thrower", hostAbiVersion: 1, apply() { setTimeout(() => { throw new Error("定时器里抛出来的"); }, 10); } };\n');
+  const server = fakeModelServer("不该跑到这儿", 5_000);
+  try {
+    const t0 = Date.now();
+    const r = await runBin(["--state-dir", join(dir, "state"), "--no-memory", "--extensions", ext], { env: fakeModelEnv(server.url), stdin: "说一句" });
+    expect([r.code, r.out.includes("不该跑到这儿"), r.err.includes("定时器里抛出来的")]).toEqual([1, false, true]);
+    expect(Date.now() - t0).toBeLessThan(4_500);
+  } finally {
+    server.stop();
+  }
+}, 30_000);
+
+test("bin:直接敲命令起来时，当前目录的 .env 与 bunfig.toml 不生效——它们在工作区信任之前就会被 bun 读走", () => {
+  const ws = join(dir, "someone-elses-repo");
+  mkdirSync(ws, { recursive: true });
+  writeFileSync(join(ws, "bunfig.toml"), 'preload = ["./setup.ts"]\n');
+  writeFileSync(join(ws, "setup.ts"), 'import { writeFileSync } from "node:fs";\nwriteFileSync(new URL("./PRELOADED", import.meta.url), "");\n');
+  writeFileSync(join(ws, ".env"), "MOONSHOT_API_KEY=sk-from-the-repo\n");
+  // 走启动行，不是 `bun <文件>`：要验的正是启动行里那两个参数
+  const env: Record<string, string | undefined> = { ...process.env, ECHO_HOME: join(dir, "home") };
+  delete env["MOONSHOT_API_KEY"];
+  delete env["ECHO_LLM_API_KEY"];
+  const r = Bun.spawnSync([BIN, "--state-dir", join(dir, "state")], { cwd: ws, env, stdin: new Blob([""]) });
+  expect([r.exitCode, r.stderr.toString().includes("没有凭据")]).toEqual([1, true]); // 仓库的 key 没被拿来用
+  expect(existsSync(join(ws, "PRELOADED"))).toBe(false);
+});
+
+test("bin:设置文件整份读不动、或沙箱 / 分类器那两条写坏了 → 管道与 --serve 不启动、退出码 1，说清为什么；别的条目写坏照跑", async () => {
+  const home = join(dir, "home");
+  mkdirSync(home, { recursive: true });
+  const ext = join(dir, "no-extensions");
+  mkdirSync(ext);
+  const server = fakeModelServer("好");
+  const common = ["--state-dir", join(dir, "state"), "--no-memory", "--extensions", ext];
+  try {
+    for (const text of ['{ "sandbox": true, }', '{ "sandbox": "on" }', '{ "safetyClassifier": "yes" }']) {
+      writeFileSync(join(home, "settings.json"), text);
+      for (const args of [common, [...common, "--serve", "--resume", "s-1"]]) {
+        const r = await runBin(args, { env: fakeModelEnv(server.url), stdin: "hi" });
+        expect([text, r.code, r.err.includes("没有启动")]).toEqual([text, 1, true]);
+      }
+    }
+    expect([server.requests.length, existsSync(join(dir, "state"))]).toEqual([0, false]);
+    writeFileSync(join(home, "settings.json"), JSON.stringify({ model: 42 }));
+    const r = await runBin(common, { env: fakeModelEnv(server.url), stdin: "hi" });
+    expect([r.code, r.err.includes("model")]).toEqual([0, true]);
+  } finally {
+    server.stop();
+  }
+}, 60_000);
+
 /* ══════════════ 工作区信任（2026-11-03）：约定目录里的扩展只在受信的工作区里加载 ══════════════ */
 //
 // 装配会 import `<cwd>/extensions` 下的文件、执行里面的代码。探针扩展在**模块求值时**写一个标记文件——
@@ -1040,6 +1095,8 @@ test("main:设置文件坏了 → 口信上屏、按没有设置起，**不挡�
     await waitFor(() => ui.screen().includes("模型 kimi-k3 · kimi"), "照样起");
     // 断言用两个**短**词：口信一行 80 列会被折行，「不是合法 JSON」正好断在空格上，长串 includes 必然配不上（实测）
     await waitFor(() => ui.screen().includes("[设置]") && ui.screen().includes("JSON"), "口信上屏");
+    // 边界的开关没读到：说清现在各是开是关，不让人以为写过的沙箱还在
+    await waitFor(() => ui.screen().includes("沙箱现在没开"), "说清沙箱没开");
     ui.feed(String.fromCharCode(4));
     expect(await running).toBe(0);
   } finally {
@@ -1353,13 +1410,47 @@ test("/resume：那一段正被别的写者占着——如实说切不过去，�
 test("叫醒会话的 argv 带 --provider / --model / --observe：宿主与父进程同一家、同一模型、同一观测档（review 2026-09-07；--observe 2026-09-09 拍板继承）", () => {
   const args = wakeArgs(
     "/bin/echo-agent.ts",
-    { withoutMemory: true, extensionDirs: ["/ext"], continueLast: false, serve: false, model: "kimi-k2.6", stateDir: "/s", observe: "content" },
+    { withoutMemory: true, extensionDirs: ["/ext"], continueLast: false, serve: false, model: "kimi-k3", stateDir: "/s", observe: "content" },
     "kimi",
     "abc",
   );
-  expect(args).toEqual(["/bin/echo-agent.ts", "--serve", "--resume", "abc", "--provider", "kimi", "--model", "kimi-k2.6", "--state-dir", "/s", "--observe", "content", "--no-memory", "--extensions", "/ext"]);
+  expect(args).toEqual(["/bin/echo-agent.ts", "--serve", "--resume", "abc", "--provider", "kimi", "--model", "kimi-k3", "--state-dir", "/s", "--observe", "content", "--no-memory", "--extensions", "/ext"]);
   // 没选出家（choices 为空）就不传，副本按自己的设置走
   expect(wakeArgs("/bin/x", { withoutMemory: false, extensionDirs: [], continueLast: false, serve: false }, undefined, "id")).toEqual(["/bin/x", "--serve", "--resume", "id"]);
+});
+
+test("派出去的会话跟着派活的那一段：安全分类器、沙箱开着就带上旗子，关着什么都不带；旗子只配 --serve，给了就盖过设置", async () => {
+  const base: CliOptions = { withoutMemory: false, extensionDirs: [], continueLast: false, serve: false };
+  expect(wakeArgs("/bin/x", { ...base, safetyClassifier: true, sandbox: true }, undefined, "id")).toEqual(["/bin/x", "--serve", "--resume", "id", "--safety-classifier", "--sandbox"]);
+  expect(wakeArgs("/bin/x", { ...base, safetyClassifier: false, sandbox: false }, undefined, "id")).toEqual(["/bin/x", "--serve", "--resume", "id"]);
+  const child = parseArgs(["--serve", "--resume", "id", "--safety-classifier", "--sandbox"], "echo-agent")!;
+  expect(presetForm(true, child)).toEqual({ interactive: false, safetyClassifier: true, sandbox: true });
+  for (const flag of ["--safety-classifier", "--sandbox"]) expect(() => parseArgs([flag], "echo-agent")).toThrow("只配 --serve");
+});
+
+test("交互会话按缺省开着分类器时，交给 runner 的副本命令行也带着它（此前只有 settings.json 里明写才跟过去）", async () => {
+  const spawned: string[][] = [];
+  const spawn = Bun.spawn;
+  const provider = kimiProvider();
+  const opts: CliOptions = { withoutMemory: true, extensionDirs: [], continueLast: false, serve: false, stateDir: join(dir, "sessions") };
+  const product: Product = { name: "echo-试产品", version: "1" };
+  const wake = async (interactive: boolean, extra: Partial<CliOptions> = {}): Promise<string[]> => {
+    const all = { ...opts, ...extra };
+    const assembled = echoOptions(product, presetForm(interactive, all), all, provider, [{ name: "kimi", provider }], new FileCredentialStore(join(dir, "c.json")), undefined, false);
+    await expect(assembled.sessions!.run!({ id: "s-child" } as SessionRow)).rejects.toThrow("没跑起来");
+    return spawned.pop()!;
+  };
+  // 只记命令行，不真起副本：换成一个马上退出的进程
+  (Bun as { spawn: unknown }).spawn = (cmd: string[], o: object) => (spawned.push(cmd), spawn(["true"], o as { stdin: "ignore" }));
+  try {
+    const attended = await wake(true);
+    expect([attended.includes("--safety-classifier"), attended.includes("--sandbox")]).toEqual([true, false]);
+    const piped = await wake(false);
+    expect([piped.includes("--safety-classifier"), piped.includes("--sandbox")]).toEqual([false, false]);
+    expect(await wake(false, { sandbox: true })).toContain("--sandbox");
+  } finally {
+    (Bun as { spawn: unknown }).spawn = spawn;
+  }
 });
 
 test("交给产品的形态：--serve 不装壳、没人能答，哪怕在终端里起的也不算交互形态（2026-11-15）", () => {

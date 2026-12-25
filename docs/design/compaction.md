@@ -53,7 +53,7 @@ type CompactionState = { spans: readonly CompactionSpan[]; clearedBefore: number
 | `snapBack` / `snapForward` | 从一个下标向前 / 向后找切点 |
 | `normalizeCompaction(messages, state)` | 阶段产出 → 可用状态：越界截断、空段丢弃、排序、边界吸到合法切点；**重叠抛**（记成该阶段的失败） |
 | `assertCompactionFits(messages, state)` | 恢复期的**严格**验形：不吸附、不修，不成立就是坏档判红 |
-| `projectRange` / `buildWorkingMessages` | 状态 × transcript → 送模消息；段 → 一条 `user`/`harness`；清掉的 toolResult → 占位副本；其余**同一个对象** |
+| `projectRange` / `buildWorkingMessages` | 状态 × transcript → 送模消息；段 → 一条 `user`/`harness`；清掉的 toolResult → 占位副本；折掉的 skill 正文紧跟最后一段重新附上（[决策](../decisions/implemented/2026-12-24-skill-body-once.md)）；其余**同一个对象** |
 | `measureContext` | 当前上下文估算：有 usage 基准就「基准 + 基准之后的字符估」，没有就「system + 整个视图的字符估」 |
 
 `runTurn()` 第一步就是 `buildWorkingMessages(context.messages, context.compaction)`，之后再拼每轮注入、过 `transformContext` 与 `contextBeforeBuild`，见 [`runTurn()`](../../packages/core/src/loop/run-turn.ts#symbol=runTurn)。压缩之后模型看到的结构固定是：
@@ -61,9 +61,11 @@ type CompactionState = { spans: readonly CompactionSpan[]; clearedBefore: number
 ```text
 system                       不变，每 run 装配一次，不含摘要
 [user · harness]             每个 span 一条：summary 原文；null 时 "[Messages #a–#b were omitted to save context.]"
-[原文尾巴]                   下标 < clearedBefore 的 toolResult 正文换成
+[environment · skill]        紧跟最后一段：被折掉的 skill 正文重新附上（最近的优先，每份 5 000、合计 25 000 token）；
+                             没有折掉 skill、或最后一段是应急省略，就没有这条
+[原文尾巴]                   下标 < clearedBefore 的 toolResult（skill 正文除外）正文换成
                              "[Tool result cleared to save context: N characters omitted (message #k, tool call "id").]"
-[turn injections]            激活 skill 正文、任务清单：本来就每轮重注入，压缩自动不丢
+[turn injections]            任务清单：本来就每轮重注入，压缩自动不丢
 ```
 
 ## 4. 流水线

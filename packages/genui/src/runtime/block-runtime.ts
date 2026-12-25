@@ -37,13 +37,13 @@ export interface UiToolCall {
 
 /** 沙箱唯一的出口在宿主一侧的实现（设计 §7）。每一项放不放由渲染端决定。 */
 export interface UiHostHandlers {
-  /** 开一轮：以用户身份发一条消息。只在用户点击里调得到，一次点击最多一条。 */
+  /** 开一轮：以用户身份发一条消息。只在用户操作触发的代码里调得到，一次操作最多一条。 */
   send(text: string, blockId: string): void;
   /** 只进上下文：宿主按块 id 攒着，同一块只留最新一份。 */
   note(data: unknown, blockId: string): void;
   /** 渲染端登记的能力；不提供时所有 `ui.call()` 都被拒绝。 */
   call?(capability: string, input: unknown, blockId: string): Promise<unknown>;
-  /** 已经检查过只接受 https。渲染端先显示目标域名再打开。 */
+  /** 已经检查过只接受 https、而且是用户操作触发的。渲染端先显示目标域名再打开。 */
   openUrl?(url: string, blockId: string): void;
   /** 本会话里某次工具调用的结果；没有这次调用时返回 null。 */
   toolResult?(toolCallId: string): { readonly content: string; readonly structured?: unknown } | null;
@@ -302,32 +302,40 @@ export function createBlockRuntime(options: CreateBlockRuntimeOptions): UiBlockR
   const ensureIsolate = (): UiIsolate => {
     if (isolate !== null) return isolate;
     const iso = engine.createIsolate(limits);
-    iso.expose("__host_send", (text) => {
-      if (gesture === null) return void reportProblem("ui.send can only be called from a user action such as onPress; nothing was sent.");
-      if (gesture.sent) return void reportProblem("ui.send can send one message per user action; the second one was not sent.");
-      gesture.sent = true;
+    /**
+     * 这次调用算哪一次用户操作。`rendering` 由沙箱一侧报上来：画界面时跑到的不算，哪怕这次重画是用户操作引起的——
+     * `onPress={ui.send("…")}` 少写一个箭头就是这种，不拦的话每画一次发一条。
+     */
+    const gestureOf = (rendering: unknown): Gesture | null => (rendering === true ? null : gesture);
+    // 以用户身份发话、打开链接都要用户真的操作过：界面块一显示就能发的话，会话里就分不出哪句是用户说的
+    iso.expose("__host_send", (text, rendering) => {
+      const by = gestureOf(rendering);
+      if (by === null) return void reportProblem("ui.send can only be called from a user action such as onPress; nothing was sent.");
+      if (by.sent) return void reportProblem("ui.send can send one message per user action; the second one was not sent.");
+      by.sent = true;
       deferred.push(() => host.send(String(text), blockId));
     });
     iso.expose("__host_note", (data) => {
       deferred.push(() => host.note(data, blockId));
     });
-    iso.expose("__host_openUrl", (url) => {
+    iso.expose("__host_openUrl", (url, rendering) => {
       const u = String(url);
       if (!HTTPS_URL.test(u)) return;
-      if (gesture === null) return void reportProblem("ui.openUrl can only be called from a user action such as onPress; nothing was opened.");
+      if (gestureOf(rendering) === null) return void reportProblem("ui.openUrl can only be called from a user action such as onPress; nothing was opened.");
       deferred.push(() => host.openUrl?.(u, blockId));
     });
     iso.expose("__host_toolResult", (id) => host.toolResult?.(String(id)) ?? null);
-    iso.expose("__host_call", (id, name, input) => {
+    iso.expose("__host_call", (id, name, input, rendering) => {
       const callId = Number(id);
+      const by = gestureOf(rendering);
+      if (by !== null) callGestures.set(callId, by);
       const capName = String(name);
-      if (gesture !== null) callGestures.set(callId, gesture);
       const spec = catalog?.capabilities?.[capName];
       const reject = (message: string) => deferred.push(() => settle(callId, false, message));
       if (spec === undefined) return void reject(`Unknown capability ${capName}.`);
       const problem = checkSchema(input, spec.input, "input");
       if (problem !== null) return void reject(`${capName}: ${problem}.`);
-      if (spec.requiresGesture && gesture === null) return void reject(`${capName} can only be called from a user action such as onPress.`);
+      if (spec.requiresGesture && by === null) return void reject(`${capName} can only be called from a user action such as onPress.`);
       if (host.call === undefined) return void reject(`${capName} is not available here.`);
       const call = host.call.bind(host);
       deferred.push(() => settleWith(callId, call(capName, input, blockId)));

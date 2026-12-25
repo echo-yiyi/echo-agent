@@ -1,4 +1,5 @@
 // 从进程外往一段会话的 inbox 投递（2026-11-16，docs/decisions/implemented/2026-11-16-session-ingress.md）。
+// 2026-12-23：会话放在自定义存储里的也能投（`store`），外部调度系统到点就是经这里投回来的。
 //
 // 场景：agent 常驻在一个容器里（`--serve` 或产品自己的壳），同一个容器里的别的进程（运维后台、脚本、cron）要它做事。
 // 协议与进程内的投递口是同一份（`DurableIngressPort`，`inbox/ingress.ts`）：`accepted` = 那条 record 已经落盘；
@@ -17,18 +18,25 @@ import { pendingRecordWithKey, writeInboxRecord } from "../inbox/foreign.ts";
 import { canonicalizeMessage, createRecordIdSource } from "../inbox/records.ts";
 import type { AgentMessage } from "../messages.ts";
 import { FileDir } from "../storage/file-dir.ts";
-import { readSessionInfo } from "./service.ts";
+import type { StorageDir } from "../storage/types.ts";
+import { assertSafeSessionId, readOwnSessionInfo, readSessionInfo } from "./service.ts";
+import type { SessionInfo } from "./types.ts";
 
 /** `openSessionIngress()` 的参数。 */
 export type SessionIngressOptions = Readonly<{
   /** 全部会话目录的上一层。缺省 `resolveSessionsRoot()`（`$ECHO_HOME/sessions`，再退到 `~/.echo/sessions`）。 */
   sessionsRoot?: string;
+  /**
+   * 这段会话自己的存储，与传给 `createEcho({ store })` 的是同一个（2026-12-23）。会话不在本地目录里时给它；
+   * 与 `sessionsRoot` 只能给一个。由调用方持有，这里不关它。
+   */
+  store?: StorageDir;
   /** 投给哪一段。 */
   sessionId: string;
 }>;
 
 /**
- * 打开一段会话的投递口，给**进程外**的调用方用（同一台机器、能读写那段会话的目录）。
+ * 打开一段会话的投递口，给**进程外**的调用方用：能读写那段会话的本地目录，或手上有它的 `store`。
  *
  * 打开时核对那段会话存在且没关，不满足就抛（地址写错是调用方的错，不是一次投递的失败）。
  * 之后每次 `deliverDurable()` 不抛，结果走 `DurableDeliveryResult`：
@@ -39,12 +47,12 @@ export type SessionIngressOptions = Readonly<{
  * 投进去的那条什么时候处理：会话活着就在它空下来时（扫盘每秒一次），没活着就在它下次起来时。
  */
 export async function openSessionIngress(opts: SessionIngressOptions): Promise<DurableIngressPort> {
-  const sessionsRoot = opts.sessionsRoot ?? resolveSessionsRoot();
-  const sessionId = opts.sessionId;
-  const store = new FileDir(resolveStateDir({ sessionsRoot, sessionId })); // 顺带验 sessionId 是安全的路径段
-  const root = new FileDir(sessionsRoot);
-  const info = await readSessionInfo(root, sessionId);
-  if (info === null) throw new Error(`没有会话 ${sessionId}（${sessionsRoot} 下找不到它）`);
+  const { sessionId } = opts;
+  assertSafeSessionId(sessionId);
+  if (opts.store !== undefined && opts.sessionsRoot !== undefined) throw new Error("store 与 sessionsRoot 只能给一个：一个是这段会话自己的存储，一个是本地会话目录的上一层");
+  const { store, readInfo, where } = opts.store !== undefined ? customStore(opts.store, sessionId) : localStore(opts.sessionsRoot ?? resolveSessionsRoot(), sessionId);
+  const info = await readInfo();
+  if (info === null) throw new Error(`没有会话 ${sessionId}（${where}找不到它）`);
   if (info.status !== "active") throw new Error(`会话 ${sessionId} 已经关了`);
   // 这个投递口的发号器：同一个口子连着投的几条，收方按投的顺序处理
   const newRecordId = createRecordIdSource();
@@ -60,7 +68,7 @@ export async function openSessionIngress(opts: SessionIngressOptions): Promise<D
         return { kind: "rejected", reason: "invalid-request", errorDigest: "message-shape" };
       }
       try {
-        const now = await readSessionInfo(root, sessionId);
+        const now = await readInfo();
         if (now === null || now.status !== "active") return { kind: "rejected", reason: "runtime-disposed", errorDigest: now === null ? "session-missing" : "session-closed" };
         const existing = await pendingRecordWithKey(store, dedupeKey);
         if (existing !== null) return { kind: "accepted", recordId: existing, dedupeKey, deduplicated: true };
@@ -72,4 +80,15 @@ export async function openSessionIngress(opts: SessionIngressOptions): Promise<D
       }
     },
   };
+}
+
+type Target = { store: StorageDir; readInfo: () => Promise<SessionInfo | null>; where: string };
+
+function localStore(sessionsRoot: string, sessionId: string): Target {
+  const root = new FileDir(sessionsRoot);
+  return { store: new FileDir(resolveStateDir({ sessionsRoot, sessionId })), readInfo: () => readSessionInfo(root, sessionId), where: `${sessionsRoot} 下` };
+}
+
+function customStore(store: StorageDir, sessionId: string): Target {
+  return { store, readInfo: () => readOwnSessionInfo(store, sessionId), where: "给的 store 里" };
 }

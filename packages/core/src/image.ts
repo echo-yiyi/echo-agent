@@ -89,7 +89,8 @@ export type ImageFromBytes =
 
 /**
  * 字节 → `ImageBlock`。认不出 → `not_image`；超过 `MAX_IMAGE_BYTES` 或长边超过 `MAX_IMAGE_EDGE` → `too_large`
- * （带上认出的尺寸，调用方缩放后再交回来）。所有产生图片的入口（读文件、贴图、工具返回）都走它。
+ * （带上认出的尺寸，调用方缩放后再交回来）。所有产生图片的入口（读文件、贴图、工具返回）都走它；
+ * 工具返回的那一道在入账前（`usableToolImages`），工具来自扩展与 MCP，自己守没守不作数。
  */
 export function imageFromBytes(bytes: Uint8Array): ImageFromBytes {
   const info = sniffImage(bytes);
@@ -105,6 +106,25 @@ export function imageFromBytes(bytes: Uint8Array): ImageFromBytes {
     };
   }
   return { ok: true, info, bytes: bytes.length, image: { type: "image", mimeType: info.mimeType, data: Buffer.from(bytes).toString("base64") } };
+}
+
+/**
+ * 工具结果里的图片，入账前过一遍：能用的留下（格式以文件头为准，不信声明的 `mimeType`），不能用的——认不出、
+ * 太大、形状不对——换成一句给模型看的话。进了对话记录的图之后每次请求都带着，一张各家接口不收的图会让
+ * 这段会话从此每次都被拒，压缩也未必清得掉它。
+ */
+export function usableToolImages(images: readonly unknown[]): { readonly images: ImageBlock[]; readonly dropped: string[] } {
+  const usable: ImageBlock[] = [];
+  const dropped: string[] = [];
+  images.forEach((raw, i) => {
+    const b = raw as { data?: unknown; mimeType?: unknown } | null | undefined;
+    const which = `image ${i + 1}${typeof b?.mimeType === "string" ? ` (${b.mimeType.slice(0, 60)})` : ""}`;
+    if (typeof b?.data !== "string") return void dropped.push(`[${which} returned by this tool was not kept: it has no base64 data]`);
+    const checked = imageFromBytes(Buffer.from(b.data, "base64"));
+    if (checked.ok) usable.push(checked.image);
+    else dropped.push(`[${which} returned by this tool was not kept: ${checked.message}]`);
+  });
+  return { images: usable, dropped };
 }
 
 /** 估算时读尺寸要解 base64：同一个块只解一次。 */

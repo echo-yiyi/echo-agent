@@ -17,6 +17,7 @@ import { createProvider } from "../src/provider/models.ts";
 import { createProviderStreams } from "../src/provider/dialect.ts";
 import { kimiProvider, deepseekProvider } from "../src/provider/openai.ts";
 import { createTasks } from "../src/task/harness.ts";
+import { createAgentSchedule } from "../src/schedule/harness.ts";
 import { InMemoryDir } from "../src/storage/in-memory-dir.ts";
 import { InMemoryStateLock } from "../src/storage/lock.ts";
 import { HookRuntime } from "../src/hooks/runtime.ts";
@@ -80,7 +81,7 @@ test("零模型 → fail-loud", () => {
 });
 
 test("官方两个 provider 都声明了 defaultModelId —— 否则一行启动对它们不成立", () => {
-  // 实测过：kimi 有 kimi-k3 / kimi-k2.7-code / …，deepseek 有 flash / v4-pro，
+  // 实测过：kimi 有 kimi-k3 / kimi-k3.1-pro / …，deepseek 有 flash / v4-pro，
   // 都不止一个。不声明缺省的话 `createAgent({ provider })` 会走到 D17-4 判红。
   const kimi = kimiProvider();
   const ds = deepseekProvider();
@@ -482,8 +483,11 @@ test("本函数装配的件不许从 `agent` 透传口再塞一次——**判据
   check({ ...base, agent: { streamFunction: sf, memory: undefined as never } });
   // @ts-expect-error taskStore 同上
   check({ ...base, agent: { streamFunction: sf, taskStore: undefined as never } });
-  // @ts-expect-error schedule 同上（实测：传进去的不是返回的那个实例）
-  check({ ...base, agent: { streamFunction: sf, schedule: undefined as never } });
+  // `schedule` 收的是外部调度系统的端口（2026-12-23），不是进程内那套的实例；内部的字段名也不收
+  // @ts-expect-error 进程内那套由 createAgent 按状态根装配
+  check({ ...base, agent: { streamFunction: sf, schedule: createAgentSchedule(new InMemoryDir()) } });
+  // @ts-expect-error schedulePort 是 `Agent` 内部的名字，写了会被盖掉
+  check({ ...base, agent: { streamFunction: sf, schedulePort: undefined as never } });
   // @ts-expect-error inboxStore 同上
   check({ ...base, agent: { streamFunction: sf, inboxStore: undefined as never } });
   // @ts-expect-error skillStore 同上（本函数给的是状态根 skills/ 的视图；要自己的存法走 new Agent）

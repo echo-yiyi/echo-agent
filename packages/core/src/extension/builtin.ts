@@ -26,7 +26,7 @@ import type { AgentTool } from "../tools/types.ts";
 import type { ToolMap, ToolRestrictions } from "../tools/harness.ts";
 import type { AgentInboxPort } from "../inbox/watch.ts";
 import type { HookRuntime } from "../hooks/runtime.ts";
-import type { ActiveSkillMap, SkillMap } from "../skill/harness.ts";
+import type { SkillMap } from "../skill/harness.ts";
 import type { AgentBackground } from "../background/types.ts";
 import { defineExtension, type ExtensionDefinition } from "./abi.ts";
 import { ExtensionHost, type ExtensionEntry } from "./host.ts";
@@ -388,7 +388,6 @@ export type BuiltinMountable = RuntimeSource & {
   watchInbox: AgentInboxPort["watch"];
   readonly hooks: HookRuntime;
   readonly skills: SkillMap;
-  readonly activeSkills: ActiveSkillMap;
   /**
    * 后台队列。**默认 Host 要把它作为 Service 提供出去**，否则消费它的扩展装不上
    * （2026-08-31 review 四轮 P1：`echo:shell` 改成 `required: true` 之后，低层路径
@@ -443,7 +442,7 @@ export async function mountBuiltinTools(
       // agent 级选项（2026-09-09）：扩展经 `AgentPolicies` 声明权限 / 预算 / 提问策略
       policies: agent.policySlots,
       hooks: agent.hooks,
-      skills: { pool: agent.skills, active: agent.activeSkills },
+      skills: agent.skills,
       // **能力端口也要给**：少了它，`inject` 后台队列的扩展在这条低层路径上装不上
       background: agent.background,
       prompt: { sections: agent.promptSections, variables: agent.promptVariables },
