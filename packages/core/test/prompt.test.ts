@@ -374,26 +374,6 @@ describe("Agent 接线", () => {
     expect(agent.messages.find((m) => m.role === "toolResult")).toMatchObject({ toolName: "skill_activate", metadata: { skill: "h5" } });
   });
 
-  test("任务清单每轮注入:空清单不占位、建完下一轮就可见、不打 system 缓存、不进 transcript", async () => {
-    const { spy, seen } = spying([
-      toolTurn("t1", "TaskCreate", { tasks: [{ title: "把 M6 做完" }, { title: "已经做完的", status: "done" }] }),
-      textTurn("建好了"),
-    ]);
-    const agent = new Agent({ model: FAKE_MODEL, streamFunction: spy });
-    await mountBuiltinTools(agent);
-
-    await agent.prompt("规划一下");
-
-    expect(JSON.stringify(seen[0]?.messages)).not.toContain("# Task list");
-    const injected = JSON.stringify(seen[1]?.messages.at(-1));
-    expect(injected, "建完的任务没进下一轮的 context").toContain("# Task list");
-    expect(injected).toContain("把 M6 做完");
-    expect(injected, "done 的任务也被喂进去了").not.toContain("已经做完的");
-    expect(seen[1]?.systemPrompt).toBe(seen[0]?.systemPrompt ?? "");
-    expect(seen[1]?.systemPrompt ?? "", "清单跑到 system 里去了").not.toContain("# Task list");
-    expect(JSON.stringify(agent.messages)).not.toContain("# Task list");
-  });
-
   test("产品加段:md 导入的 identity 段经 registry 进 system 且在最前;tool pack 带的习惯段在环境段之前", async () => {
     const { spy, seen } = spying([textTurn("好")]);
     const agent = new Agent({ model: FAKE_MODEL, streamFunction: spy });
@@ -503,24 +483,5 @@ describe("送模前", () => {
     expect(seen, "block 之后模型仍被调用").toHaveLength(0);
     expect(agent.messages.map((m) => m.role)).toEqual(["user"]); // 没有合成的 assistant 消息
     expect(agent.status).toBe("idle");
-  });
-
-  test("注入的工具门控读本轮冻结的菜单：turn_start 里才注册的 TaskList，本轮菜单与清单都没有、下一轮一起出现", async () => {
-    const { spy, seen } = spying([toolTurn("t1", "TaskList", {}), textTurn("ok")]);
-    const agent = new Agent({ model: FAKE_MODEL, streamFunction: spy, tasks: [{ title: "把 M6 做完" }] });
-    let registered = false;
-    agent.subscribe((e) => {
-      if (e.type === "turn_start" && !registered) {
-        registered = true;
-        registerTool(agent.tools, fakeTool("TaskList"));
-      }
-    });
-    await agent.prompt("go");
-    // 第 1 轮：工作集在 turn_start 之前就冻了 → 菜单里没有 TaskList → 清单也不许注入（否则要模型用它点不到的工具）
-    expect(seen[0]?.tools.map((t) => t.name)).toEqual([]);
-    expect(JSON.stringify(seen[0]?.messages)).not.toContain("# Task list");
-    // 第 2 轮：菜单里有了，清单跟着出现——两者永远是同一份快照
-    expect(seen[1]?.tools.map((t) => t.name)).toEqual(["TaskList"]);
-    expect(JSON.stringify(seen[1]?.messages.at(-1))).toContain("# Task list");
   });
 });

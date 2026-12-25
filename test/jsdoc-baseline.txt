@@ -115,7 +115,6 @@ src/task/harness.ts#getTask
 src/task/harness.ts#linkTasks
 src/task/harness.ts#unlinkTasks
 src/task/tools.ts#makeTaskTools
-src/task/tools.ts#renderList
 src/task/types.ts#TaskCreateResult
 src/task/types.ts#TaskFilter
 src/task/types.ts#TaskGraph

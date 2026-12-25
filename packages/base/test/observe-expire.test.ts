@@ -5,7 +5,7 @@ import { test, expect, describe, afterEach } from "bun:test";
 import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expireObservations } from "@echo-agent/core";
+import { expireObservations, type ObservationExpiryRule } from "@echo-agent/core";
 import { expireSessionObservations, retainRecentDays } from "../src/observe/expire.ts";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -106,6 +106,26 @@ describe("expireSessionObservations：扫会话根下每一段", () => {
     await expireSessionObservations({ sessionsRoot: root, rule: retainRecentDays(30), now: NOW });
     expect(existsSync(oldGood)).toBe(false); // 坏的那段没挡住好的那段
     expect(existsSync(join(broken, "r-x.json"))).toBe(true); // 坏的原样留着给人看
+  });
+
+  test("建得比保留线还晚的会话整段跳过，只读一份 meta；meta 没有或坏了、规则没说只删多老的，照样扫（2026-12-25）", async () => {
+    const root = sessionsRoot();
+    const meta = (id: string, createdAt: number) =>
+      writeFileSync(join(root, id, "meta.json"), JSON.stringify({ id, name: "n", workspace: "/w", product: "p", agent: { definition: { product: "p" } }, main: true, status: "active", createdAt, updatedAt: createdAt, messageCount: 1 }));
+    // 判据：里面放一条超期的 run（真实里不会有）。跳过 = 它还在；扫了 = 它被删
+    const young = writeRun(root, "s-young", "r", NOW - 90 * DAY);
+    meta("s-young", NOW - 5 * DAY);
+    const old = writeRun(root, "s-old", "r", NOW - 90 * DAY);
+    meta("s-old", NOW - 90 * DAY);
+    const noMeta = writeRun(root, "s-no-meta", "r", NOW - 90 * DAY);
+    const badMeta = writeRun(root, "s-bad-meta", "r", NOW - 90 * DAY);
+    writeFileSync(join(root, "s-bad-meta", "meta.json"), "{ 不是 JSON");
+    await expireSessionObservations({ sessionsRoot: root, rule: retainRecentDays(30), now: NOW });
+    expect([young, old, noMeta, badMeta].map((f) => existsSync(f))).toEqual([true, false, false, false]);
+    // 产品自己写的规则没说这句话：不猜，全扫
+    const custom: ObservationExpiryRule = (runs) => ({ runs: runs.map((r) => r.runId) });
+    await expireSessionObservations({ sessionsRoot: root, rule: custom, now: NOW });
+    expect(existsSync(young)).toBe(false);
   });
 
   test("会话根不存在：什么都不做，不抛", async () => {

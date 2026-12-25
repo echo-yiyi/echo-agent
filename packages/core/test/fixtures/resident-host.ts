@@ -30,7 +30,7 @@ import type { MemoryDir } from "../../src/memory/types.ts";
 import { InboxStore } from "../../src/inbox/store.ts";
 import { FileDir } from "../../src/storage/file-dir.ts";
 import type { Model, Provider } from "../../src/provider/types.ts";
-import type { Context, ContentBlock } from "../../src/messages.ts";
+import type { Context } from "../../src/messages.ts";
 import type { ProviderEvent } from "../../src/events.ts";
 
 /** 模型每次看见的东西——第 9 条要验的就是它。 */
@@ -128,7 +128,12 @@ function scriptedProvider(turns: ProviderEvent[][]): Provider {
 function textsOf(content: unknown): string[] {
   if (typeof content === "string") return [content];
   if (!Array.isArray(content)) return [];
-  return (content as ContentBlock[]).flatMap((b) => (b.type === "text" ? [b.text] : []));
+  return content.flatMap((b: { type?: string; text?: string; content?: unknown }) => {
+    if (b.type === "text") return [b.text ?? ""];
+    // 工具结果也是模型看得到的：跨进程回来的任务清单、激活过的 skill 正文都在这里
+    if (b.type === "tool_result") return textsOf(b.content);
+    return [];
+  });
 }
 
 function text(t: string): ProviderEvent[] {

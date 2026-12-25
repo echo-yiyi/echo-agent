@@ -80,7 +80,7 @@ type ToolBase<TParams, TMeta> = {
    * 没有人点也能由宿主调用（2026-12-22 用户拍板，缺省 undefined = 不能）。与上面几条同一条规矩：状态住在工具身上。
    * 说的是 `AgentRuntime.callTool()` 那条路：界面定时重查数据、一画出来就取数时没有用户动作，这种调用只收标了 true 的工具；
    * 没标的必须由用户的一次点击引起。**只给只读的查询标**：调用它不改任何东西，多调几次与调一次一样。
-   * 与 `concurrent` 是两件事——能并行的不一定只读（`subagent`），只读的也可能因为出网而不并行（`web_search`）。
+   * 与 `concurrent` 是两件事——能并行的不一定只读（`subagent`），标了这个也不等于能并行。
    */
   readonly refreshable?: boolean;
   /**

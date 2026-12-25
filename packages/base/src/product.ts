@@ -13,7 +13,8 @@
 // 形态列在 `extensions` 里——没有 `systemPrompt` 字符串这条路了。workspace 不再经 preset：
 // 它是 session 级事实，`mainFor()` 直接交给 `createEcho({ workspace })`。
 
-import type { CreateEchoOptions, CredentialStore, ObservationExpiryRule, SafetyClassifierOptions } from "@echo-agent/core";
+import type { CreateEchoOptions, CredentialStore, SafetyClassifierOptions } from "@echo-agent/core";
+import type { SessionExpiryRule } from "./observe/expire.ts";
 
 /** 装配前已经定了的形态。产品层据此决定「谁答权限询问」之类；工作目录不在这里（见文件头）。 */
 export type PresetForm = Readonly<{
@@ -79,6 +80,7 @@ export type Product = Readonly<{
    * 不取锁、不问写入端，别的会话正跑着也照样能清。
    *
    * 为什么按会话根扫而不是只扫这一段：缺省每次启动都新建一段，新目录里没有旧 run。
+   * 规则带 `onlyOlderThanMs`（`retainRecentDays` 带着）时，建得比它还晚的会话整段跳过。
    */
-  observationExpiry?: ObservationExpiryRule;
+  observationExpiry?: SessionExpiryRule;
 }>;

@@ -415,7 +415,7 @@ async function agentWithBuiltins(
 async function menuOverhead(): Promise<number> {
   const probe = new Agent({ model: FAKE_MODEL, streamFunction: scriptedStreamFn([]), tools: [echoTool()] });
   await mountBuiltinTools(probe);
-  return fixedOverhead(visibleTools(probe.tools, new Set()), []);
+  return fixedOverhead(visibleTools(probe.tools, new Set()));
 }
 
 /** 从盘上把那一段读回来——测试要验的是「落盘了什么」，所以每次新开一个 Service。 */
@@ -663,7 +663,7 @@ test("校准比：ASCII 与中文同一段对话、同一份 usage，压缩跑�
   expect(cjk).toEqual(ascii);
 });
 
-test("校准比不把固定开销当乘数：usage 里的工具 schema / 每轮注入单独算，会话早期读几个大文件不会在真实占用约 1/3 窗口时就触发压缩", async () => {
+test("校准比不把固定开销当乘数：usage 里的工具 schema 单独算，会话早期读几个大文件不会在真实占用约 1/3 窗口时就触发压缩", async () => {
   const FILE = "const x = 1; // some code line here\n".repeat(1400); // ≈ 12 600 token（英文代码，chars/4 是准的）
   const read: ModelTool = { kind: "model", name: "read", label: "read", description: "read", concurrent: true, maxInlineTokens: Infinity, parameters: { type: "object", properties: {} }, execute: async () => toolOk(FILE) };
   // 几件 schema 很大的工具：固定开销是 system 的好几倍（coding 产品实测工具定义约 3.8k token、system 约 1.35k）

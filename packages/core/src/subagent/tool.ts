@@ -4,19 +4,21 @@
 //
 // 两种模式（2026-09-14 用户拍板）：
 //   · fresh —— 空白上下文，prompt / system / 工具集全由模型给；子看不到这场对话。
-//   · fork  —— 继承父此刻的 system、working context（压缩后的视图，截到父最后一条 assistant 之前）与可委派的工具集，
-//              任务追加成一条 user 消息。「顺着现在这摊去干个支线」不必把背景重写进 prompt。
+//   · fork  —— 继承父此刻的 system、working context（压缩后的视图，截到父最后一条 assistant 之前）与工具菜单，
+//              任务追加成一条 user 消息。「顺着现在这摊去干个支线」不必把背景重写进 prompt。整份请求以父的请求开头、
+//              逐字相同，厂商的前缀缓存接着用——菜单上多一件、少一件都会让父的整段对话重付一次。
 // 前台 = 嵌在父 run 的这次工具执行里跑到完；后台 = 后台队列上 kind "subagent" 的任务，回执与收尾都投 inbox。
 //
-// 回执（2026-09-14 用户拍板）：子循环的菜单上多一件 `report`，父没有它。**不停循环、允许多次提交**——每条回执带四档封闭
-// status，最后一条的 status 就是这次委派的终态；没交过回执才退回「末条正文」并标 `reported: false`。
+// 回执（2026-09-14 用户拍板；2026-12-25 起只给 fresh）：fresh 的菜单上多一件 `report`，父没有它。**不停循环、允许多次提交**
+// ——每条回执带四档封闭 status，最后一条的 status 就是这次委派的终态；没交过回执才退回「末条正文」并标 `reported: false`。
+// fork 没有 `report`（它会破掉上面那条「菜单与父逐项相同」），结果就是末条正文。
 // 唯一硬规则：子 agent 拿不到 `subagent`（只扇一层，不会自己繁殖）。
 
 import { toolError, toolOk, type ModelTool } from "../tools/types.ts";
 import type { ToolCallRef } from "../messages.ts";
 
 export const SUBAGENT_NAME = "subagent";
-/** 子循环菜单上的回执工具。按 run 造一件（`makeReceiptBook`），父的菜单上没有它。 */
+/** fresh 子循环菜单上的回执工具。按 run 造一件（`makeReceiptBook`），父与 fork 的菜单上没有它。 */
 export const REPORT_NAME = "report";
 /** 子 agent 的迭代上限封顶：模型可以少要，不能无限要。 */
 const MAX_ITERATIONS_CAP = 500;
@@ -77,10 +79,11 @@ export function makeSubagentTool(deps: SubagentDeps): ModelTool<Params, Subagent
       "mode 'fresh' (default): the child starts with an empty context; you give prompt (the task), system (its role and rules) " +
       "and tools (names from your own tool list it may use; [] for none). It sees none of this conversation, so put everything " +
       "it needs in the prompt. mode 'fork': the child inherits your system prompt, this conversation so far and your tools; " +
-      "give only the prompt (leave system and tools out). Either way the child cannot spawn subagents, and it has a 'report' tool " +
+      "give only the prompt (leave system and tools out). Either way the child cannot spawn subagents. A fresh child has a 'report' tool " +
       "to hand you receipts as it goes (status working / done / blocked / failed); the last receipt's status is its final state. " +
+      "A forked child's last reply is its result: ask in the prompt for what you want back. " +
       "Use it to keep exploration, long reads or noisy work out of your context. background: true runs it in the background; " +
-      "each receipt and the final notice are delivered to you as they happen.",
+      "receipts and the final notice are delivered to you as they happen.",
     parameters: {
       type: "object",
       properties: {
@@ -217,7 +220,7 @@ function renderOutcome(outcome: SubagentOutcome) {
   switch (outcome.kind) {
     case "completed": {
       const withCount = { ...meta, assistantMessages: outcome.assistantMessages };
-      if (receipts.length === 0) return toolOk(outcome.text === "" ? "(the subagent finished without a reply or a receipt)" : outcome.text, withCount);
+      if (receipts.length === 0) return toolOk(outcome.text === "" ? "(the subagent finished without a reply)" : outcome.text, withCount);
       let content = renderReceipts(receipts);
       if (finalStatus === "working") {
         content += "\n(The subagent ended without a closing receipt; its last status is working.)";

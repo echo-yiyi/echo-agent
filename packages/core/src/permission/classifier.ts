@@ -183,12 +183,23 @@ export type ClassifierLimit = Readonly<{ kind: "in_a_row" | "total"; blocks: num
  */
 export type SafetyJudgement = Readonly<{ verdict: PermissionVerdict; limit?: ClassifierLimit }>;
 
+/** 模型那一半的判断（`classifyAction` 的结果）。模型出错就 reject。 */
+export type SafetyReview = Promise<ClassifierVerdict & { stages: 1 | 2 }>;
+
 /** 一个会话的分类器：名单、规则、判拦计数。Agent 每个实例一个。 */
 export type SafetyClassifier = {
   /** 这件工具要不要判（不在名单上的都要判）。 */
   covers(toolName: string): boolean;
-  /** 判这一步。永不 reject：判不了也给出裁决（按 `onError`）。 */
-  judge(input: PermissionPolicyInput): Promise<SafetyJudgement>;
+  /**
+   * 提前把这一步的模型判断发出去（2026-12-25）：判断只看用户原话与这一步的参数，不看前一步的结果，没有理由排队等。
+   * 只问模型，不计数、不裁决；不用问模型的（这个 run 已撞上限、参数太长）给 null。
+   */
+  review(input: PermissionPolicyInput): SafetyReview | null;
+  /**
+   * 判这一步。永不 reject：判不了也给出裁决（按 `onError`）。`ahead` 是同一份输入提前发出去的判断；它出了错就当没有，
+   * 现在重新判一次（一起发的几个更容易撞限流，不该因此把这一步拒掉）。计数与上限按调用 `judge` 的先后算，与提不提前无关。
+   */
+  judge(input: PermissionPolicyInput, ahead?: SafetyReview | null): Promise<SafetyJudgement>;
 };
 
 function limitOf(blocks: { inARow: number; total: number }): ClassifierLimit | undefined {
@@ -220,9 +231,11 @@ export function createSafetyClassifier(opts: SafetyClassifierOptions = {}): Safe
     }
     return blocks;
   };
+  const ask = (input: PermissionPolicyInput): SafetyReview => classifyAction(input.askModel, system, input.userIntent, input.toolName, input.params);
   return {
     covers: (toolName) => !safe.has(toolName),
-    async judge(input) {
+    review: (input) => (limitOf(blocksOf(input.runId)) !== undefined || actionTooLong(input.params) ? null : ask(input)),
+    async judge(input, ahead) {
       const { toolName } = input;
       const blocks = blocksOf(input.runId);
       const reached = limitOf(blocks);
@@ -235,7 +248,7 @@ export function createSafetyClassifier(opts: SafetyClassifierOptions = {}): Safe
       }
       let verdict: ClassifierVerdict;
       try {
-        verdict = await classifyAction(input.askModel, system, input.userIntent, toolName, input.params);
+        verdict = (await ahead?.catch(() => null)) ?? (await ask(input));
       } catch (e) {
         // 判不了 ≠ 判过：不放行
         return { verdict: cannotJudge(toolName, `could not run (${errText(e)})`) };

@@ -178,7 +178,8 @@ export function codingAgentIdentity(): {
     defaultModel: `${CODING_DEFAULT_MODEL.provider}/${CODING_DEFAULT_MODEL.model}`,
     // 执行预算也决定成绩(review 六轮 P1):**读 core 的常量,不手抄**——core 改默认值,digest 跟着变
     maxIterations: DEFAULT_MAX_ITERATIONS,
-    // shell / worktree / web 各组也从工厂取名：各 extension 注册的就是这份，不手写
+    // shell / worktree / web 各组也从工厂取名：各 extension 注册的就是这份，不手写。
+    // web 按配齐了搜索 key 的算（没 key 时少一件 `web_search`）：digest 不随使用者配没配 key 变
     toolNames: [...makeFsTools(), ...makeSearchTools(), ...makeShellTools(), ...makeWorktreeTools(), ...makeWebTools()]
       .map((t) => t.name)
       .concat(...AGENT_BUILTIN_TOOLS)

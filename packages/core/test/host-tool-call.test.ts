@@ -187,6 +187,25 @@ test("安全分类器照判：判拦就不跑；连着判拦到上限只拒这�
   expect((await agent.prompt("hi")).outcome.kind).toBe("completed");
 });
 
+test("收摊时安全分类器还没答：它的模型调用收到这次调用自己的中止信号，收摊不等它，工具没跑（2026-12-25）", async () => {
+  let ran = 0;
+  let signal: AbortSignal | undefined;
+  const asking = latch();
+  // 分类器的模型一直不答，只有被中止才收场。run 之外 agent 没有「当前 run 的信号」，漏传的话这里会一直挂着
+  const fn: StreamFn = async (m, c, o) => {
+    signal = o?.signal;
+    asking.open();
+    await new Promise<void>((_, reject) => o?.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true }));
+    return scriptedStreamFn([textTurn("ALLOW")])(m, c, o);
+  };
+  const agent = new Agent({ model: FAKE_MODEL, streamFunction: fn, tools: [tool("deploy", async () => (ran++, toolOk("ok")))], safetyClassifier: {} });
+  const call = agent.callTool({ name: "deploy", input: {}, ...click });
+  await asking.wait;
+  await agent.dispose();
+  expect(signal?.aborted).toBe(true);
+  expect([(await call).isError, ran]).toEqual([true, 0]);
+});
+
 test("能调的就是能交给子 agent 的那些：delegable: false 的、没有的名字、参数不对的都是一份错误结果，不抛", async () => {
   const agent = new Agent({
     model: FAKE_MODEL,

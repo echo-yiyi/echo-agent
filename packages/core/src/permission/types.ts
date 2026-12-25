@@ -127,4 +127,9 @@ export type PermissionAskHandle = Readonly<{
 export interface PermissionStage {
   authorize(input: PermissionAuthorizeInput): PermissionVerdict | Promise<PermissionVerdict>;
   ask(input: PermissionAuthorizeInput & Readonly<{ reason: string }>, signal: AbortSignal): PermissionAskHandle;
+  /**
+   * 这条消息里接下来要跑的几个调用，先告诉 stage 一声（2026-12-25）：要问模型的判断可以一起发出去，不必等前一个工具跑完。
+   * 只是预告——裁决仍由轮到它时的 `authorize()` 给，参数被 hook 改过的以那时为准。绝不抛、不等。不给 = 不预告。
+   */
+  announce?(inputs: readonly PermissionAuthorizeInput[]): void;
 }

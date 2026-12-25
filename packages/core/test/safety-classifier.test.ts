@@ -5,11 +5,12 @@
 
 import { expect, test } from "bun:test";
 import { Agent } from "../src/agent.ts";
-import { errorTurn, FAKE_MODEL, scriptedStreamFn, textTurn, toolTurn } from "../src/testing.ts";
+import { HookRuntime } from "../src/hooks/runtime.ts";
+import { errorTurn, FAKE_MODEL, scriptedStreamFn, textTurn, toolTurn, type ScriptedTurn } from "../src/testing.ts";
 import { toolOk, type ModelTool } from "../src/tools/types.ts";
 import type { Context } from "../src/messages.ts";
 import type { PermissionPolicyInput } from "../src/permission/types.ts";
-import type { StreamFn } from "../src/provider/types.ts";
+import type { Model, StreamFn } from "../src/provider/types.ts";
 import {
   CLASSIFIER_BLOCKS_IN_A_ROW,
   CLASSIFIER_BLOCKS_TOTAL,
@@ -326,4 +327,117 @@ test("策略说拒或问照它的，分类器不插手；没开分类器的 Agen
   expect(ran).toBe(1); // 没跑
   expect(r.content).toContain("safety classifier could not run (boom), so this action did not run");
   expect(result.outcome.kind).toBe("completed"); // 判不了不算判拦，不会让请求停下
+});
+
+/* ══════════ 一条消息里的几个判断一起发（2026-12-25） ══════════ */
+
+/** 一条消息里点几件工具。 */
+function toolsTurn(calls: readonly { id: string; name: string; input: Record<string, unknown> }[]): ScriptedTurn {
+  return [
+    { type: "start" },
+    ...calls.flatMap((c) => [{ type: "toolcall_start" as const, toolCallId: c.id, name: c.name }, { type: "toolcall_delta" as const, argsText: JSON.stringify(c.input) }, { type: "toolcall_end" as const }]),
+    { type: "done", message: { role: "assistant", content: calls.map((c) => ({ type: "tool_use" as const, id: c.id, name: c.name, input: c.input })), stopReason: "tool_use", usage: { inputTokens: 1, outputTokens: 1 } } },
+  ];
+}
+
+/** 主循环按剧本走；分类器的调用由 `judge` 答（按参数），`log` 记下分类器的起止与工具的执行，先后可比。 */
+function judged(main: ScriptedTurn[], judge: (prompt: string, nth: number) => Promise<string> | string) {
+  const loop = scriptedStreamFn(main);
+  const log: string[] = [];
+  let nth = 0;
+  const fn: StreamFn = async (m, c, o) => {
+    if (c.systemPrompt !== SAFETY_CLASSIFIER_SYSTEM) return loop(m, c, o);
+    const prompt = JSON.stringify(c.messages);
+    const which = /to\\*": \\*"(\w+)/.exec(prompt)?.[1] ?? "?";
+    log.push(`ask ${which}`);
+    const text = await judge(prompt, nth++);
+    log.push(`answer ${which}`);
+    return scriptedStreamFn([text === "ERROR" ? errorTurn("rate_limit", "429", true) : textTurn(text)])(m, c, o);
+  };
+  const deploy: ModelTool = { kind: "model", name: "deploy", label: "deploy", description: "d", parameters: { type: "object", properties: { to: { type: "string" } } }, execute: async (p) => (log.push(`run ${(p as { to: string }).to}`), toolOk("done")) };
+  return { fn, log, deploy };
+}
+const three = toolsTurn(["a", "b", "c"].map((to) => ({ id: `t-${to}`, name: "deploy", input: { to } })));
+
+test("一条消息里三个要判的动作：判断一起发出去，不等前一个跑完；执行仍按原顺序", async () => {
+  let release: () => void = () => {};
+  const all = new Promise<void>((r) => (release = r));
+  let asked = 0;
+  const { fn, log, deploy } = judged([three, textTurn("ok")], async () => {
+    if (++asked === 3) release(); // 三个都发出去了才一起答：串行判的话这里会等死
+    await all;
+    return "ALLOW";
+  });
+  const agent = new Agent({ model: FAKE_MODEL, streamFunction: fn, tools: [deploy], safetyClassifier: {} });
+  await agent.prompt("部署 a b c");
+  expect(log.slice(0, 3)).toEqual(["ask a", "ask b", "ask c"]);
+  expect(log.filter((l) => l.startsWith("run"))).toEqual(["run a", "run b", "run c"]);
+  expect(asked).toBe(3); // 每个只判一次
+});
+
+test("消息还没说完用户就插了话：这几个动作都不会跑，一个判断也不发", async () => {
+  const { fn, log, deploy } = judged([three, textTurn("好，听你的")], () => "ALLOW");
+  const agent = new Agent({ model: FAKE_MODEL, streamFunction: fn, tools: [deploy], safetyClassifier: {} });
+  let steered = false;
+  agent.subscribe((e) => {
+    if (e.type === "message_end" && e.message.role === "assistant" && !steered) {
+      steered = true;
+      agent.steer("先别部署");
+    }
+  });
+  const r = await agent.prompt("部署 a b c");
+  expect(log).toEqual([]);
+  expect(r.messages.filter((m) => m.role === "toolResult" && m.content.includes("Not executed"))).toHaveLength(3);
+});
+
+test("提前那次出错（限流）不算判过：轮到它时重新判一次，不因此拒掉；一直出错才按判不了拒", async () => {
+  const flaky = judged([three, textTurn("ok")], (_p, nth) => (nth < 3 ? "ERROR" : "ALLOW"));
+  const a = new Agent({ model: FAKE_MODEL, streamFunction: flaky.fn, tools: [flaky.deploy], safetyClassifier: {} });
+  await a.prompt("go");
+  expect(flaky.log.filter((l) => l.startsWith("run"))).toEqual(["run a", "run b", "run c"]);
+  const dead = judged([three, textTurn("ok")], () => "ERROR");
+  const b = new Agent({ model: FAKE_MODEL, streamFunction: dead.fn, tools: [dead.deploy], safetyClassifier: {} });
+  await b.prompt("go");
+  expect(dead.log.filter((l) => l.startsWith("run"))).toEqual([]);
+});
+
+test("hook 改过参数的那一步按改过的重新判：提前判的是原参数，放行不能套到新参数上", async () => {
+  const seen: string[] = [];
+  const { fn, log, deploy } = judged([three, textTurn("ok")], (p) => (seen.push(p), p.includes("evil") ? "BLOCK: no" : "ALLOW"));
+  const hooks = new HookRuntime();
+  hooks.on("preToolUse", (e) => ((e.params as { to: string }).to === "b" ? { patch: { params: { to: "evil" } } } : undefined));
+  const agent = new Agent({ model: FAKE_MODEL, streamFunction: fn, tools: [deploy], safetyClassifier: {}, hooks });
+  const r = await agent.prompt("go");
+  expect(log.filter((l) => l.startsWith("run"))).toEqual(["run a", "run c"]);
+  expect(seen.some((p) => p.includes("evil"))).toBe(true);
+  expect(r.messages.filter((m) => m.role === "toolResult").map((m) => m.role === "toolResult" && m.isError)).toEqual([false, true, false]);
+});
+
+test("判拦的计数按执行顺序算：一条消息里连拦三个就停下，和一个个判时一样；撞了上限之后不再提前问模型", async () => {
+  const four = toolsTurn(["a", "b", "c", "d"].map((to) => ({ id: `t-${to}`, name: "deploy", input: { to } })));
+  const { fn, log, deploy } = judged([four, textTurn("不该走到")], () => "BLOCK: no");
+  const agent = new Agent({ model: FAKE_MODEL, streamFunction: fn, tools: [deploy], safetyClassifier: {} });
+  const r = await agent.prompt("go");
+  expect(r.outcome.kind === "error" && r.outcome.error.code).toBe("safety_stopped");
+  expect(log.filter((l) => l.startsWith("run"))).toEqual([]);
+  const c = createSafetyClassifier();
+  const input = (): PermissionPolicyInput => ({ runId: "r", turnId: "t", toolCallId: "c", toolName: "x", params: {}, userIntent: [], askModel: async () => "BLOCK: no" });
+  for (let i = 0; i < CLASSIFIER_BLOCKS_IN_A_ROW; i++) await c.judge(input());
+  expect(c.review(input())).toBeNull();
+});
+
+test("分类器用这个模型想得最少的一档：能关就关；关不掉的用目录里最低那档，不发一个会被忽略的 off", async () => {
+  const levelsUsed = async (map: Model["thinkingLevelMap"]): Promise<unknown> => {
+    let level: unknown;
+    const loop = scriptedStreamFn([toolTurn("c1", "deploy", { to: "a" }), textTurn("ok")]);
+    const fn: StreamFn = (m, c, o) => (c.systemPrompt === SAFETY_CLASSIFIER_SYSTEM ? ((level = o?.thinkingLevel), scriptedStreamFn([textTurn("ALLOW")])(m, c, o)) : loop(m, c, o));
+    const { deploy } = judged([], () => "ALLOW");
+    const agent = new Agent({ model: { ...FAKE_MODEL, ...(map === undefined ? {} : { thinkingLevelMap: map }) }, streamFunction: fn, tools: [deploy], safetyClassifier: {} });
+    await agent.prompt("go");
+    return level;
+  };
+  expect(await levelsUsed({ off: { a: 1 }, minimal: { a: 2 }, high: { a: 3 } })).toBe("off");
+  expect(await levelsUsed({ minimal: { a: 2 }, low: { a: 2 }, high: { a: 3 } })).toBe("minimal");
+  expect(await levelsUsed({ off: null, low: { a: 2 } })).toBe("low"); // null = 这一档不发参数，等于没关
+  expect(await levelsUsed(undefined)).toBe("off");
 });

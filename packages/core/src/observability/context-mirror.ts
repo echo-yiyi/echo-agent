@@ -7,15 +7,13 @@
 //
 // 两个编号空间，为的是 transcript 的编号连续、能压成几段：
 //   · 消息（AgentMessage）用正数：transcript 只增，消息按出现顺序拿号，一整段 transcript 通常就是一两段连续编号；
-//   · 其余（压缩状态、工具、system 串、每轮注入）用负数：它们每轮都可能是新对象，混进消息的编号会把连续段打碎。
+//   · 其余（压缩状态、工具、system 串）用负数：混进消息的编号会把连续段打碎。
 //
 // 每次交出去的：几十个编号 + 本次第一次见到的对象。transcript 按「同一个数组只增」增量编码——同一个 run 里的数组
 // 每个 attempt 只看新增的那几条；换了数组（新的 run）才完整走一遍（O(条数) 次 WeakMap 查找，不碰内容）。
 //
-// **用完就丢的两样**（2026-11-13）：镜像里的值只增不删的话，观测线程的内存随模型调用次数一直涨。
-//   · 每轮注入：每次调模型都是新造的对象，「只交一次」对它从来不成立。所以不给它记编号——每次现发一个只在
-//     这次交接里有效的编号，观测线程用完当场删；
-//   · system：这里只记最近的一份，换了就在 `drop` 里报出被换掉的那个编号，观测线程处理完这次交接就删。
+// **system 换了就丢旧的**（2026-11-13）：镜像里的值只增不删的话，观测线程的内存随模型调用次数一直涨。
+// 这里只记最近的一份，换了就在 `drop` 里报出被换掉的那个编号，观测线程处理完这次交接就删。
 
 import type { CompactionState } from "../compaction/types.ts";
 import type { AgentMessage } from "../messages.ts";
@@ -30,20 +28,19 @@ export type MirrorFresh = readonly Readonly<{ ref: MirrorRef; value: unknown }>[
 
 /**
  * 一次模型调用的上下文在主线程交出去的样子。视图两种写法：
- *   · `rebuild`：没被 hook 改过——观测线程把 prompt 消息（messages 载体的段）摆在最前，用同一个 `buildWorkingMessages` 从 transcript + 压缩状态重建，再接上注入；
+ *   · `rebuild`：没被 hook 改过——观测线程把 prompt 消息（messages 载体的段）摆在最前，用同一个 `buildWorkingMessages` 从 transcript + 压缩状态重建；
  *   · `explicit`：被 `transformContext` / `contextBeforeBuild` 改过、或压缩阶段自己拼的——按顺序给出每条消息的编号。
  */
 export type ContextHandoff = Readonly<{
   system: Readonly<{ ref: MirrorRef; chars: number }> | null;
   view:
-    | Readonly<{ kind: "rebuild"; prompt: MirrorRuns; transcript: MirrorRuns; compaction: MirrorRef; injections: readonly MirrorRef[] }>
+    | Readonly<{ kind: "rebuild"; prompt: MirrorRuns; transcript: MirrorRuns; compaction: MirrorRef }>
     | Readonly<{ kind: "explicit"; messages: MirrorRuns }>;
   /** 实际菜单（`isModelVisible` 之后），按顺序。 */
   tools: readonly MirrorRef[];
   fresh: MirrorFresh;
   /**
    * 主线程从此不会再提起的编号（被换掉的那份 system）：观测线程处理完这次交接就把它们的值删掉。
-   * `view.injections` 里的编号不必列在这里——它们只在这一次交接里有效，观测线程用完当场删。
    */
   drop?: readonly MirrorRef[];
 }>;
@@ -65,7 +62,7 @@ export class ContextMirror {
   private readonly encoded = new WeakMap<readonly AgentMessage[], { length: number; last: AgentMessage | undefined; runs: [MirrorRef, number][] }>();
 
   /**
-   * 一次 run 内调模型的上下文。`final` 给了（hook 改过视图）就按它逐条编号；否则交「prompt 消息 + transcript + 压缩状态 + 注入」，
+   * 一次 run 内调模型的上下文。`final` 给了（hook 改过视图）就按它逐条编号；否则交「prompt 消息 + transcript + 压缩状态」，
    * 由观测线程重建。prompt 消息按对象身份记编号：段的文本没变就是同一个对象（`Agent` 那边复用），只在第一次交值。
    */
   handoff(input: {
@@ -73,7 +70,6 @@ export class ContextMirror {
     promptMessages: readonly AgentMessage[];
     transcript: readonly AgentMessage[];
     compaction: CompactionState;
-    injections: readonly AgentMessage[];
     final?: readonly AgentMessage[];
     tools: readonly AgentTool[];
   }): ContextHandoff {
@@ -88,7 +84,6 @@ export class ContextMirror {
             prompt: this.runsOf(input.promptMessages, fresh),
             transcript: this.transcriptRuns(input.transcript, fresh),
             compaction: this.objectRef(input.compaction, fresh, () => input.compaction),
-            injections: input.injections.map((m) => this.onceRef(m, fresh)),
           };
     const tools = input.tools.filter(isModelVisible).map((t) => this.objectRef(t, fresh, () => toolSchemaOf(t)));
     return { system, view, tools, fresh, ...(drop.length === 0 ? {} : { drop }) };
@@ -114,13 +109,6 @@ export class ContextMirror {
       fresh.push({ ref: this.system.ref, value: text });
     }
     return { ref: this.system.ref, chars: text.length };
-  }
-
-  /** 只在这一次交接里有效的编号：值每次都交，不进 WeakMap，观测线程用完就删。每轮注入用它。 */
-  private onceRef(value: unknown, fresh: { ref: MirrorRef; value: unknown }[]): MirrorRef {
-    const ref = this.nextObject--;
-    fresh.push({ ref, value });
-    return ref;
   }
 
   private messageRef(m: AgentMessage, fresh: { ref: MirrorRef; value: unknown }[]): MirrorRef {

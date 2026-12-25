@@ -163,16 +163,14 @@ test(
     expect(last.systemPrompt, "skill 目录不该在 system 里").not.toContain("写提交信息");
     expect(last.systemPrompt, "skill 的规则段没进 system").toContain("# Skills");
 
-    // Task：A 进程建的那条，回到盘上**并且**进了 C 进程的 context（2026-08-24 落地前，
-    // 这里只验得到前半句）。**进的是消息末尾的注入，不是 system**——清单每轮都在变，
-    // 放 system 等于每轮打掉 prompt cache，所以下面那条 `not.toContain` 是**设计要求**，
-    // 不再是「还没做」的记号：它红了说明清单跑进 system 段去了。
+    // Task：A 进程建的那条，回到盘上**并且**进了 C 进程的 context：它在建任务那次的工具结果里，随 transcript 回来，
+    // 所以不另补一条（2026-12-25）。也不进 system：清单会变，放 system 等于每变一次打掉整段缓存。
     expect(rc.taskCount, "A 进程建的任务没跨进程回来").toBe(1);
     // Skill：A 进程 `skill_create` 落盘的那个，C 进程 `start()` 从状态根发现回来。
     // **这才是跨进程**——`create-agent.test.ts` 里同一进程换实例那条只证「跨装配」。
     expect(rc.skills ?? [], "A 进程创建的 skill 没跨进程回来").toContain("review-checklist");
     expect(last.texts.join("\n"), "跨进程回来的任务没进模型的 context").toContain("把 M6 做完");
-    expect(last.systemPrompt, "任务清单跑进 system 了——每轮变的东西不许进 system 段").not.toContain("任务清单");
+    expect(last.systemPrompt, "任务清单跑进 system 了——会变的东西不许进 system 段").not.toContain("把 M6 做完");
 
     // ⑪ 再次干净收摊
     expect((await inspectStateLock(join(dir, "sessions", ra.sessionId!, ".lock"))).state).toBe("missing");
