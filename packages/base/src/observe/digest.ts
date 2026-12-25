@@ -31,6 +31,8 @@ export type RunDigest = Readonly<{
    * （`"uncaptured"`）；没有输入（记忆提取 / 整理这类子循环）为 `null`。
    */
   input: Readonly<{ text: string; truncated: boolean }> | "uncaptured" | null;
+  /** 界面发起的工具调用（来源 `host`）调的是哪件工具；别的 run 为 `null`。 */
+  hostTool: string | null;
   steps: readonly RunStep[];
   moreSteps: number;
   /** 落地的模型生成次数。 */
@@ -65,8 +67,11 @@ export function digestRun(o: RunObservation): RunDigest {
   let byInputId: Record<string, unknown> | undefined;
   let firstUser: Record<string, unknown> | undefined;
   let turns = 0;
+  let hostTool: string | null = null;
   for (const r of o.records) {
     const attrs = r.attributes as Record<string, unknown>;
+    // 执行了的有 tool.execute，被拦下的只有那条拒绝的决定：两种都带工具名，取第一条
+    if (hostTool === null && o.source.kind === "host" && typeof attrs.toolName === "string") hostTool = attrs.toolName;
     switch (r.name) {
       case "model.generate":
         if (r.kind === "span_end") step(attrs.hasError === true ? "fail" : "model");
@@ -114,6 +119,7 @@ export function digestRun(o: RunObservation): RunDigest {
   return {
     runId: o.runId,
     input,
+    hostTool,
     steps,
     moreSteps: total - steps.length,
     modelCalls: m.calls,

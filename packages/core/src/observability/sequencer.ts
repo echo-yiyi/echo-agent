@@ -948,7 +948,7 @@ export class ObservationSequencer implements ObservationIngest, SequencerFinaliz
         const keys = keysOf(body);
         if (keys === undefined || keys.length !== 1 || keys[0] !== "startedBy") return "run.started body 必须恰好是 { startedBy }";
         const startedBy = (body as Record<string, unknown>).startedBy;
-        if (startedBy !== "permit-executor" && startedBy !== "subloop") return "run.started body.startedBy 取值非法";
+        if (startedBy !== "permit-executor" && startedBy !== "subloop" && startedBy !== "host-call") return "run.started body.startedBy 取值非法";
         return undefined;
       }
       case "run.closed": {
@@ -1041,6 +1041,12 @@ export class ObservationSequencer implements ObservationIngest, SequencerFinaliz
         },
         fields,
       );
+    }
+    if (kind === "host") {
+      // 宿主发起的工具调用（HostCallRunSource）
+      if (!isNonEmptyString(source.ref)) return "run.accepted body.header.source.ref 必须是非空 string";
+      if (typeof source.gesture !== "boolean") return "run.accepted body.header.source.gesture 必须是 boolean";
+      return optionalOk({}, ["ref", "gesture"]);
     }
     if (kind === "extension") {
       if (sourceKeys.length !== 3) return "run.accepted body.header.source 含未登记字段";

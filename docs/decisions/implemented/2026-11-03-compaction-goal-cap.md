@@ -41,7 +41,7 @@
 ## 验收
 
 - [目标封顶](../../../packages/core/test/compaction.test.ts#test=预算auto-manual-的压缩目标是-target-再减一成窗口大窗口封顶-compactiongoalmaxtokens触发线不变overflow-仍是半窗)
-- [固定开销不当乘数](../../../packages/core/test/compaction.test.ts#test=校准比不把固定开销当乘数usage-里的工具-schema-每轮注入单独算会话早期读几个大文件不会在真实占用约-13-窗口时就触发压缩)：三个大文件读取后不压缩，Agent 记下的比值约 1
+- [固定开销不当乘数](../../../packages/core/test/compaction.test.ts#test=校准比不把固定开销当乘数usage-里的工具-schema-单独算会话早期读几个大文件不会在真实占用约-13-窗口时就触发压缩)：三个大文件读取后不压缩，Agent 记下的比值约 1
 - [ASCII 与中文阶段一致](../../../packages/core/test/compaction.test.ts#test=校准比ascii-与中文同一段对话同一份-usage压缩跑过的阶段一致中文不会在第一段就停)：usage 带上固定开销后，中文会话的比值照旧生效
 
 变异：去掉上限、流水线或 Agent 任一处不扣固定开销，对应判据变红。

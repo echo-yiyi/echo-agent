@@ -184,7 +184,7 @@ export function normalizeVerdict(v: unknown): PermissionVerdict {
     if ((kind === "deny" || kind === "ask") && typeof reason === "string" && reason.length > 0) {
       // 拒绝的分类（`PermissionDenyCause`）只认封闭集里的值，别的一律丢掉——它只给观测分类用，丢了照样是拒
       const cause = (v as { cause?: unknown }).cause;
-      if (kind === "deny" && (cause === "no_responder" || cause === "no_subscriber" || cause === "safety_classifier")) return { kind, reason, cause };
+      if (kind === "deny" && (cause === "no_responder" || cause === "no_subscriber" || cause === "safety_classifier" || cause === "no_gesture")) return { kind, reason, cause };
       return { kind, reason };
     }
   }

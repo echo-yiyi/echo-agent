@@ -1,7 +1,8 @@
 // web 一组（2026-09-03/04）：`web_fetch` 取一个 URL 的正文；`web_search` 走 Brave Search API 拿结果列表。
 // 不做出网确认（用户拍板：缺省全放行）；但 web_fetch 不取内网地址（2026-11-03，见 `isPrivateAddress`）。
 // HTML 在这层剥成可读文本，不加依赖。
-// 两件都是延迟工具（`deferred`）：多数编码任务用不上，经 tool_search 取过才上菜单。
+// 两件都常驻菜单、可并行（2026-12-25）：延迟加载省的是两份 schema，可一取用菜单就变，厂商缓存里的整段对话跟着作废；
+// 只读的网络等待也没有理由排队。没配搜索 key 时 `web_search` 不挂（`configuredWebTools`）。
 //
 // 搜索源选 Brave（2026-09-04 用户拍板）：与模型无关，一把 key 五家 provider 通用；厂商自带搜索要改 core 的
 // dialect 且 deepseek 没有，另议。key 的解析顺序与模型 key 一样：环境变量 `BRAVE_API_KEY` → 凭据 store 的
@@ -50,6 +51,14 @@ export type WebDeps = {
 
 export function makeWebTools(deps: WebDeps = {}): ModelTool[] {
   return [webFetchTool(deps), webSearchTool(deps)] as ModelTool[];
+}
+
+/**
+ * 此刻用得上的那几件：没配搜索 key 就不给 `web_search`——摆着它，模型会去点，点了也只拿到一句「没配」。
+ * 挂载时查一次；之后才配的 key 下次启动生效。
+ */
+export async function configuredWebTools(deps: WebDeps = {}): Promise<ModelTool[]> {
+  return (await searchKey(deps)) === undefined ? [webFetchTool(deps) as ModelTool] : makeWebTools(deps);
 }
 
 /* ─────────────────── 不取内网地址 ─────────────────── */
@@ -152,7 +161,8 @@ function webSearchTool(deps: WebDeps): ModelTool<{ query: string; count?: number
     kind: "model",
     name: "web_search",
     label: "搜网页",
-    deferred: true,
+    concurrent: true, // 只读
+    refreshable: true, // 只查；网址固定是搜索服务，不像 web_fetch 能去任意地址
     description:
       "Search the web (Brave Search) and return the top results as title, URL and snippet; read a result with web_fetch. " +
       "count is 1-10 (default 5); freshness limits results to the last day, week, month or year. " +
@@ -204,15 +214,17 @@ function webSearchTool(deps: WebDeps): ModelTool<{ query: string; count?: number
       } catch {
         return toolError("Brave Search returned a response that is not JSON");
       }
-      if (results.length === 0) return toolOk(`No results for "${q}"`, { query: q, count: 0 });
-      const lines = results.map((r, i) => {
-        const title = typeof r.title === "string" ? stripTags(r.title) : "(untitled)";
-        const link = typeof r.url === "string" ? r.url : "";
-        const snippet = typeof r.description === "string" ? stripTags(r.description) : "";
-        const age = typeof r.age === "string" ? r.age : typeof r.page_age === "string" ? r.page_age : "";
-        return `${i + 1}. ${title}${age === "" ? "" : ` (${age})`}\n   ${link}${snippet === "" ? "" : `\n   ${snippet}`}`;
-      });
-      return toolOk(`${externalNotice("Brave Search")}\nResults for "${q}":\n${lines.join("\n")}`, { query: q, count: results.length });
+      const rows = results.map((r) => ({
+        title: typeof r.title === "string" ? stripTags(r.title) : "(untitled)",
+        url: typeof r.url === "string" ? r.url : "",
+        snippet: typeof r.description === "string" ? stripTags(r.description) : "",
+        age: typeof r.age === "string" ? r.age : typeof r.page_age === "string" ? r.page_age : "",
+      }));
+      // 结构化的一份给回答里的界面用（`ui.tool` / `ui.toolResult`）；模型读的仍是下面的正文
+      const meta = { query: q, count: rows.length, structuredContent: { query: q, results: rows } };
+      if (rows.length === 0) return toolOk(`No results for "${q}"`, meta);
+      const lines = rows.map((r, i) => `${i + 1}. ${r.title}${r.age === "" ? "" : ` (${r.age})`}\n   ${r.url}${r.snippet === "" ? "" : `\n   ${r.snippet}`}`);
+      return toolOk(`${externalNotice("Brave Search")}\nResults for "${q}":\n${lines.join("\n")}`, meta);
     },
   };
 }
@@ -228,13 +240,12 @@ function webFetchTool(deps: WebDeps): ModelTool<{ url: string; max_chars?: numbe
     kind: "model",
     name: "web_fetch",
     label: "取网页",
-    deferred: true,
+    concurrent: true, // 只读
     description:
       "Fetch a URL (http or https) and return its content as text: HTML is reduced to readable text with headings, " +
       "links kept as [text](url) and <pre> blocks kept verbatim as code blocks; JSON and plain text come back as they are. " +
       `Follows up to ${MAX_REDIRECTS} redirects, 30 s timeout, output capped at max_chars (default 20000). ` +
-      "Only public internet addresses: loopback, private-network and link-local hosts (localhost, 10.x, 192.168.x, 169.254.x, ...) are refused. " +
-      "Find pages with web_search.",
+      "Only public internet addresses: loopback, private-network and link-local hosts (localhost, 10.x, 192.168.x, 169.254.x, ...) are refused.",
     parameters: {
       type: "object",
       properties: {

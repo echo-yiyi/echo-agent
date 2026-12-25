@@ -2,7 +2,7 @@
 //
 // 主线程（`context-mirror.ts`）只交编号与第一次见到的对象；这里按编号攒一份镜像，**用 agent 自己的那几个纯函数**
 // 把这次送模的视图重建出来、算构成：
-//   · 视图：`buildWorkingMessages`（压缩投影，与 run-turn 同一个函数）再接上每轮注入；
+//   · 视图：`buildWorkingMessages`（压缩投影，与 run-turn 同一个函数）；
 //   · token：`estimateMessage` / `estimateText`（与压缩判断用的同一个估算器——两边的数天然一致）；
 //   · 投影的增删：跑一遍 `defaultConvertToLlm`（只在缺省投影下；自定义的只记「是自定义」）；
 //   · `content` 档：system、视图里的每条消息、工具菜单各存成 blob（blobs.ts），body 里放引用（`content`），
@@ -23,8 +23,7 @@ import type { ObservationBlobRef } from "./types.ts";
  *   · `transcript`：transcript 里的原消息（`source` 是角色）；
  *   · `summary` / `omitted`：压缩折掉的一段，换成摘要 / 只留一句省略说明；
  *   · `cleared_placeholder`：被清掉正文的旧工具结果的占位；
- *   · `injection`：不在 transcript 里、由内核拼进视图的：每轮注入的任务清单（`source` 是 `task`）、
- *     压缩之后紧跟最后一段重新附上的 skill 正文（`skill`）；
+ *   · `injection`：不在 transcript 里、由内核拼进视图的：压缩之后紧跟最后一段重新附上的 skill 正文（`source` 是 `skill`）；
  *   · `message`：hook 改过的视图、压缩阶段自己拼的输入——来历分不出，按角色（`source`）记。
  */
 export type ContextPartKind = "prompt" | "transcript" | "summary" | "omitted" | "cleared_placeholder" | "injection" | "message";
@@ -92,7 +91,7 @@ function roleOf(m: AgentMessage): string {
   return r.role === "user" && typeof r.source === "string" ? `user/${r.source}` : r.role;
 }
 
-/** 注入与 prompt 消息的来历：环境消息的 `source`（带 `ref` 就接在后面）——`skill:<名>` / `task`，prompt 消息是段名。 */
+/** 注入与 prompt 消息的来历：环境消息的 `source`（带 `ref` 就接在后面），prompt 消息是段名。 */
 function injectionSource(m: AgentMessage): string {
   const e = m as { source?: unknown; ref?: unknown };
   const source = typeof e.source === "string" ? e.source : (m as { role: string }).role;
@@ -103,7 +102,7 @@ function injectionSource(m: AgentMessage): string {
  * 观测线程的那一半：每个观测 runtime 一份，镜像跟着 runtime 走（收摊即丢）。
  *
  * 镜像里留着的是主线程**还会再提起**的东西：transcript 的消息、压缩状态、工具 schema、当前的 system。
- * 每轮注入与被换掉的 system 处理完那次交接就删（`forget`）——留着它们，这里的内存随模型调用次数一直涨。
+ * 被换掉的 system 处理完那次交接就删（`forget`）——留着它们，这里的内存随模型调用次数一直涨。
  */
 export class ContextMirrorStore {
   private readonly values = new Map<MirrorRef, unknown>();
@@ -121,22 +120,21 @@ export class ContextMirrorStore {
     try {
       return this.bodyOf(handoff, meta, blobs);
     } finally {
-      // 算不出来（抛错）也照删：这次交接的注入不会有人再提起
+      // 算不出来（抛错）也照删：主线程不会再提起它们
       this.forget(handoff);
     }
   }
 
-  /** 镜像里现在留着多少个值。判据用：每轮注入与被换掉的 system 不该攒下来。 */
+  /** 镜像里现在留着多少个值。判据用：被换掉的 system 不该攒下来。 */
   get size(): number {
     return this.values.size;
   }
 
   /**
-   * 这次交接用完就丢的那些：每轮注入（编号只在这次交接里有效）、主线程报出的被换掉的 system（连同它编过的 blob 引用）。
+   * 这次交接用完就丢的那些：主线程报出的被换掉的 system（连同它编过的 blob 引用）。
    * 正文在 `bodyOf` 里已经同步算完、编完，之后没有人再按这些编号来取。
    */
   private forget(handoff: ContextHandoff): void {
-    if (handoff.view.kind === "rebuild") for (const ref of handoff.view.injections) this.values.delete(ref);
     for (const ref of handoff.drop ?? []) {
       this.values.delete(ref);
       this.systemBlobs.delete(ref);
@@ -175,10 +173,6 @@ export class ContextMirrorStore {
         else if (m.role === "toolResult") blocks.push({ m, kind: "cleared_placeholder" });
         else if (m.role === "environment") blocks.push({ m, kind: "injection", source: injectionSource(m) }); // 重新附上的 skill 正文
         else blocks.push({ m, kind: spans[span++]?.summary === null ? "omitted" : "summary" });
-      }
-      for (const ref of handoff.view.injections) {
-        const m = get(ref) as AgentMessage | undefined;
-        if (m !== undefined) blocks.push({ m, kind: "injection", source: injectionSource(m) });
       }
     } else {
       for (const m of expand(handoff.view.messages)) blocks.push({ m, kind: "message", source: roleOf(m) });

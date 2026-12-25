@@ -38,7 +38,8 @@ export function scheduleDelivery(schedule: Schedule, opts: { now?: number } = {}
  * 迟到与否要由读到的人判断还做不做,而不是由调度器替他决定。
  */
 function renderFire(s: Schedule, now: number): string {
-  const head = `[Schedule fired: ${s.id}]`;
+  // 产品加的参数也给它：谁的提醒、走哪个渠道，读到的人要用
+  const head = `[Schedule fired: ${s.id}]${s.extra === undefined ? "" : ` ${JSON.stringify(s.extra)}`}`;
   if (s.kind !== "at" || now - s.at < LATE_NOTE_MS) return `${head}\n${s.prompt}`;
   return `${head} (scheduled for ${new Date(s.at).toISOString()}, ${formatLate(now - s.at)} late)\n${s.prompt}`;
 }

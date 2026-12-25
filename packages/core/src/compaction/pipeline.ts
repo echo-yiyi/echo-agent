@@ -8,7 +8,7 @@
 // **量纲**：触发以 provider usage 为准，阶段之间只能重新字符估——两者不是一个尺子（中文会话字符估低 2–4 倍）。
 // 所以从 usage 算一个校准比（真 token / 字符估），之后 system 与消息的字符估都乘它：流水线里的 `used`、给阶段的 `estimate`、
 // 压完报出去的 `contextTokens`，全在 usage 的量纲上。校准比随本 run 最近一次 usage 走（`createCompactor`）。
-// **固定开销单独算**（`fixedOverhead`）：usage 里还有工具 schema 与每轮注入，字符估里没有它们——不扣掉的话，
+// **固定开销单独算**（`fixedOverhead`）：usage 里还有工具 schema，字符估里没有它们——不扣掉的话，
 // 会话早期工具定义占了大头，校准比被抬到 3–4，之后每个大工具结果都乘它，真实占用约 1/3 窗口就触发压缩。
 
 import type { CompactionReason, CompactionBudget, CompactionFloor, CompactionModelCall, CompactionState } from "./types.ts";
@@ -55,23 +55,16 @@ export function clampCalibration(x: number): number {
 }
 
 /**
- * 每次请求都带、却不在 system 与消息字符估里的固定开销：本轮菜单的工具 schema 与每轮注入。
+ * 每次请求都带、却不在 system 与消息字符估里的固定开销：本轮菜单的工具 schema。
  * 按字符估、**不乘校准比**——schema 是 JSON（ASCII 为主），chars/4 本来就准；乘上中文会话的校准比反而放大。
  */
-export function fixedOverhead(tools: readonly AgentTool[], injections: readonly AgentMessage[]): number {
-  return estimateText(JSON.stringify(toolSchemas(tools))) + estimateTokens(injections);
+export function fixedOverhead(tools: readonly AgentTool[]): number {
+  return estimateText(JSON.stringify(toolSchemas(tools)));
 }
 
 /** provider 报的真值 → 校准比：先扣掉固定开销，剩下的才是 system + 消息的真值，再与它们的字符估相比。 */
 export function calibrationFrom(tokens: number, contentEstimate: number, overhead: number): number {
   return contentEstimate > 0 ? clampCalibration((tokens - overhead) / contentEstimate) : 1;
-}
-
-/** 此刻循环的固定开销：`getTools()` 是本轮菜单，每轮注入按它门控现算。 */
-async function overheadNow(deps: LoopDeps): Promise<number> {
-  const tools = deps.config.getTools();
-  const injections = (await deps.config.getTurnInjections?.(new Set(tools.map((t) => t.name)))) ?? [];
-  return fixedOverhead(tools, injections);
 }
 
 export function compactionBudget(input: {
@@ -218,8 +211,8 @@ export async function runCompaction(
   /** 纯字符估（system + prompt 消息 + 视图），未校准。 */
   const raw = (state: CompactionState): number =>
     measureContext({ messages: context.messages, state, systemPrompt: context.systemPrompt, promptMessages: context.promptMessages, anchor: null });
-  // 工具 schema 与每轮注入：usage 里有、字符估里没有，单独加，不乘校准比
-  const overhead = await overheadNow(deps);
+  // 工具 schema：usage 里有、字符估里没有，单独加，不乘校准比
+  const overhead = fixedOverhead(deps.config.getTools());
   let calibration = clampCalibration(opts.calibration ?? 1);
   let used: number;
   if (opts.anchor !== null) {
@@ -403,7 +396,7 @@ export function createCompactor(deps: LoopDeps): {
   };
   return {
     async maybeCompact(signal) {
-      overhead = await overheadNow(deps);
+      overhead = fixedOverhead(deps.config.getTools());
       const r = await runCompaction(withSignal(signal), { reason: "auto", anchor, calibration, floor });
       if (r !== null) {
         settled(r);

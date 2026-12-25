@@ -93,7 +93,13 @@ function freshDir(prefix: string): string {
 
 test("identity 的工具集与 prompt 与真装出来的 coding agent 一致(漂移即红)", async () => {
   const root = freshDir("ca-identity-");
-  const { echo, script, seen } = await echoFor({ workspace: root, stateDir: freshDir("ca-identity-state-") });
+  // identity 描述的是配齐了搜索 key 的那一份；没 key 时少一件 `web_search`（判据在 tools 的 web.test.ts）
+  const prevKey = process.env.BRAVE_API_KEY;
+  process.env.BRAVE_API_KEY = "k";
+  const { echo, script, seen } = await echoFor({ workspace: root, stateDir: freshDir("ca-identity-state-") }).finally(() => {
+    if (prevKey === undefined) delete process.env.BRAVE_API_KEY;
+    else process.env.BRAVE_API_KEY = prevKey;
+  });
   const identity = codingAgentIdentity();
 
   // 真相取自模型第一次被调时收到的东西

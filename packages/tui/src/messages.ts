@@ -38,11 +38,15 @@ export class UserMessage implements Component {
 /** 替换助手正文渲染的东西（回答里有界面块时，由 `genui.ts` 的 `TerminalAnswer` 接手正文）。 */
 export interface AssistantBody {
   render(width: number): string[];
+  /** 画完之后告诉它：它的第一行在整个文档里是第几行（从 0 数）。界面块靠它判断自己在不在屏幕里。 */
+  placed?(line: number): void;
 }
 
 export class AssistantMessage implements Component {
   private readonly md = new Markdown("", 0, 0, MARKDOWN_THEME);
   private body: AssistantBody | null = null;
+  /** 正文第一行在本条里是第几行（前面可能有 thinking）。 */
+  private bodyLine = 0;
   private text = "";
   private thinking = "";
   private streaming: boolean;
@@ -72,12 +76,18 @@ export class AssistantMessage implements Component {
       for (const l of wrap(this.thinking, width)) lines.push(dim(italic(l)));
       if (this.text !== "") lines.push("");
     }
+    this.bodyLine = lines.length;
     // `Markdown` 把每行右侧补空格到宽度；去掉，免得空行变成一串空格、末尾多出看不见的东西
     if (this.body !== null) lines.push(...this.body.render(width));
     else if (this.text !== "") for (const l of this.md.render(width)) lines.push(l.trimEnd());
     if (this.streaming) lines.push(dim("…"));
     lines.push("");
     return lines;
+  }
+
+  /** 本条的第一行落在文档第几行。 */
+  placed(line: number): void {
+    this.body?.placed?.(line + this.bodyLine);
   }
 
   invalidate(): void {

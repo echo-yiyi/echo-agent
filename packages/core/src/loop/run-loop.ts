@@ -17,6 +17,7 @@ import { ABORT_REASON, AbortReason, abortReasonOf, agentError, errText } from ".
 import type { AgentOutcome } from "../events.ts";
 import { textWithoutCommentary, userMessage, type AgentMessage, type AssistantMessage } from "../messages.ts";
 import { createCompactor } from "../compaction/pipeline.ts";
+import { buildWorkingMessages } from "../compaction/view.ts";
 import { replyIdOf } from "./ids.ts";
 import { loopProbeFor, REPLY_STOP, type LoopProbeFn } from "./observe.ts";
 import { hookFailuresOf } from "../hooks/runtime.ts";
@@ -215,7 +216,7 @@ async function runReply(deps: RunDeps, replyId: string, source: ReplySource, inp
   let invalidStreak = { turns: 0, onlyNotFound: true };
   let ended = false;
   try {
-    // 输入消息的 message_end 紧挨在它引发的 turn_start 之前（中间只可能有轮首压缩的 compaction_*）。
+    // 输入消息的 message_end 紧挨在它引发的 turn_start 之前（中间只可能有轮首压缩的 compaction_* 与补进对话的任务清单）。
     // 吸收进来的输入的 inputId 交给下一个 turn 的 `turn_started.inputs`：「这句话引出了哪一轮」
     let inputs = await absorb(context, input, emit, probe);
 
@@ -245,6 +246,9 @@ async function runReply(deps: RunDeps, replyId: string, source: ReplySource, inp
 
       /* 压缩在轮边界上做，不把一轮劈成两半 */
       await compactor.maybeCompact(stepDeps.signal);
+      /* 压完再看该在对话里的还在不在（任务清单）：不在就追加一条，排在这一轮的请求之前 */
+      const notes = config.missingNotes?.(new Set(config.getTools().map((t) => t.name)), () => buildWorkingMessages(context.messages, context.compaction)) ?? [];
+      if (notes.length > 0) await absorb(context, notes, emit, probe);
 
       n += 1;
       const turn = await runTurn(stepDeps, replyId, n, cause, inputs);

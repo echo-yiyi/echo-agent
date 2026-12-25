@@ -317,7 +317,7 @@ export function viewAt(messages: readonly AgentMessage[], state: CompactionState
   return projectRange(messages, state, i, i + 1);
 }
 
-/** 送模前的工作副本起点：整个 transcript 经压缩状态投影。之后再拼每轮注入、过 transform 与 hook。 */
+/** 送模前的工作副本起点：整个 transcript 经压缩状态投影。之后再过 transform 与 hook。 */
 export function buildWorkingMessages(messages: readonly AgentMessage[], state: CompactionState): AgentMessage[] {
   return projectRange(messages, state, 0, messages.length);
 }

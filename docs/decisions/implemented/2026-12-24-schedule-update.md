@@ -35,7 +35,7 @@ core 先 `list` 出旧的那条，合并、校验完，把完整的 `Schedule` �
 
 - 按 `schedule.id` 整条替换，返回 true；没有这一条返回 false。
 - 改不了就 reject，旧的那条照旧按原来的响。
-- `createdAt` 变了表示触发规则改过，从它重新算；没变表示只改了 `prompt`。
+- `createdAt` 变了表示触发规则改过，从它重新算；没变表示只改了 `prompt`（2026-12-25 起也可能是产品加的参数 `extra`，[记录](2026-12-25-schedule-extras.md)）。
 
 `update` 是必须实现的方法。带三个方法的端口随 0.16.0 发出才一天，趁早改影响最小。
 

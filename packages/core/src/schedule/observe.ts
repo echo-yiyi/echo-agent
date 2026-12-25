@@ -18,23 +18,23 @@ import type { Schedule } from "./types.ts";
 
 /**
  * 一条定时任务建不建（`addSchedule` 与 `schedule_create` 工具）：拒绝 · duplicate_id / limit_reached / empty_prompt /
- * interval_too_short / in_past / bad_cron（创建闸），bad_trigger（at / every_seconds / cron 没给或给了不止一种）/
- * bad_time（时间解析不了）/ bad_interval（every_seconds 不是有限数）（工具的前置校验）。给模型的那句英文进 note（content 档）。
+ * interval_too_short / in_past / bad_cron（创建闸），bad_trigger（in_seconds / at / every_seconds / cron 没给或给了不止一种）/
+ * bad_time（时间解析不了）/ bad_interval（every_seconds 不是有限数）/ bad_field（产品加的参数不合声明，2026-12-25）（工具的前置校验）。给模型的那句英文进 note（content 档）。
  * 放行不记——建成的有 `schedule.created`。
  */
 export const SCHEDULE_ADD = {
   id: "schedule.add",
-  reasons: ["duplicate_id", "limit_reached", "empty_prompt", "interval_too_short", "in_past", "bad_cron", "bad_trigger", "bad_time", "bad_interval"],
+  reasons: ["duplicate_id", "limit_reached", "empty_prompt", "interval_too_short", "in_past", "bad_cron", "bad_trigger", "bad_time", "bad_interval", "bad_field"],
   pass: "drop",
 } as const satisfies DecisionPoint;
 
 /**
- * 一条定时任务改不改（`schedule_update` 工具，2026-12-24）：拒绝 · no_change（什么都没给）/ bad_trigger（at / every_seconds / cron
+ * 一条定时任务改不改（`schedule_update` 工具，2026-12-24）：拒绝 · no_change（什么都没给）/ bad_trigger（in_seconds / at / every_seconds / cron
  * 给了不止一种），其余与 `SCHEDULE_ADD` 同义。拒了的旧的那条原样留着。放行不记——改成的有 `schedule.updated`。
  */
 export const SCHEDULE_UPDATE = {
   id: "schedule.update",
-  reasons: ["no_change", "empty_prompt", "interval_too_short", "in_past", "bad_cron", "bad_trigger", "bad_time", "bad_interval"],
+  reasons: ["no_change", "empty_prompt", "interval_too_short", "in_past", "bad_cron", "bad_trigger", "bad_time", "bad_interval", "bad_field"],
   pass: "drop",
 } as const satisfies DecisionPoint;
 

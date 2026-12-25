@@ -1,6 +1,6 @@
 # 上下文镜像：每轮注入与被换掉的 system 用完就丢
 
-> 状态:implemented · 提出 2026-11-13（core 全量 review：观测线程的镜像只增不删）· 拍板 2026-11-13（用户：「可以，按这个做」）· 落地 [`ContextMirror`](../../../packages/core/src/observability/context-mirror.ts#symbol=ContextMirror)、[`ContextMirrorStore`](../../../packages/core/src/observability/context-mirror-host.ts#symbol=ContextMirrorStore) · 判据 `packages/core/test/observability-context.test.ts` · 修改 [观测白盒化](../proposed/2026-11-03-observation-white-box.md)「A1 落地时定的」里的「镜像不淘汰」
+> 状态:implemented · 提出 2026-11-13（core 全量 review：观测线程的镜像只增不删）· 拍板 2026-11-13（用户：「可以，按这个做」）· 落地 [`ContextMirror`](../../../packages/core/src/observability/context-mirror.ts#symbol=ContextMirror)、[`ContextMirrorStore`](../../../packages/core/src/observability/context-mirror-host.ts#symbol=ContextMirrorStore) · 判据 `packages/core/test/observability-context.test.ts` · 修改 [观测白盒化](../proposed/2026-11-03-observation-white-box.md)「A1 落地时定的」里的「镜像不淘汰」 · 后续 2026-12-25：每轮注入这条通道整个删了，决定第 1 条随之作废，system 那半照旧（[五处小改](2026-12-25-mechanism-review-fixes.md)）
 
 **给谁看**：改上下文镜像、`context.built` 的人，以及给常驻进程做容量规划的人。假设已知 [观测](../../design/observability.md) 里「主线程只交编号与第一次见到的对象、观测线程按编号留一份」的做法。
 

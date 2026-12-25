@@ -19,7 +19,7 @@
 - **core 是纯库**：零运行时依赖（门：`packages/core/test/zero-runtime-deps.test.ts`），不出可执行文件。
 - **base 是装配层**：启动器部件、产品契约、壳端口、宿主能力（凭据、设置、项目指令、`observe` 面板）、管道形态。**它不认识任何界面技术**——交互形态由产品挑一个 `Shell` 实现交进来，所以做 web 界面的产品依赖它而不必装终端库。
 - **mcp 是 MCP 客户端**：core 只定义端口 `AgentMcpPort`（`packages/core/src/mcp/port.ts`），连服务器的实现与 MCP SDK 在这个包里（`createMcpPort`，`packages/mcp/src/runtime.ts`）。base 只在使用者的 `settings.json` 配了 `mcpServers` 时才动态加载它、造端口交给 `createEcho`。隔离消费门（`test/distribution-gate.test.ts` 的「mcp 隔离消费」）断言它的依赖恰好是 core 与 MCP SDK。
-- **genui 是生成式 UI**：模型在回答里写 ```ui 块（JSX + JS）。编译器 `compileBlock()`（`packages/genui/src/compiler/compile.ts`）边收边编、按组件目录校验；运行时 `createBlockRuntime()`（`packages/genui/src/runtime/block-runtime.ts`）在 QuickJS 沙箱里执行、产出组件树补丁，交给渲染端原生绘制。`/compiler` 与 `/runtime` 不依赖 core、不碰平台全局（门：`packages/genui/tsconfig.portable.json` 与 `compiler.test.ts` 的浏览器打包用例），因为渲染端在浏览器与 React Native 里；agent 侧只有根入口的 extension（prompt 段与问题回传）与 `createUiSession()`（用户操作回到会话）依赖 core，core 本身不改。`/assets` 给提供网页的服务端拿浏览器打包产物与 QuickJS 的 wasm，observe 面板 run 详情里的「界面预览」就靠它。设计见 [生成式 UI](design/generative-ui.md)。
+- **genui 是生成式 UI**：模型在回答里写 ```ui 块（JSX + JS）。编译器 `compileBlock()`（`packages/genui/src/compiler/compile.ts`）边收边编、按组件目录校验；运行时 `createBlockRuntime()`（`packages/genui/src/runtime/block-runtime.ts`）在 QuickJS 沙箱里执行、产出组件树补丁，交给渲染端原生绘制。`/compiler` 与 `/runtime` 不依赖 core、不碰平台全局（门：`packages/genui/tsconfig.portable.json` 与 `compiler.test.ts` 的浏览器打包用例），因为渲染端在浏览器与 React Native 里；agent 侧只有根入口的 extension（prompt 段与问题回传）与 `createUiSession()`（用户操作回到会话、界面直接调工具）依赖 core。界面调工具走 core 的 `AgentRuntime.callTool()`，权限与模型的调用同一套。`/assets` 给提供网页的服务端拿浏览器打包产物与 QuickJS 的 wasm，observe 面板 run 详情里的「界面预览」就靠它。设计见 [生成式 UI](design/generative-ui.md)。
 - **tui 是终端壳**：界面本体与引导设置，打成 `terminalShell` 一件东西。它是壳端口的终端实现，换壳就是换这个包。
 - **tools 是对外部世界动手的工具**：文件与搜索、shell（含操作系统沙箱）、web 三条 extension（`packages/tools/src/extensions.ts`）。它们不进 core（core 不碰子进程与网络），也不属于哪个产品——产品之间互不依赖，放在一个产品里别的产品就拿不到；哪个产品要就在 preset 里挂。隔离消费门（`test/distribution-gate.test.ts` 的「tools 隔离消费」）断言它的依赖恰好是 core 与 base。
 - **两个产品都很薄**：各出自己的身份段、纪律段的挂载与可执行文件。`Product = { name, version, preset }`（`packages/base/src/product.ts`），`preset` 返回 createEcho 的 agent、extensions 与 memory 装配片段（`packages/coding/src/agent.ts` 的 `codingPreset`）；可执行文件是 `mainFor(产品, 壳)`，参数解析、凭据、形态分叉、装配、收摊一行不复制。
@@ -51,7 +51,7 @@
 |---|---|---|---|
 | memory | `packages/core/src/memory/harness.ts`：模块表、唯一写路径、索引重建、预算校验、文件锁；作用域由产品声明（`memory/scope.ts`）；提取与整理各走一条后台通道 | `echo:memory`：`memory` 工具、记忆的两段 prompt（规则段进 system；正文段是 messages 载体，不进 system）、内建三个记忆模块 | `AgentMemory.module()`：第三方注册自己的记忆模块，与内建的同一条 |
 | tasks | `packages/core/src/task/harness.ts`：DAG、落盘尾巴 | `echo:tasks`：四件 Task 工具 | 无 |
-| schedule | `packages/core/src/schedule/harness.ts`：cron、tick、补跑 | `echo:scheduler`：四件工具 | `AgentSchedulePort`：整套换成外部调度系统，经 `createEcho({ agent: { schedule } })` 传入（[记录](decisions/implemented/2026-12-23-schedule-port.md)） |
+| schedule | `packages/core/src/schedule/harness.ts`：cron、tick、补跑 | `echo:scheduler`：四件工具 | `AgentSchedulePort`：整套换成外部调度系统，经 `createEcho({ agent: { schedule } })` 传入（[记录](decisions/implemented/2026-12-23-schedule-port.md)）；`scheduleTimeZone` / `scheduleFields`：产品给时区、给工具加参数（[记录](decisions/implemented/2026-12-25-schedule-extras.md)） |
 | skills | `packages/core/src/skill/harness.ts`：池 | `echo:skills`：激活 / 创建工具、目录段 | `AgentSkills` registry |
 | inbox | `packages/core/src/inbox/store.ts`：at-least-once、dedupe、ack、轮询 | 无工具 | 无 |
 

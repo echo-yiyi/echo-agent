@@ -11,6 +11,7 @@
 import { ABORT_REASON, AbortReason, agentError, errText, type AgentError } from "./errors.ts";
 import type { AgentEvent, AgentEventInput, AgentListener, AgentOutcome } from "./events.ts";
 import { observationHostOf } from "./observability/host-wiring.ts";
+import type { RunStartedBy } from "./observability/draft.ts";
 import { AGENT_ENTRY_ID, builtinOwner, MEMORY_ENTRY_ID, SCHEDULER_ENTRY_ID, TASKS_ENTRY_ID, type ObservationRuntime } from "./observability/runtime.ts";
 import {
   MEMORY_DREAM,
@@ -52,8 +53,8 @@ import type { ObservationLink, ObservationValue, RuntimePhase, SubloopRunSource 
 import type { ObservableStateInput } from "./observability/worker-protocol.ts";
 import { HookRuntime, type HookContext, type HookOrigin, type LifecycleEventListener } from "./hooks/runtime.ts";
 import { PermissionLedger, normalizeVerdict } from "./permission/ledger.ts";
-import { createSafetyClassifier, type SafetyClassifier, type SafetyClassifierOptions } from "./permission/classifier.ts";
-import type { PermissionAnswer, PermissionAnswerResult, PermissionPolicy, PermissionStage } from "./permission/types.ts";
+import { createSafetyClassifier, type SafetyClassifier, type SafetyClassifierOptions, type SafetyReview } from "./permission/classifier.ts";
+import type { PermissionAuthorizeInput, PermissionPolicyInput, PermissionAnswer, PermissionAnswerResult, PermissionPolicy, PermissionStage } from "./permission/types.ts";
 import { AgentPolicySlots, type AgentPolicyValues } from "./policies.ts";
 import { QuestionLedger } from "./question/ledger.ts";
 import type { QuestionAnswer, QuestionAnswerResult, QuestionAsk, QuestionPolicy, QuestionSettlement } from "./question/types.ts";
@@ -64,14 +65,15 @@ import { abortedOutcome, runAgentLoop, runAgentLoopContinue } from "./loop/run-l
 import { turnNumberOf } from "./loop/ids.ts";
 import { RunIntakeGate, type FollowUpResult, type IntakeLeftovers, type SteerResult } from "./loop/intake.ts";
 import { StandaloneRunAdmission } from "./admission/standalone.ts";
-import { normalizeModelSnapshot } from "./admission/model-snapshot.ts";
+import { normalizeModelSnapshot, THINKING_LEVELS } from "./admission/model-snapshot.ts";
 import type { AgentAdmissionExecuteScope, AgentAdmissionResult, AgentAdmissionTicket, RunModelBinding, RunSource, RunTrigger } from "./admission/types.ts";
 import type { AgentContext, AgentLoopConfig, AttemptResult, LoopProbes, LoopResult, TransformContext, Emit } from "./loop/types.ts";
 import { EMPTY_COMPACTION, type CompactionFloor, type CompactionOptions, type CompactionStage, type CompactionState } from "./compaction/types.ts";
 import { defaultCompactionPack } from "./compaction/builtin.ts";
 import { calibrationFrom, fixedOverhead, runCompaction, type CompactionOutcome } from "./compaction/pipeline.ts";
 import { buildWorkingMessages, estimateTokens, prefixEstimate, projectRange, visibleSkills } from "./compaction/view.ts";
-import type { CompactResult } from "./extension/runtime.ts";
+import type { CompactResult, HostToolCall } from "./extension/runtime.ts";
+import { createAskGate, runHostTool } from "./loop/run-turn.ts";
 import type { SessionEntryInput, SessionService } from "./session/service.ts";
 import type { SessionPhase } from "./session/status.ts";
 import type { Lease, StateLock } from "./storage/lock.ts";
@@ -113,11 +115,12 @@ import {
 } from "./schedule/harness.ts";
 import { createScheduleProbe, externalSchedule, inProcessSchedule } from "./schedule/backend.ts";
 import type { AgentSchedulePort } from "./schedule/port.ts";
+import type { ScheduleFields } from "./schedule/fields.ts";
 import { makeScheduleTools } from "./schedule/tools.ts";
 import { assemblePrompt as assembleSections, type AssembleReport } from "./prompt/assemble.ts";
 import { promptSectionOwners } from "./extension/registries.ts";
 import { ContextMirror } from "./observability/context-mirror.ts";
-import { PROMPT_ORDER, type AssembleContext, type PromptSection, type PromptSource, type PromptVariable } from "./prompt/types.ts";
+import { PROMPT_ORDER, type AssembleContext, type PromptSection, type PromptVariable } from "./prompt/types.ts";
 import { newSessionId, type ExtractOutcome } from "./session/types.ts";
 import { DEFAULT_AGENT_REF, type AgentRef } from "./agent-def/types.ts";
 import { isModelVisible, toolError, type AgentTool, type AgentToolResult, type ModelTool } from "./tools/types.ts";
@@ -140,7 +143,7 @@ import type { AgentMcpPort, McpServerSnapshot } from "./mcp/port.ts";
 import { killAllBackground, killBackgroundOfRun, startBackground, BACKGROUND_KIND } from "./background/harness.ts";
 import type { AgentBackground, BackgroundLimits } from "./background/types.ts";
 import { createTasks, loadTasks, saveTasks, taskSnapshot, type TaskMap } from "./task/harness.ts";
-import { makeTaskTools, taskInjections } from "./task/tools.ts";
+import { makeTaskTools, taskNote } from "./task/tools.ts";
 import type { BuiltinToolGroups } from "./extension/builtin.ts";
 import type { TaskItem, TaskSnapshot, TaskSpec, TaskStore } from "./task/types.ts";
 
@@ -325,6 +328,16 @@ export type AgentOptions = {
    * 到点由外部经 `openSessionIngress()` 投回来。
    */
   schedulePort?: AgentSchedulePort;
+  /**
+   * 用这个 agent 的人在哪个时区（IANA 名，2026-12-25）：定时任务的「每天 9 点」、没带时差的时刻都按它算，显示也用它。
+   * 不给 = 本进程的时区；容器里常是 UTC，一个进程服务几个时区的人时要给。认不出的名字装配时就抛。
+   */
+  scheduleTimeZone?: string;
+  /**
+   * 给 `schedule_create` / `schedule_update` 加的参数（2026-12-25）。值存在 `Schedule.extra`，交给调度系统、列表和到点的那句话都带着它；
+   * core 不解释它的意思，也不能靠它加新的触发方式。与内建参数重名、声明不对，装配时就抛。
+   */
+  scheduleFields?: ScheduleFields;
   /**
    * 回到 idle 时自动消费 inbox（外面发生的事 → 自动开一轮）。
    *
@@ -817,6 +830,12 @@ export class Agent {
   readonly policySlots: AgentPolicySlots;
   /** 提问账本：只有 `answerQuestion()` 与 `ask_user` 工具碰它。 */
   private readonly questions = new QuestionLedger();
+  /** 替界面调着的工具（`callTool`，2026-12-22）：收摊、让位、丢锁时逐个叫停并等它们收完。 */
+  private readonly hostCalls = new Set<{ readonly abort: AbortController; readonly settled: Promise<void> }>();
+  /** 可能改东西的宿主调用排在这条链上，一次一个。 */
+  private hostCallTail: Promise<void> = Promise.resolve();
+  /** 宿主调用共用的授权闸：同一时刻最多挂一个问。 */
+  private readonly hostAskGate = createAskGate();
   /** 正在跑的那次 run 的 scope（模型绑定、runId）：工具里派子 agent 要复用父的绑定，从这里拿。run 之外为空。 */
   private activeScope?: AgentAdmissionExecuteScope;
   /**
@@ -1033,9 +1052,13 @@ export class Agent {
     }
     if (opts.schedule !== undefined && opts.schedulePort !== undefined) throw new Error("schedule 与 schedulePort 只能给一个：两边都触发，同一条提醒会响两次");
     this.schedule = opts.schedule;
+    const scheduleToolOptions = {
+      ...(opts.scheduleTimeZone === undefined ? {} : { timeZone: opts.scheduleTimeZone }),
+      ...(opts.scheduleFields === undefined ? {} : { fields: opts.scheduleFields }),
+    };
     if (opts.schedulePort !== undefined) {
       this.scheduleProbe = createScheduleProbe(opts.clock ?? systemClock);
-      scheduleTools = makeScheduleTools(externalSchedule(opts.schedulePort, { sessionId: () => this._state.sessionId, probe: this.scheduleProbe }));
+      scheduleTools = makeScheduleTools(externalSchedule(opts.schedulePort, { sessionId: () => this._state.sessionId, probe: this.scheduleProbe }), scheduleToolOptions);
     }
     if (this.schedule !== undefined) {
       // 触发 = 投递进 inbox，不是执行。
@@ -1043,7 +1066,7 @@ export class Agent {
       // （删一次性任务 / 刷 lastFiredAt），否则落盘失败时两边都不剩那个事实。
       this.schedule.deliver = (m: AgentMessage): Promise<string> => this.deliverForSchedule(m);
       this.schedule.report = report;
-      scheduleTools = makeScheduleTools(inProcessSchedule(this.schedule));
+      scheduleTools = makeScheduleTools(inProcessSchedule(this.schedule), scheduleToolOptions);
     }
     // 每组带上它自己的 prompt 段（谁拥有工具，谁拥有讲它怎么用的段）：
     //   · skills：两段（格式归 skill/compose.ts）——规则段进 system；目录段是 `carrier: "messages"`，不进 system
@@ -1223,6 +1246,7 @@ export class Agent {
   get hasPendingWork(): boolean {
     if (this.activeRun !== undefined || this._state.status !== "idle" || this.inboxConsumeInFlight !== undefined) return true;
     for (const t of this.background.tasks.values()) if (t.kind === "subagent" && t.status === "running") return true;
+    if (this.hostCalls.size > 0) return true; // 替界面调着的工具（2026-12-22）
     // 记忆提取在跑或排着（2026-11-17）：它看的是这段对话，收摊前不等它，这段就可能没提取过。整理不算——它推迟到下次不丢东西
     if (this.extractChannel.busy) return true;
     // 投进 inbox 的消息只有在会被自动消费时才算：自动消费停了（失败、让位），等它也等不到
@@ -2340,6 +2364,7 @@ export class Agent {
       //    - Background：等 barrier 之前已登记任务各自的 `settled`（新的进不来，intake 已关）。
       if (this.schedule !== undefined) await settleTick(this.schedule);
       await this.settleDream();
+      await this.settleHostCalls(ABORT_REASON.handoff);
       await this.activeRun?.promise;
       // inbox run 结束之后还有一次 ack 写（先等 transcript 落定再写 marker）：等它裁决完，再关 business gate
       await this.inboxConsumeInFlight;
@@ -2635,6 +2660,7 @@ export class Agent {
         await settleTick(this.schedule);
       }
       await this.admission.close("lease-lost");
+      await this.settleHostCalls(ABORT_REASON.leaseLost);
       await this.settleDream();
       this.reportDiagnostic({ code: "lease_lost", message: `single-writer 租约丢失：${error.message}` }); // ④
     });
@@ -2762,7 +2788,7 @@ export class Agent {
           }
         } catch (e) {
           // **措辞必须与真实状态一致**：`inner` 已经把清单改了，回执却说「没有生效」，
-          // 而下一轮的任务注入里那条任务明明在——模型据此重试就会建出重复任务
+          // 而清单里那条任务明明在——模型据此重试就会建出重复任务
           // （2026-08-24 第二轮 review 的第 2 条，实测 `isError:true` 而 `total:1`）。
           // 这里选的是**如实说明局部生效**，不是回滚：回滚要给并行工具调用做序列化，
           // 而且 `inner` 的副作用不止 Map 一处（id 计数器等），假装能整个撤销才是更大的谎。
@@ -3061,6 +3087,14 @@ export class Agent {
       // 新 run 抢在那之前执行会把运行顺序弄坏。
       return { reason: "inbox_pending", text: "Inbox 的一批还在等 ack 裁决，暂不接受新工作——裁决出来之后再试" };
     }
+    return this.unavailableReason();
+  }
+
+  /**
+   * `refuseWorkReason()` 去掉「正忙」的两条：agent 还在不在、能不能干活。只读的宿主调用（`callTool`）忙的时候也收，
+   * 但收摊、丢锁、没激活时一样不收——判据只有这一份，分成两段。
+   */
+  private unavailableReason(): WorkRefusal | null {
     if (this.inboxFailure !== null) {
       return { reason: "inbox_failed", text: `Inbox 账本无法裁决，拒绝新工作：${this.inboxFailure.message}` };
     }
@@ -3548,6 +3582,7 @@ export class Agent {
     this.syncAvailability();
     this.activeRun?.abortController.abort(new AbortReason(ABORT_REASON.dispose));
     await this.activeRun?.promise;
+    await this.settleHostCalls(ABORT_REASON.dispose);
     await this.inboxConsumeInFlight;
   }
 
@@ -3559,6 +3594,121 @@ export class Agent {
     let n = 0;
     for (const t of this.background.tasks.values()) if (t.kind === "subagent" && t.status === "running") n++;
     return n;
+  }
+
+  /** 替界面调着的工具有几次（Host-internal：热部署用，理由同上——它们也拿着这一代的工具实例）。 */
+  get hostCallsInFlight(): number {
+    return this.hostCalls.size;
+  }
+
+  /**
+   * 替界面调一次工具（2026-12-22，`AgentRuntime.callTool` 的实现，语义见那里）。
+   *
+   * **不经 admission**：它不是一轮对话，不置 `activeRun`、不动运行态。与主循环并行跑工具这件事后台子 agent 早就有；
+   * 这里更保守——没标 `refreshable` 的（可能改东西）要等 agent 空闲才收，并且一次一个。
+   */
+  async callTool(call: HostToolCall): Promise<AgentToolResult> {
+    if (
+      typeof call !== "object" || call === null ||
+      typeof call.name !== "string" || call.name === "" ||
+      typeof call.gesture !== "boolean" ||
+      typeof call.ref !== "string" || call.ref === ""
+    ) {
+      return toolError("Invalid tool call: expected { name: string, input, gesture: boolean, ref: string }.");
+    }
+    const refused = (reason: RequestRefusalReason, text: string, model: string): AgentToolResult => {
+      this.noteRequestRefused("callTool", reason, text, { toolName: call.name });
+      return toolError(model);
+    };
+    const tool = this.delegableTools().find((t) => t.name === call.name);
+    // 菜单上没有这个名字的不等空闲、不排队：流水线会说清是没有这件工具，回「正忙」会让人以为等等就行
+    const readOnly = tool === undefined || tool.refreshable === true;
+    if (!call.gesture && !readOnly) {
+      return refused("needs_gesture", `工具 '${call.name}' 没有标 refreshable，只能由用户的动作触发`, `Tool '${call.name}' can only be called from a user action such as onPress.`);
+    }
+    // 只读的查询在 agent 忙时也能调；别的要等空闲
+    const gate = (): AgentToolResult | null => {
+      const refusal = readOnly ? this.unavailableReason() : this.refuseWorkReason();
+      if (refusal === null) return null;
+      const busy = refusal.reason === "busy" || refusal.reason === "inbox_pending";
+      return refused(refusal.reason, refusal.text, busy ? `The agent is busy: tool '${call.name}' can be called once it has finished.` : `The agent is not available, so tool '${call.name}' was not called.`);
+    };
+    const refusedNow = gate();
+    if (refusedNow !== null) return refusedNow;
+    const abort = new AbortController();
+    // 排着队的，轮到时再看一次：等的这段里 agent 可能又忙起来、或者已经在收摊
+    const run = async (): Promise<AgentToolResult> => (abort.signal.aborted ? null : gate()) ?? this.runHostCall(call, abort.signal);
+    // 可能改东西的排队，一次一个；只读的各跑各的
+    const work = readOnly ? run() : this.hostCallTail.then(run);
+    if (!readOnly) this.hostCallTail = work.then(() => undefined, () => undefined);
+    const entry = { abort, settled: work.then(() => undefined, () => undefined) };
+    this.hostCalls.add(entry);
+    try {
+      return await work;
+    } catch (e) {
+      this.reportDiagnostic({ code: "host_tool_call_failed", message: `${call.name}：${errText(e)}` });
+      return toolError(`Tool '${call.name}' could not run: ${errText(e)}`);
+    } finally {
+      this.hostCalls.delete(entry);
+    }
+  }
+
+  /** 一次宿主调用本身：自己的 runId 与模型绑定（安全分类器要用），走 `runHostTool`，在观测里是一个完整的 run。 */
+  private async runHostCall(call: HostToolCall, signal: AbortSignal): Promise<AgentToolResult> {
+    if (signal.aborted) return toolError(`Tool '${call.name}' was not called: the agent is stopping.`);
+    const runId = `host-${crypto.randomUUID()}`;
+    const modelBinding = this.modelBinding({ source: { kind: "user" }, purpose: "foreground" });
+    const scope: AgentAdmissionExecuteScope = { runId, signal, modelBinding };
+    const base = this.createLoopConfig(scope);
+    const tools = this.delegableTools();
+    const config: AgentLoopConfig = {
+      ...base,
+      getTools: () => tools,
+      // 交不出去的那几件（`delegableTools`）对界面来说就是不存在：不留在「已知名字」里，免得报成「已卸载」
+      knownToolNames: () => base.knownToolNames().filter((n) => { const t = this.tools.get(n); return t === undefined || delegable(t); }),
+      permission: this.hostPermissionStage(scope, call.gesture),
+      saveToolOutput: undefined,
+      hookContext: { ...this.hookContext("host"), signal },
+    };
+    const rt = this.observationRuntime();
+    rt?.acceptRun({ runId, source: { kind: "host", ref: call.ref, gesture: call.gesture }, ...this.observationIdentity(), modelBinding });
+    this.observeRunStarted(runId, "host-call");
+    let outcome: AgentOutcome = { kind: "completed" };
+    try {
+      return await runHostTool(
+        { type: "tool_use", id: runId, name: call.name, input: (call.input ?? {}) as Record<string, unknown> },
+        { config, probe: loopProbeFor(this.loopProbesNow()?.loop, runId), signal, askGate: this.hostAskGate },
+      );
+    } catch (e) {
+      outcome = { kind: "error", error: { source: "internal", code: "internal", retryable: false, message: errText(e) } };
+      throw e;
+    } finally {
+      if (signal.aborted) outcome = abortedOutcome(signal);
+      this.permissions.closeRun(runId);
+      this.safetyHalts.delete(runId); // 判拦到上限要停的是循环；这里没有循环，记号不留给别人
+      if (rt !== undefined) rt.closeRun({ runId, outcome, finalState: this.observableState(rt, this.admittedRunId()) }, this.observationIdentity());
+    }
+  }
+
+  /** 宿主调用的授权 stage：与模型的同一份；只多一条——不是用户点出来的，策略要问人就当场拒（界面定时刷新不该每分钟弹一次确认）。 */
+  private hostPermissionStage(scope: AgentAdmissionExecuteScope, gesture: boolean): PermissionStage {
+    const stage = this.permissionStage(scope, scope.signal);
+    if (gesture) return stage;
+    return {
+      authorize: async (input) => {
+        const verdict = await stage.authorize(input);
+        if (verdict.kind !== "ask") return verdict;
+        return { kind: "deny", reason: `${verdict.reason} (this call was not triggered by a user action, so nobody was asked: ask counts as deny)`, cause: "no_gesture" };
+      },
+      ask: (input, signal) => stage.ask(input, signal),
+    };
+  }
+
+  /** 叫停所有替界面调着的工具并等它们真的收完：收摊、让位、丢锁共用——它们也可能在写状态根。 */
+  private async settleHostCalls(reason: string): Promise<void> {
+    const entries = [...this.hostCalls];
+    for (const e of entries) e.abort.abort(new AbortReason(reason));
+    await Promise.all(entries.map((e) => e.settled));
   }
 
   /**
@@ -3707,8 +3857,7 @@ export class Agent {
         runId,
         source: { kind: "extract", parentRunId: scope.runId },
         maxIterations: memory.extract.maxTurns,
-        // 每轮注入不带：它们拼在消息末尾、不进 transcript，本来就不在共享前缀里；带上只是多发一段任务清单
-        turnInjections: "none",
+        missingNotes: "none", // 任务清单是前台这场对话的，提取只管记忆
         compaction: "none",
       },
       scope,
@@ -3785,9 +3934,9 @@ export class Agent {
           const task = await dreamTask(memory, layer, observe === undefined ? undefined : { observe });
           // 只给这一层的那把记忆工具。不是「过滤掉危险的」，是**只给这一件**，而且够不到别的层。
           // **事件不外发**：整理的中间过程不该混进对外事件流。
-          // 每轮注入不带（2026-11-03）：任务清单是前台这场对话的，整理只看已有记忆——带上只是每轮多发一段
+          // 任务清单不补（2026-11-03）：那是前台这场对话的，整理只看已有记忆
           const result = await this.runSubagent(
-            { prompt: task.prompt, systemPrompt: null, tools: task.tools, runId, source: { kind: "dream", parentRunId: scope.runId }, turnInjections: "none", compaction: "none" },
+            { prompt: task.prompt, systemPrompt: null, tools: task.tools, runId, source: { kind: "dream", parentRunId: scope.runId }, missingNotes: "none", compaction: "none" },
             scope,
             signal,
             async () => {},
@@ -3821,7 +3970,7 @@ export class Agent {
   /**
    * 隔离的子循环（2026-09-06 从 Dream 抽出，Dream 与 `subagent` 工具都走这里）：**独立 context**（主 transcript
    * 一字不动）、只给指定的工具、同一份模型绑定、不吃前台的 steer / followUp。事件去向由调用方给的 `emit` 决定。
-   * `turnInjections`：每轮注入（任务清单）要不要沿用父的。fresh 的子 agent 与整理不要——它们看不到这场对话；
+   * `missingNotes`：不在对话里的任务清单要不要补一条。fresh 的子 agent、提取与整理不要——那是前台这场对话的；
    * fork 的子 agent 照父的来。`seed`：任务之前先摆的消息（fork 用它带父的 working context），缺省空白。
    *
    * **每次调用是 journal 里的一个 run**（不经 admission）：自己的 runId、`source` 链回派出它的 run，边界三拍与主循环同一套；
@@ -3842,7 +3991,7 @@ export class Agent {
       /** 调用方先定好 runId（要让这次循环里的能力事实挂到这个 run 上时）；不给就这里生成。 */
       runId?: string;
       maxIterations?: number;
-      turnInjections: "inherit" | "none";
+      missingNotes: "inherit" | "none";
       /**
        * `"none"` = 这条子循环不压缩（不注册阶段：auto、撞窗应急都不跑）。提取与整理用——提取接在主对话后面，
        * 自己压一遍会把指令折进摘要、主循环下一轮还要再压一遍；整理只看记忆。subagent 用 `"inherit"`：跑得长，要能压。
@@ -3878,7 +4027,7 @@ export class Agent {
             const tool = tools.find((t) => t.name === name);
             return tool === undefined ? { ok: false as const, reason: "not_found" as const } : { ok: true as const, tool };
           },
-          ...(spec.turnInjections === "none" ? { getTurnInjections: () => [] } : {}),
+          ...(spec.missingNotes === "none" ? { missingNotes: undefined } : {}),
           // 主会话那份「压完仍在线上」不带进来：子循环的上下文是另一份，也不往回写
           compaction: { ...subloopCompaction(base.compaction), ...(spec.compaction === "none" ? { getStages: () => [] } : {}), notifyHooks: false },
           // 不吃 steering / followUp：那些是给前台 run 的（gate 只认前台 run）
@@ -3913,7 +4062,8 @@ export class Agent {
 
   /**
    * fork 的工具菜单（2026-11-03）：父此刻的菜单**逐项照摆**，交不出去的那几件（见 `delegableTools`）换成同名同 schema、
-   * 一点名就拒的替身——菜单字节与父最后一次请求相同，厂商的前缀缓存接得上（`report` 由调用方接在末尾）。
+   * 一点名就拒的替身——菜单字节与父最后一次请求相同，厂商的前缀缓存接得上。一件都不许多加：
+   * 工具排在请求最前面，菜单一变，后面的 system 与整段对话都得按未命中重付（2026-12-25 起 fork 不带 `report`）。
    * 只摆不交：替身在修参那一步就拒，早于 hook 与权限，原工具一次都不会跑。
    */
   private forkMenu(): AgentTool[] {
@@ -3940,16 +4090,16 @@ export class Agent {
   }
 
   /**
-   * 模型给的 spec → 子循环的入参（同步的那部分）。fresh：点名的工具、模型给的 system、空白种子、不带每轮注入。
+   * 模型给的 spec → 子循环的入参（同步的那部分）。fresh：点名的工具、模型给的 system、空白种子、不补任务清单。
    * fork：父此刻的菜单（交不出去的换成替身，见 `forkMenu`）、父的 prompt（system 与 prompt 消息，跑之前再装配，见 `subagentPrompt`）、父的 working context 截到最后一条
-   * assistant 之前（那条正是派出它的这一轮：tool_use 还没有结果，不该让子看见半截；同批的兄弟结果也一并截掉）、每轮注入照父的来。
+   * assistant 之前（那条正是派出它的这一轮：tool_use 还没有结果，不该让子看见半截；同批的兄弟结果也一并截掉）、任务清单照父的规则补。
    * 种子在派出那一刻定格：后台子 agent 跑起来之后父的 transcript 还在长，子看到的是派它时的那份。
    */
-  private prepareSubagent(spec: SubagentSpec): { ok: true; system: SubagentSystem; tools: AgentTool[]; seed: AgentMessage[]; turnInjections: "inherit" | "none" } | { ok: false; message: string } {
+  private prepareSubagent(spec: SubagentSpec): { ok: true; system: SubagentSystem; tools: AgentTool[]; seed: AgentMessage[]; missingNotes: "inherit" | "none" } | { ok: false; message: string } {
     if (spec.mode === "fresh") {
       const tools = this.subagentTools(spec.tools);
       if (typeof tools === "string") return { ok: false, message: tools };
-      return { ok: true, system: { kind: "given", prompt: spec.systemPrompt }, tools, seed: [], turnInjections: "none" };
+      return { ok: true, system: { kind: "given", prompt: spec.systemPrompt }, tools, seed: [], missingNotes: "none" };
     }
     const view = buildWorkingMessages(this._state.messages, this._state.compaction);
     let cut = view.length;
@@ -3959,7 +4109,7 @@ export class Agent {
         break;
       }
     }
-    return { ok: true, system: { kind: "parent" }, tools: this.forkMenu(), seed: view.slice(0, cut), turnInjections: "inherit" };
+    return { ok: true, system: { kind: "parent" }, tools: this.forkMenu(), seed: view.slice(0, cut), missingNotes: "inherit" };
   }
 
   /**
@@ -3982,12 +4132,12 @@ export class Agent {
       {
         prompt: spec.prompt,
         ...(await this.subagentPrompt(prepared.system, scope)),
-        tools: [...prepared.tools, book.tool],
+        tools: spec.mode === "fork" ? prepared.tools : [...prepared.tools, book.tool],
         seed: prepared.seed,
         source: { kind: "subagent", parentRunId: scope.runId, parentToolCallId: ctx.toolCallId, background: false, ...subagentShape(spec, prepared) },
         // 指回父 run 里派出它的那次 tool.execute（2026-12-08）
         links: [toolCallLink(ctx)],
-        turnInjections: prepared.turnInjections,
+        missingNotes: prepared.missingNotes,
         compaction: "inherit",
         maxIterations: spec.maxIterations ?? SUBAGENT_DEFAULT_MAX_ITERATIONS,
       },
@@ -4002,7 +4152,7 @@ export class Agent {
    * 后台委派：后台队列上 kind "subagent" 的任务（`BackgroundTask.kind` 预留的那个）。模型绑定在派出那一刻捕获，
    * 父 run 结束后子 agent 照跑；随 agent 收摊（`killAllBackground` 抹 signal）。
    * 每条回执当场投一条环境消息进 inbox（2026-09-14 拍板：允许多次提交，父空闲时每条都会唤醒一轮，不另加节流），
-   * 结束再投一条收尾（终态与条数；没交过回执才带末条正文）。
+   * 结束再投一条收尾（终态与条数；没交过回执才带末条正文——fork 没有回执，恒带）。
    */
   private spawnSubagentBackground(spec: SubagentSpec, label: string, startedBy: ToolCallRef): { ok: true; id: string } | { ok: false; message: string } {
     const scope = this.activeScope;
@@ -4027,13 +4177,13 @@ export class Agent {
           {
             prompt: spec.prompt,
             ...(await this.subagentPrompt(prepared.system, scope)),
-            tools: [...prepared.tools, book.tool],
+            tools: spec.mode === "fork" ? prepared.tools : [...prepared.tools, book.tool],
             seed: prepared.seed,
             // taskId 此刻已赋上：source 在上面那次 await（subagentPrompt）之后才求值，startBackground 那时早已返回
             source: { kind: "subagent", parentRunId: scope.runId, parentToolCallId: startedBy.toolCallId, background: true, ...subagentShape(spec, prepared), ...(taskId === "" ? {} : { backgroundId: taskId }) },
             // 指回父 run 里派出它的那次 tool.execute（2026-12-08）
             links: [toolCallLink(startedBy)],
-            turnInjections: prepared.turnInjections,
+            missingNotes: prepared.missingNotes,
             compaction: "inherit",
             maxIterations: spec.maxIterations ?? SUBAGENT_DEFAULT_MAX_ITERATIONS,
           },
@@ -4045,7 +4195,7 @@ export class Agent {
         if (final.kind === "error") throw new Error(final.message);
         if (final.kind === "aborted") throw new Error("aborted");
       },
-      onEnd: (task) => environmentMessage(subagentEndNotice(task, label, final), BACKGROUND_KIND, task.id),
+      onEnd: (task) => environmentMessage(subagentEndNotice(task, label, final, spec.mode), BACKGROUND_KIND, task.id),
     });
     if (!started.ok) {
       return {
@@ -4131,7 +4281,7 @@ export class Agent {
    * `promptMessages` 是 messages 载体的段，一段一条环境消息（`source` 是段名）、按 order，送模时排在 transcript 视图之前，
    * 不进 transcript。主循环每个 run 装一次；沿用主循环 prompt 的调用（记忆提取、fork 的子 agent）也从这里取——
    * 段的文本没变，拿到的就是同一个消息对象（`promptMessageCache`），前缀与主循环逐字相同。
-   * 消息的 `at` 固定为 0（与每轮注入同一口径）：它不进 transcript，重装时不该只因时间不同而换字节。
+   * 消息的 `at` 固定为 0：它不进 transcript，重装时不该只因时间不同而换字节。
    */
   private async assemble(
     model: Readonly<{ provider: string; id: string }> = this._state.model,
@@ -4171,25 +4321,6 @@ export class Agent {
     return { systemPrompt: assembled.system, promptMessages };
   }
 
-  /**
-   * 每轮注入的来源（通道 B）。system 段不再从这里供货——那些经 `AgentPrompt` registry 进两张表。
-   * 渲染函数仍住各自模块（`taskInjections`：谁拥有数据谁拥有 format）。
-   */
-  private promptSources(hasTool: (name: string) => boolean): PromptSource[] {
-    return [
-      // 任务清单：**每轮重算**，因为 run 中途模型自己就会 TaskCreate / TaskUpdate。
-      // 走 turnInjection 而非 system 段的理由写在 `renderTaskInjection` 的注释里（缓存）。
-      //
-      // **按工具是否真在门控**，与 skills 的两段同款（2026-08-31）。此前这里写的是
-      // 「task 恒装，所以这条不带条件」——那个前提在工具注册搬进 `echo:tasks` builtin Extension
-      // 之后就没了：不 mount builtin 的装法（低层 `new Agent()`）会让模型**每轮看见任务清单、
-      // 却没有 TaskCreate 可调**。那正是 skills 那行注释说的「教模型用它没有的工具」，同一个病。
-      // `hasTool` 读的是**本轮冻结的菜单**（run-turn 传进来），不是活池：turn_start 里才注册的 TaskList
-      // 这轮菜单上没有，清单也就不许这轮出现（2026-09-01 review P2）。
-      { turnInjections: () => (hasTool("TaskList") ? taskInjections(taskSnapshot(this.tasks)) : []) },
-    ];
-  }
-
   /** 循环的入参：装备来自这次 admission 冻结的 binding（model seam），不再读 Agent 的活字段。 */
   private createLoopConfig(scope: AgentAdmissionExecuteScope): AgentLoopConfig {
     const binding = scope.modelBinding;
@@ -4219,9 +4350,12 @@ export class Agent {
         return [...this.tools.keys()].filter((n) => only === undefined || only.has(n));
       },
       resolveTool: (name) => resolveTool(this.tools, name, this.loadedTools, this.restriction()),
-      // 通道 B:run 中途会变的内容(任务清单),每轮从各 PromptSource 重算、
-      // 拼在消息末尾、不进 transcript。
-      getTurnInjections: (visibleTools) => this.promptSources((n) => visibleTools.has(n)).flatMap((s) => s.turnInjections?.() ?? []),
+      // 任务清单不在模型看得到的对话里了就补一条（`taskNote`）。门控读本轮菜单：没有 TaskList 可调就不提清单
+      missingNotes: (visibleTools, view) => {
+        if (this.tasks.size === 0 || !visibleTools.has("TaskList")) return [];
+        const note = taskNote(this.tasks, view());
+        return note === null ? [] : [note];
+      },
       // RunIntakeGate 的循环侧。两条队列出来的消息同样要过 userPromptSubmit 准入，source 如实标；
       // 开关门本身是 gate 里的同步步，准入在 drain 之后才 await。
       intake: {
@@ -4347,6 +4481,7 @@ export class Agent {
     // 于是 `stop()` 返回、lease 已释放、新 holder 已经拿到锁之后，旧 Agent 的 dream
     // 仍在往 memory 里写——单写者当场破（实测复现）。
     await this.settleDream();
+    await this.settleHostCalls(ABORT_REASON.dispose);
     this.stopInboxPoll(); // 轮询只读盘、不写，所以取消即可，没有「在飞的那一拍」要等
     if (this.schedule !== undefined) {
       // 取消 timer **并等在飞的那一拍**：`stopSchedule()` 只挡后续，挡不住已经开始的那次，
@@ -4416,14 +4551,35 @@ export class Agent {
    * loop 看到的授权 stage：policy 只裁决，ask 的登记/超时/中止/回答全在本 Agent 的 ledger。
    * `responder:"none"` 的策略若返回 ask，这里把它折成 policy deny——诚实缺席，不生成 ask、不等人。
    */
-  private permissionStage(scope: AgentAdmissionExecuteScope): PermissionStage {
+  private permissionStage(scope: AgentAdmissionExecuteScope, askSignal?: AbortSignal): PermissionStage {
     // 每次建 stage 时现读：扩展在 mount 期换掉策略之后，下一次 run 就该用新的那份
     const policy = this.policySlots.values.permission;
     const binding = scope.modelBinding;
+    // 策略多看两样（2026-11-15）：用户本人说的话、一次用本会话模型的调用。params 仍是 loop 冻结的同一份对象
+    const forPolicy = (input: PermissionAuthorizeInput): PermissionPolicyInput =>
+      Object.freeze({ ...input, userIntent: this.userIntent(), askModel: (r: { system: string; prompt: string }) => this.askModel(binding, r, askSignal) });
+    /** 预告过的那几步提前发出去的判断：工具调用 id → 判的是哪一步（工具名 + 参数）、判断。只留最近一条消息的。 */
+    const ahead = new Map<string, { step: string; review: SafetyReview }>();
+    const stepOf = (input: PermissionAuthorizeInput): string => JSON.stringify([input.toolName, input.params]);
+    const classifier = this.safetyClassifier;
     return {
+      ...(classifier === null
+        ? {}
+        : {
+            announce: (inputs: readonly PermissionAuthorizeInput[]): void => {
+              ahead.clear();
+              const due = inputs.filter((i) => classifier.covers(i.toolName));
+              if (due.length < 2) return; // 只有一个要判：轮到它时再判，不会更慢
+              for (const input of due) {
+                const review = classifier.review(forPolicy(input));
+                if (review === null) continue;
+                review.catch(() => {}); // 可能没有人来取（hook 拦下了、中途停了）
+                ahead.set(input.toolCallId, { step: stepOf(input), review });
+              }
+            },
+          }),
       authorize: async (input) => {
-        // 策略多看两样（2026-11-15）：用户本人说的话、一次用本会话模型的调用。params 仍是 loop 冻结的同一份对象
-        const policyInput = Object.freeze({ ...input, userIntent: this.userIntent(), askModel: (r: { system: string; prompt: string }) => this.askModel(binding, r) });
+        const policyInput = forPolicy(input);
         // 先验形再看 kind：策略返回 null/"bogus" 时，这里要给出「非法裁决」而不是 TypeError
         let verdict = normalizeVerdict(await policy.authorize(policyInput));
         // 安全分类器排在策略之后：策略拒或问照它的；放行的、又不在免判名单上的，再判一次（扩展换了策略也照样判）。
@@ -4433,7 +4589,9 @@ export class Agent {
           this.safetyClassifier !== null &&
           (this.safetyClassifier.covers(input.toolName) || (await this.reviewAnyway?.(input)) === true)
         ) {
-          const judged = await this.safetyClassifier.judge(policyInput);
+          // 提前判过、参数没被 hook 改过的，用那次的结果
+          const early = ahead.get(input.toolCallId);
+          const judged = await this.safetyClassifier.judge(policyInput, early !== undefined && early.step === stepOf(input) ? early.review : null);
           verdict = normalizeVerdict(judged.verdict);
           // 分类器判拦：拒绝的分类标成 safety_classifier（观测用，给模型的话不变）
           if (verdict.kind === "deny") verdict = { ...verdict, cause: "safety_classifier" };
@@ -4480,20 +4638,24 @@ export class Agent {
   /**
    * 一次不带工具的模型调用（`PermissionPolicyInput.askModel`）：用这个 run 冻结的模型装备，受 run 的 signal 管。
    * 出错或被中止 → reject，不返回半截文字。不进 transcript、不记观测——它是授权的一部分，不是对话。
+   * 思考用这个模型最低的一档：有的模型关不掉（目录里没有 `off`），给它 `off` 会被忽略、按服务端缺省去想，一个词的回答也要等很久。
+   * `own`：不属于当前 run 的调用（宿主发起的工具调用）自己的 signal；不给就用当前 run 的。
    */
-  private async askModel(binding: RunModelBinding, request: { system: string; prompt: string }): Promise<string> {
+  private async askModel(binding: RunModelBinding, request: { system: string; prompt: string }, own?: AbortSignal): Promise<string> {
+    const signal = own ?? this.signal;
     const model = binding.model as Model;
     const apiKey = await binding.getApiKey?.(model.provider);
     const stream = await binding.streamFunction(
       model,
       { systemPrompt: request.system, messages: [{ role: "user", content: [{ type: "text", text: request.prompt }] }], tools: [] },
-      { ...(this.signal !== undefined ? { signal: this.signal } : {}), ...(apiKey !== undefined ? { apiKey } : {}), thinkingLevel: "off" },
+      { ...(signal !== undefined ? { signal } : {}), ...(apiKey !== undefined ? { apiKey } : {}), thinkingLevel: leastThinking(model) },
     );
     const final = await stream.result();
     if (final.stopReason === "error" || final.stopReason === "aborted") {
       throw new Error(final.error?.message ?? `the model call ended with ${final.stopReason}`);
     }
-    return final.content.map((b) => (b.type === "text" ? b.text : "")).join("");
+    // 只要正文，不要中途说明：判断按行找结论，进度粘在前面会让「ALLOW」不再独占一行，读成答不清
+    return textWithoutCommentary(final);
   }
 
   /**
@@ -4626,15 +4788,13 @@ export class Agent {
         // 这一轮送模的上下文有多大，provider 说了算（输入 + 它自己的输出 = 下一轮至少这么大）
         const tokens = input.usage.inputTokens + input.usage.outputTokens;
         this._state.contextTokens = tokens;
-        // 校准比：真值扣掉固定开销（工具 schema、每轮注入），与同一份视图（system + prompt 消息 + 到这条 assistant 为止的投影；
+        // 校准比：真值扣掉固定开销（工具 schema），与同一份视图（system + prompt 消息 + 到这条 assistant 为止的投影；
         // usage 事件紧跟它的 message_end）的字符估之比——与压缩流水线同一个算法（`calibrationFrom`）。
         // 记下来给手动压缩与下一个 run 的首轮用——那两处没有 usage 基准
         const raw = this.lastPrefixEstimate + estimateTokens(buildWorkingMessages(this._state.messages, this._state.compaction));
         if (raw > 0) {
           const menu = visibleTools(this.tools, this.loadedTools, this.restriction());
-          const names = new Set(menu.map((t) => t.name));
-          const injections = this.promptSources((n) => names.has(n)).flatMap((src) => src.turnInjections?.() ?? []);
-          this.lastCalibration = calibrationFrom(tokens, raw, fixedOverhead(menu, injections));
+          this.lastCalibration = calibrationFrom(tokens, raw, fixedOverhead(menu));
         }
         this._state.usage = {
           inputTokens: this._state.usage.inputTokens + input.usage.inputTokens,
@@ -4847,7 +5007,7 @@ export class Agent {
    * 与结尾的 finalSnapshot 同形，一比就知道这个 run 改了什么。状态里的 `activeRunId` 是 Agent 此刻开着的 admission run：
    * 主循环就是它自己，隔离子循环是派出它的那个（或者没有）。
    */
-  private observeRunStarted(runId: string, startedBy: "permit-executor" | "subloop"): void {
+  private observeRunStarted(runId: string, startedBy: RunStartedBy): void {
     const rt = this.observationRuntime();
     if (rt === undefined) return;
     rt.startRun(runId, this.observationIdentity(), startedBy, this.observableState(rt, this.admittedRunId()));
@@ -5096,6 +5256,12 @@ function subagentShape(spec: SubagentSpec, prepared: Readonly<{ system: Subagent
   } as const;
 }
 
+/** 这个模型想得最少的一档：目录里第一档有映射的。没有档位表的照发 `off`（方言没有可发的，等于不发）。 */
+function leastThinking(model: Model): ThinkingLevel {
+  const map = model.thinkingLevelMap;
+  return ([...THINKING_LEVELS] as ThinkingLevel[]).find((level) => map?.[level] != null) ?? "off";
+}
+
 /** 子循环的结果 → 工具看到的结果：完成时带最后一条回复的正文；三种结局都带上已交的回执。 */
 function subagentOutcome(result: LoopResult, receipts: readonly Receipt[]): SubagentOutcome {
   if (result.outcome.kind === "aborted") return { kind: "aborted", receipts };
@@ -5108,15 +5274,20 @@ function subagentOutcome(result: LoopResult, receipts: readonly Receipt[]): Suba
   return { kind: "completed", text, ...(commentary !== "" ? { commentary } : {}), assistantMessages: assistant.length, receipts };
 }
 
-/** 后台子 agent 的收尾通知：回执已经逐条投过，这里只报终态与条数；没交过回执才带末条正文。 */
-function subagentEndNotice(task: { id: string; status: string; error: string | null }, label: string, final: SubagentOutcome): string {
+/** 后台子 agent 的收尾通知：回执已经逐条投过，这里只报终态与条数；没交过回执（fork 恒没有）才带末条正文。 */
+function subagentEndNotice(task: { id: string; status: string; error: string | null }, label: string, final: SubagentOutcome, mode: SubagentSpec["mode"]): string {
   const head = `Subagent ${task.id} (${label})`;
   const n = final.receipts.length;
   const status = finalStatusOf(final.receipts);
   if (final.kind === "completed") {
-    if (n === 0) return `${head} finished without a receipt. Its reply:\n${final.text === "" ? "(no reply)" : final.text}`;
+    // 只报了进度就停了：与前台同一个说法，写明没有最终回答、附上那段进度，不丢掉也不拿它冒充结论
+    const progress = final.commentary === undefined ? "" : `\nIts last progress note:\n${final.commentary}`;
+    if (n === 0) {
+      if (final.text === "" && progress !== "") return `${head} stopped without a final answer.${progress}`;
+      return `${head} finished${mode === "fork" ? "" : " without a receipt"}. Its reply:\n${final.text === "" ? "(no reply)" : final.text}`;
+    }
     let text = `${head} finished: ${n} receipt(s), final status ${status}.`;
-    if (status === "working") text += `\nIt ended without a closing receipt.${final.text === "" ? "" : `\nIts last reply:\n${final.text}`}`;
+    if (status === "working") text += `\nIt ended without a closing receipt.${final.text === "" ? progress : `\nIts last reply:\n${final.text}`}`;
     return text;
   }
   const tail = n === 0 ? "" : ` (${n} receipt(s) were delivered before it stopped; last status ${status})`;

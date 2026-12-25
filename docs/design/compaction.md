@@ -56,7 +56,7 @@ type CompactionState = { spans: readonly CompactionSpan[]; clearedBefore: number
 | `projectRange` / `buildWorkingMessages` | 状态 × transcript → 送模消息；段 → 一条 `user`/`harness`；清掉的 toolResult → 占位副本；折掉的 skill 正文紧跟最后一段重新附上（[决策](../decisions/implemented/2026-12-24-skill-body-once.md)）；其余**同一个对象** |
 | `measureContext` | 当前上下文估算：有 usage 基准就「基准 + 基准之后的字符估」，没有就「system + 整个视图的字符估」 |
 
-`runTurn()` 第一步就是 `buildWorkingMessages(context.messages, context.compaction)`，之后再拼每轮注入、过 `transformContext` 与 `contextBeforeBuild`，见 [`runTurn()`](../../packages/core/src/loop/run-turn.ts#symbol=runTurn)。压缩之后模型看到的结构固定是：
+`runTurn()` 第一步就是 `buildWorkingMessages(context.messages, context.compaction)`，之后过 `transformContext` 与 `contextBeforeBuild`，见 [`runTurn()`](../../packages/core/src/loop/run-turn.ts#symbol=runTurn)。压缩之后模型看到的结构固定是：
 
 ```text
 system                       不变，每 run 装配一次，不含摘要
@@ -65,7 +65,7 @@ system                       不变，每 run 装配一次，不含摘要
                              没有折掉 skill、或最后一段是应急省略，就没有这条
 [原文尾巴]                   下标 < clearedBefore 的 toolResult（skill 正文除外）正文换成
                              "[Tool result cleared to save context: N characters omitted (message #k, tool call "id").]"
-[turn injections]            任务清单：本来就每轮重注入，压缩自动不丢
+[environment · task]         任务清单被折掉或清掉时，下一轮开头追加一条现行的（进 transcript）；还看得见就没有
 ```
 
 ## 4. 流水线
@@ -85,9 +85,9 @@ system                       不变，每 run 装配一次，不含摘要
 
 **预算**（`compactionBudget()`）：
 
-- `used`：以本 run 最近一次 `usage` 的 `inputTokens + outputTokens` 为基准（它量的是那条 assistant 之前的视图加它自己的输出，含工具 schema 与每轮注入），之后入账的消息按字符估；压缩一发生基准作废，回到「system + 视图」字符估加固定开销，直到下一轮 usage 回来。provider 没报 usage 的路径（FakeProvider、测试）只有字符估。
-- **固定开销**（[`fixedOverhead()`](../../packages/core/src/compaction/pipeline.ts#symbol=fixedOverhead)）：本轮菜单的工具 schema 与每轮注入。usage 里有它们、消息字符估里没有，所以单独估（JSON 按字符、不乘校准比）、单独加。
-- **校准比**：字符估（4 字符 ≈ 1 token）对中文低 2–4 倍，而阶段之间只能重新字符估——两个量纲直接比，中文会话会在第一段就「够了」。所以每次 usage 到达时算一次 `(真 token − 固定开销) / 同一份视图（system + 消息）的字符估`（[`calibrationFrom()`](../../packages/core/src/compaction/pipeline.ts#symbol=calibrationFrom)），之后流水线里 system 与消息的字符估、给阶段的 `input.estimate`、压完报出去的 `contextTokens` 都按它换算（范围夹在 0.2–10）。不扣固定开销的话，会话早期工具定义占了大头，比值被抬到 3–4，之后每个大工具结果都被放大，真实占用约 1/3 窗口就触发压缩（2026-11-03，[固定开销](../../packages/core/test/compaction.test.ts#test=校准比不把固定开销当乘数usage-里的工具-schema-每轮注入单独算会话早期读几个大文件不会在真实占用约-13-窗口时就触发压缩)）。Agent 记住最近一次算出的比值（同一个算法）：手动压缩（run 之外）与新 run 的首轮没有 usage 基准，就沿用它；`reset()` 归 1。判据：同一段对话的 ASCII 版与中文版，跑过的阶段一致；手动压缩报出的值明显高于裸字符估。
+- `used`：以本 run 最近一次 `usage` 的 `inputTokens + outputTokens` 为基准（它量的是那条 assistant 之前的视图加它自己的输出，含工具 schema），之后入账的消息按字符估；压缩一发生基准作废，回到「system + 视图」字符估加固定开销，直到下一轮 usage 回来。provider 没报 usage 的路径（FakeProvider、测试）只有字符估。
+- **固定开销**（[`fixedOverhead()`](../../packages/core/src/compaction/pipeline.ts#symbol=fixedOverhead)）：本轮菜单的工具 schema。usage 里有它、消息字符估里没有，所以单独估（JSON 按字符、不乘校准比）、单独加。
+- **校准比**：字符估（4 字符 ≈ 1 token）对中文低 2–4 倍，而阶段之间只能重新字符估——两个量纲直接比，中文会话会在第一段就「够了」。所以每次 usage 到达时算一次 `(真 token − 固定开销) / 同一份视图（system + 消息）的字符估`（[`calibrationFrom()`](../../packages/core/src/compaction/pipeline.ts#symbol=calibrationFrom)），之后流水线里 system 与消息的字符估、给阶段的 `input.estimate`、压完报出去的 `contextTokens` 都按它换算（范围夹在 0.2–10）。不扣固定开销的话，会话早期工具定义占了大头，比值被抬到 3–4，之后每个大工具结果都被放大，真实占用约 1/3 窗口就触发压缩（2026-11-03，[固定开销](../../packages/core/test/compaction.test.ts#test=校准比不把固定开销当乘数usage-里的工具-schema-单独算会话早期读几个大文件不会在真实占用约-13-窗口时就触发压缩)）。Agent 记住最近一次算出的比值（同一个算法）：手动压缩（run 之外）与新 run 的首轮没有 usage 基准，就沿用它；`reset()` 归 1。判据：同一段对话的 ASCII 版与中文版，跑过的阶段一致；手动压缩报出的值明显高于裸字符估。
 - 图片按尺寸估（[`imageTokens()`](../../packages/core/src/image.ts#symbol=imageTokens)：宽 × 高 ÷ 750，从 base64 的文件头读尺寸），认不出尺寸按 `IMAGE_TOKEN_ESTIMATE`（1 200），绝不按 base64 长度；`toolResult.images` 也算进去。
 - `target = contextWindow − reserveTokens`，`reserveTokens` 缺省 `max(maxOutputTokens, 16 000)`。
 - `goal`：auto / manual 是 `min(target − 10% window, COMPACTION_GOAL_MAX_TOKENS)`（减一截免得下一轮又碰线；20 万封顶，百万窗口的模型压完不再长期带着约 90 万 token），overflow 是半窗。决策见 [压缩目标封顶](../decisions/implemented/2026-11-03-compaction-goal-cap.md)。

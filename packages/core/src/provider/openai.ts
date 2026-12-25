@@ -57,6 +57,12 @@ const isReasoningField = (v: string | undefined): v is ReasoningField =>
 const THINKING_ENABLED = { thinking: { type: "enabled", clear_thinking: false } } as const;
 
 /**
+ * GLM 两款的请求参数：开着思考，加 `tool_stream`——这家不带它时工具参数攒到最后一次给，前端在模型写参数的那段时间收不到东西
+ * （docs.z.ai 的 chat completion 参考：缺省 false，GLM-5.3 系支持）。
+ */
+const GLM_PARAMS = { ...THINKING_ENABLED, tool_stream: true } as const;
+
+/**
  * 关掉 thinking。**MiniMax M3 用它**（M3 官方可以关；关不掉的 M2.x 已从目录摘掉）。
  *
  * **两个常量必须并存，不是重复**：GLM 走「开着并回传」，MiniMax 走「关掉」，是两家不同的取舍。
@@ -369,7 +375,10 @@ type OpenAiStreamError = { message?: string | null; type?: string | null; code?:
 
 /**
  * 一轮响应的状态机 + 定稿累积。
- * 块不变量(dialect.ts ①②)由 `ensure`/`close` 保证:同一时刻至多一个块打开,end 必配 start。
+ * 块不变量(dialect.ts ①②)由 `ensure`/`close`/`advance` 保证:同一时刻至多一个块打开,end 必配 start。
+ *
+ * **工具参数边生成边发，但同一时刻只发一个调用**：多个调用的片段可以交错到达，而块必须一个接一个。所以按第一次出现的顺序，
+ * 最早还没发完的那个（`live`）来一段发一段，其余的攒在 `calls` 里；`live` 收全了、又有别的东西等着，才收口换下一个。
  */
 class Turn {
   private open: "text" | "thinking" | null = null;
@@ -380,11 +389,16 @@ class Turn {
   /** 这一轮的思考来自哪个字段。缺省用最通行的那个。 */
   private reasoningField: ReasoningField = "reasoning_content";
   /**
-   * 这一轮的工具调用，按**第一次出现**的顺序。片段按归属键累积（`feed`），流结束时才解析、才发事件（`finish`）——
+   * 这一轮的工具调用，按**第一次出现**的顺序。片段按归属键累积（`feed`），流结束时才解析（`finish`）——
    * 多个调用的片段可以交错到达（index 0、1、0、1），切到下一个调用时前一个还没收全。
-   * `synthetic`：上游没给 id，先用自造的占位；之后的片段带来真 id 就换上（事件在 finish 才发，换得了）。
+   * `synthetic`：上游没给 id，先用自造的占位；之后的片段带来真 id 就换上（真 id 到之前不开始发事件，所以换得了）。
+   * `closed`：它的事件已经发完（发过 `toolcall_end`）。
    */
-  private calls: { id: string; synthetic: boolean; index: number | undefined; name: string; args: string }[] = [];
+  private calls: { id: string; synthetic: boolean; index: number | undefined; name: string; args: string; closed: boolean }[] = [];
+  /** 正在实时发的那个调用：发过 `toolcall_start`、还没发 `toolcall_end`。 */
+  private live: Turn["calls"][number] | null = null;
+  /** `live` 还没收全时到的正文与思考：等它收口再发。 */
+  private held: { kind: "text" | "thinking"; text: string }[] = [];
   /** 最近一次收到片段的调用：既没 index 也没 id 的片段接在它后面。 */
   private lastCall: Turn["calls"][number] | null = null;
   /** 这一轮无效（参数不可解析、到最后都没有名字）、被丢掉的工具调用数（`finish` 判「要工具却一个都没有」时报出来）。 */
@@ -407,15 +421,11 @@ class Turn {
       const chunkText = delta?.[field];
       if (chunkText == null || chunkText === "") continue;
       this.reasoningField = field; // 记住来源字段：回传要写回同一个
-      yield* this.ensure("thinking");
-      this.thinkingBuf += chunkText;
-      yield { type: "thinking_delta", text: chunkText };
+      yield* this.speak("thinking", chunkText);
       break; // 有的端点同一段思考在两个字段里各发一份，别累加两遍
     }
     if (delta?.content != null && delta.content !== "") {
-      yield* this.ensure("text");
-      this.textBuf += delta.content;
-      yield { type: "text_delta", text: delta.content };
+      yield* this.speak("text", delta.content);
     }
     for (const tc of delta?.tool_calls ?? []) {
       const id = typeof tc.id === "string" && tc.id !== "" ? tc.id : undefined;
@@ -445,7 +455,7 @@ class Turn {
           yield* this.takeWarnings();
           continue;
         }
-        call = { id: id ?? `call_${crypto.randomUUID()}`, synthetic: id === undefined, index, name: name ?? "", args: "" };
+        call = { id: id ?? `call_${crypto.randomUUID()}`, synthetic: id === undefined, index, name: name ?? "", args: "", closed: false };
         this.calls.push(call);
       } else {
         if (call.name === "" && name !== undefined) call.name = name; // 名字晚一段才到
@@ -457,8 +467,22 @@ class Turn {
       }
       // `arguments: null` 是「这段没有参数」，不是字面量 "null"
       const args = tc.function?.arguments;
-      if (typeof args === "string" && args !== "") call.args += args;
       this.lastCall = call;
+      if (typeof args === "string" && args !== "") {
+        if (!call.closed) {
+          call.args += args;
+          if (call === this.live) yield { type: "toolcall_delta", argsText: args };
+        } else if (args.trim() !== "") {
+          // 收口时它已经是一个完整的 JSON 对象，后面再接什么都解不开
+          yield {
+            type: "warning",
+            code: "tool_call_fragment_dropped",
+            message: `工具调用 '${call.name}' 的参数已经收全，又来了一段：已丢弃`,
+            toolCall: { id: call.id, name: call.name, args },
+          };
+        }
+      }
+      yield* this.advance();
     }
     if (choice?.finish_reason != null) {
       const mapped = mapStop(choice.finish_reason);
@@ -479,10 +503,12 @@ class Turn {
   }
 
   /**
-   * 收尾:关掉未收口的块;工具调用到这时才定稿——按第一次出现的顺序,每个发一组 start / delta / end(参数已收全),
-   * 无效的(参数不可解析、到最后都没有名字)只告警、不发事件、不进定稿;最后发 done。
+   * 收尾:关掉未收口的块;工具调用到这时才定稿。还没发过事件的按第一次出现的顺序,每个发一组 start / delta / end(参数已收全),
+   * 其中无效的(参数不可解析、到最后都没有名字)只告警、不发事件。实时发过的那些不再发;参数不可解析时告警由壳发
+   * (它在 `toolcall_end` 上用同一个判据),这里只记数。无效的都不进定稿;最后发 done。
    */
   *finish(): Generator<ProviderEvent> {
+    yield* this.closeLive();
     yield* this.close();
     // 上游以异常原因收尾：已流出的正文由壳留进失败消息，工具调用不交出去（这一轮不算数，不该执行）
     if (this.stopError !== null) {
@@ -493,6 +519,7 @@ class Turn {
       const parsed = call.name === "" ? null : parseArgs(call.args);
       if (parsed === null) {
         this.dropped += 1;
+        if (call.closed) continue;
         yield {
           type: "warning",
           code: "tool_call_dropped",
@@ -502,9 +529,11 @@ class Turn {
         };
         continue;
       }
-      yield { type: "toolcall_start", toolCallId: call.id, name: call.name };
-      if (call.args !== "") yield { type: "toolcall_delta", argsText: call.args };
-      yield { type: "toolcall_end" };
+      if (!call.closed) {
+        yield { type: "toolcall_start", toolCallId: call.id, name: call.name };
+        if (call.args !== "") yield { type: "toolcall_delta", argsText: call.args };
+        yield { type: "toolcall_end" };
+      }
       this.blocks.push({ type: "tool_use", id: call.id, name: call.name, input: parsed });
     }
     yield* this.takeWarnings();
@@ -527,6 +556,54 @@ class Turn {
       model: { provider: this.model.provider, id: this.model.id },
     };
     yield { type: "done", message };
+  }
+
+  /** 正文或思考来了一段。工具参数正收到一半就先攒着；已经收全就收口，照常发。 */
+  private *speak(kind: "text" | "thinking", text: string): Generator<ProviderEvent> {
+    if (this.live !== null) {
+      if (!isCompleteArgs(this.live.args)) {
+        this.held.push({ kind, text });
+        return;
+      }
+      yield* this.closeLive();
+    }
+    yield* this.ensure(kind);
+    if (kind === "text") {
+      this.textBuf += text;
+      yield { type: "text_delta", text };
+    } else {
+      this.thinkingBuf += text;
+      yield { type: "thinking_delta", text };
+    }
+  }
+
+  /**
+   * 该实时发哪个调用：正在发的收全了、后面又有等着的，就收口；没有正在发的，就开最早还没发完的那个。
+   * 名字与真 id 到齐才开——`toolcall_start` 发出去就改不了，而工具结果要按这个 id 回传。始终不齐的留给 `finish`。
+   */
+  private *advance(): Generator<ProviderEvent> {
+    if (this.live !== null) {
+      const waiting = this.calls.some((c) => !c.closed && c !== this.live);
+      if (!waiting || !isCompleteArgs(this.live.args)) return;
+      yield* this.closeLive();
+    }
+    const next = this.calls.find((c) => !c.closed);
+    if (next === undefined || next.synthetic || next.name === "") return;
+    yield* this.close();
+    this.live = next;
+    yield { type: "toolcall_start", toolCallId: next.id, name: next.name };
+    if (next.args !== "") yield { type: "toolcall_delta", argsText: next.args };
+    yield* this.advance(); // 等着的可能早就收全了：接着看下一个
+  }
+
+  private *closeLive(): Generator<ProviderEvent> {
+    if (this.live === null) return;
+    this.live.closed = true;
+    this.live = null;
+    yield { type: "toolcall_end" };
+    const held = this.held;
+    this.held = [];
+    for (const h of held) yield* this.speak(h.kind, h.text);
   }
 
   private *ensure(kind: "text" | "thinking"): Generator<ProviderEvent> {
@@ -566,6 +643,11 @@ class Turn {
     this.pendingWarnings = [];
     yield* w;
   }
+}
+
+/** 参数是不是已经收全：一个完整的 JSON 对象。空串不算——可能只是还没开始给。先看末尾是不是 `}`，免得每段都解析一遍。 */
+function isCompleteArgs(args: string): boolean {
+  return args.trimEnd().endsWith("}") && parseArgs(args) !== null;
 }
 
 /**
@@ -988,8 +1070,8 @@ export function zaiCodingProvider(opts: BuiltinProviderOptions = {}): Provider {
     // 官方旗舰；flash 是 1/10 价、唯一收图的那个
     defaultModelId: "glm-5.3",
     models: [
-      { id: "glm-5.3", api: OPENAI_COMPLETIONS_API, name: "GLM-5.3", capabilities: { reasoning: true, contextWindow: 1_000_000, maxOutputTokens: 131_072 }, params: THINKING_ENABLED, thinkingLevelMap: LOW_HIGH_MAX_FOLD },
-      { id: "glm-5.3-flash", api: OPENAI_COMPLETIONS_API, name: "GLM-5.3-Flash", capabilities: { reasoning: true, vision: true, contextWindow: 1_000_000, maxOutputTokens: 131_072 }, params: THINKING_ENABLED, thinkingLevelMap: LOW_HIGH_MAX_FOLD },
+      { id: "glm-5.3", api: OPENAI_COMPLETIONS_API, name: "GLM-5.3", capabilities: { reasoning: true, contextWindow: 1_000_000, maxOutputTokens: 131_072 }, params: GLM_PARAMS, thinkingLevelMap: LOW_HIGH_MAX_FOLD },
+      { id: "glm-5.3-flash", api: OPENAI_COMPLETIONS_API, name: "GLM-5.3-Flash", capabilities: { reasoning: true, vision: true, contextWindow: 1_000_000, maxOutputTokens: 131_072 }, params: GLM_PARAMS, thinkingLevelMap: LOW_HIGH_MAX_FOLD },
     ],
     api: createProviderStreams(openAiDialect({ baseUrl, ...(opts.fetchFn !== undefined ? { fetchFn: opts.fetchFn } : {}) })),
   });

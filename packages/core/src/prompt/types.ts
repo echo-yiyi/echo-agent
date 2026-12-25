@@ -14,10 +14,8 @@
 // 缓存按请求体三个载体保证(tools → system → messages,任何一处字节变,其后全失效):
 //   tools    一轮内集合不变(轮边界调和)+ **投影按名排序**(注册时序天然不稳定,尤其 MCP 异步连接)
 //   system   每次 run 装配一次(冻结的是时刻);段按 order 升序,变化频繁的段给大 order 沉底;空段丢弃
-//   messages 最前面是 messages 载体的段(每次 run 装配一次,文本没变就是同一条);transcript 只 push;
-//            每轮注入永远拼在最末尾,不进 transcript
-
-import type { AgentMessage } from "../messages.ts";
+//   messages 最前面是 messages 载体的段(每次 run 装配一次,文本没变就是同一条);transcript 只 push,
+//            末尾不临时贴东西(贴的那份每次挪位置,整段对话的缓存就作废)
 
 /**
  * 一次装配的上下文:装配那一刻 Agent 的事实,只读。段的 `render` 与变量 provider 都拿它。
@@ -95,11 +93,3 @@ export type PromptVariable = (ctx: AssembleContext) => string | undefined;
 
 /** 变量名合法形状:段文本里 `{{` 与 `}}` 之间写的样子。 */
 export const PROMPT_VARIABLE_NAME = /^[a-z][a-z0-9_]*$/;
-
-/**
- * 每轮注入的来源(Agent 内部用):run 中途会变的内容,拼在消息末尾、不进 transcript。
- * system 段不再从这里供货——那是 `AgentPrompt` registry 的事。
- */
-export interface PromptSource {
-  turnInjections?(): readonly AgentMessage[];
-}

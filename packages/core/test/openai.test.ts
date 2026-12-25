@@ -123,9 +123,10 @@ test("参数 JSON 坏掉:warning + 块丢弃,不塞半截参数；一个能执�
       ]),
     ),
   );
-  const d = openAiDialect({ baseUrl: "https://x/v1", fetchFn: fn });
-  const events = await collect(d.request(MODEL, CTX, {}));
-  expect(events.some((e) => e.type === "warning" && e.code === "tool_call_dropped")).toBe(true);
+  // 实时发过开头的调用由壳告警（与另两个方言相同），所以过壳看；只告警一次
+  const events: ProviderEvent[] = [];
+  for await (const e of createProviderStreams(openAiDialect({ baseUrl: "https://x/v1", fetchFn: fn })).stream(MODEL, CTX, {})) events.push(e as ProviderEvent);
+  expect(events.filter((e) => e.type === "warning")).toMatchObject([{ code: "tool_call_dropped", toolCall: { id: "c1", name: "x", args: "{bad" } }]);
   // 2026-11-03：此前以 done{stopReason: tool_use, content: []} 收尾——循环拿着空消息再来一轮，空转到迭代上限、一直没有回复
   const last = events.at(-1) as Extract<ProviderEvent, { type: "error" }>;
   expect(last.type).toBe("error");
@@ -202,7 +203,8 @@ test("两个调用的片段交错到达（index 0、1、0、1，后续段 id: nu
   expect(done.message.content).toEqual(expected);
   expect(events.map((e) => e.type)).toEqual([
     "start",
-    "toolcall_start", "toolcall_delta", "toolcall_end",
+    // 第一个边收边发，第二个攒着；第一个收全了才轮到它
+    "toolcall_start", "toolcall_delta", "toolcall_delta", "toolcall_end",
     "toolcall_start", "toolcall_delta", "toolcall_end",
     "done",
   ]);
@@ -212,6 +214,90 @@ test("两个调用的片段交错到达（index 0、1、0、1，后续段 id: nu
   for await (const item of shell.stream(MODEL, CTX, {}) as AsyncIterable<{ type: string; partial: { content: unknown[] } }>) items.push(item);
   expect(items.some((i) => i.type === "warning")).toBe(false);
   expect(items.findLast((i) => i.type === "toolcall_end")!.partial.content).toEqual(expected);
+});
+
+/* ── 2026-12-24 工具参数边生成边发 ── */
+
+const toolChunk = (index: number, args: string | null, head: { id?: string; name?: string } = {}) => ({
+  choices: [{ delta: { tool_calls: [{ index, ...(head.id !== undefined ? { id: head.id } : {}), function: { ...(head.name !== undefined ? { name: head.name } : {}), arguments: args } }] } }],
+});
+const said = (content: string) => ({ choices: [{ delta: { content } }] });
+const thought = (reasoning_content: string) => ({ choices: [{ delta: { reasoning_content } }] });
+const endTools = { choices: [{ delta: {}, finish_reason: "tool_calls" }] };
+const eventsOf = async (chunks: unknown[]): Promise<ProviderEvent[]> => {
+  const { fn } = fakeFetch(() => new Response(sse(chunks)));
+  return collect(openAiDialect({ baseUrl: "https://x/v1", fetchFn: fn }).request(MODEL, CTX, {}));
+};
+
+test("工具参数边生成边发：流还没结束就收到 toolcall_start 和逐段的 toolcall_delta，前面的正文先收口", async () => {
+  let push!: (chunk: unknown) => void;
+  let end!: () => void;
+  const body = new ReadableStream<Uint8Array>({
+    start(c) {
+      push = (chunk) => c.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(chunk)}\n\n`));
+      end = () => c.close();
+    },
+  });
+  const { fn } = fakeFetch(() => new Response(body));
+  const it = openAiDialect({ baseUrl: "https://x/v1", fetchFn: fn }).request(MODEL, CTX, {})[Symbol.asyncIterator]();
+  const next = async (n: number): Promise<unknown[]> => {
+    const out: unknown[] = [];
+    for (let i = 0; i < n; i++) out.push((await it.next()).value);
+    return out;
+  };
+  push(said("我来写"));
+  expect(await next(3)).toEqual([{ type: "start" }, { type: "text_start" }, { type: "text_delta", text: "我来写" }]);
+  push(toolChunk(0, "", { id: "c1", name: "write_file" }));
+  expect(await next(2)).toEqual([{ type: "text_end" }, { type: "toolcall_start", toolCallId: "c1", name: "write_file" }]);
+  push(toolChunk(0, '{"text":'));
+  expect(await next(1)).toEqual([{ type: "toolcall_delta", argsText: '{"text":' }]);
+  push(toolChunk(0, '"很长"}'));
+  expect(await next(1)).toEqual([{ type: "toolcall_delta", argsText: '"很长"}' }]);
+  push(endTools);
+  end();
+  const rest = await next(2);
+  expect(rest[0]).toEqual({ type: "toolcall_end" });
+  // 没有标记的家：带工具调用的消息里，正文也不标
+  expect((rest[1] as { message: { content: unknown } }).message.content).toEqual([
+    { type: "text", text: "我来写" },
+    { type: "tool_use", id: "c1", name: "write_file", input: { text: "很长" } },
+  ]);
+});
+
+test("真 id 与名字到齐才开始发：在那之前攒着，到齐时一次补上；始终没有真 id 的留到流结束，用占位 id 发", async () => {
+  const late = await eventsOf([toolChunk(0, '{"a":'), toolChunk(0, "1", { name: "x" }), toolChunk(0, "}", { id: "real" }), endTools]);
+  expect(late.slice(1, -1)).toEqual([{ type: "toolcall_start", toolCallId: "real", name: "x" }, { type: "toolcall_delta", argsText: '{"a":1}' }, { type: "toolcall_end" }]);
+
+  const never = await eventsOf([toolChunk(0, '{"a":', { name: "x" }), toolChunk(0, "1}"), endTools]);
+  expect(never.map((e) => e.type)).toEqual(["start", "toolcall_start", "toolcall_delta", "toolcall_end", "done"]);
+  const start = never[1] as Extract<ProviderEvent, { type: "toolcall_start" }>;
+  expect(start.toolCallId).toStartWith("call_");
+  expect((never.at(-1) as Extract<ProviderEvent, { type: "done" }>).message.content).toEqual([{ type: "tool_use", id: start.toolCallId, name: "x", input: { a: 1 } }]);
+});
+
+test("参数收到一半来了正文或思考：攒着，工具收口后再发，块不互相打断；定稿仍是正文与思考在前、工具在后", async () => {
+  const events = await eventsOf([toolChunk(0, '{"a":', { id: "c1", name: "x" }), said("顺便"), thought("想想"), toolChunk(0, "1}"), said("说完"), endTools]);
+  expect(events.slice(1, -1)).toEqual([
+    { type: "toolcall_start", toolCallId: "c1", name: "x" }, { type: "toolcall_delta", argsText: '{"a":' }, { type: "toolcall_delta", argsText: "1}" }, { type: "toolcall_end" },
+    { type: "text_start" }, { type: "text_delta", text: "顺便" }, { type: "text_end" },
+    { type: "thinking_start" }, { type: "thinking_delta", text: "想想" }, { type: "thinking_end", signature: "reasoning_content" },
+    { type: "text_start" }, { type: "text_delta", text: "说完" }, { type: "text_end" },
+  ]);
+  expect((events.at(-1) as Extract<ProviderEvent, { type: "done" }>).message.content).toEqual([
+    { type: "text", text: "顺便" },
+    { type: "thinking", thinking: "想想", signature: "reasoning_content", origin: ORIGIN },
+    { type: "text", text: "说完" },
+    { type: "tool_use", id: "c1", name: "x", input: { a: 1 } },
+  ]);
+});
+
+test("收口之后又来了它的片段：丢掉并告警，已经收全的参数不受影响；只有空白的不告警", async () => {
+  const events = await eventsOf([toolChunk(0, '{"a":1}', { id: "c1", name: "x" }), toolChunk(1, "{}", { id: "c2", name: "y" }), toolChunk(0, " \n"), toolChunk(0, "多的"), endTools]);
+  expect(events.filter((e) => e.type === "warning")).toMatchObject([{ code: "tool_call_fragment_dropped", toolCall: { id: "c1", name: "x", args: "多的" } }]);
+  expect((events.at(-1) as Extract<ProviderEvent, { type: "done" }>).message.content).toEqual([
+    { type: "tool_use", id: "c1", name: "x", input: { a: 1 } },
+    { type: "tool_use", id: "c2", name: "y", input: {} },
+  ]);
 });
 
 test("id、name 都是 null 的片段不开新调用：没有 index、前面也没有可接的调用 → 丢掉并告警；之后的正常调用不受影响", async () => {
@@ -736,10 +822,10 @@ test("DeepSeek 这家开着这个开关（pi 的探测规则就是 isDeepSeek，
   expect(assistant["reasoning_content"]).toBe("");
 });
 
-test("GLM：thinking 开着且 clear_thinking:false（preserved thinking 要的就是这个）", () => {
+test("GLM：thinking 开着且 clear_thinking:false（preserved thinking 要的就是这个）；带 tool_stream，工具参数才分段给——别家不带", () => {
   const provider = zaiCodingProvider();
   for (const model of provider.getModels()) {
-    expect([model.id, model.params]).toEqual([model.id, { thinking: { type: "enabled", clear_thinking: false } }]);
+    expect([model.id, model.params]).toEqual([model.id, { thinking: { type: "enabled", clear_thinking: false }, tool_stream: true }]);
     expect([model.id, model.capabilities?.reasoning]).toEqual([model.id, true]);
   }
 });

@@ -140,6 +140,31 @@ test("子 agent 交回的正文不含中途说明；只报了进度就停了的�
   );
 });
 
+test("后台子 agent 只报了进度就停了：收尾通知写明没有最终回答、附上那段进度，不说成「没有回复」；fork 与 fresh 都是", async () => {
+  const notice = async (params: Record<string, unknown>, child: ScriptedTurn[]): Promise<string> => {
+    const parent = scriptedStreamFn([toolTurn("c1", "subagent", { prompt: "look around", background: true, ...params }), textTurn("started"), textTurn("noted"), textTurn("noted again")]);
+    const kid = scriptedStreamFn(child);
+    const agent = await agentWith((m, c, o) => {
+      const isChild = c.messages.some((x) => x.role === "user" && JSON.stringify(x.content) === JSON.stringify([{ type: "text", text: "look around" }]));
+      return (isChild ? kid : parent)(m, c, o);
+    });
+    await agent.prompt("go");
+    const notices = (): string[] => agent.state.messages.filter((m) => m.role === "environment").map((m) => JSON.stringify(m.content));
+    const closing = (): string | undefined => notices().find((t) => /stopped without|finished/.test(t));
+    await until(() => closing() !== undefined, "收尾通知");
+    const text = closing()!;
+    await agent.dispose();
+    return text;
+  };
+  const progress = phasedTurn({ type: "text", text: "checking the logs", phase: "commentary" });
+  for (const mode of [{ mode: "fork" }, { mode: "fresh", tools: [] }]) {
+    expect(await notice(mode, [progress])).toContain("stopped without a final answer.\\nIts last progress note:\\nchecking the logs");
+  }
+  expect(await notice({ mode: "fresh", tools: [] }, [toolTurn("k1", "report", { status: "working", summary: "on it" }), progress])).toContain(
+    "It ended without a closing receipt.\\nIts last progress note:\\nchecking the logs",
+  );
+});
+
 test("回执（2026-09-14 拍板）：子多次 report 不停循环；父拿到的是全部回执按序，末条 status 是终态，子的收尾正文不掺进来", async () => {
   const { fn, childSeen } = routed(
     [toolTurn("c1", "subagent", { prompt: "do it", system: "You are thorough.", tools: [] }), textTurn("parent done")],
@@ -297,11 +322,11 @@ test("不可委派（2026-09-14 拍板）：标了 delegable: false 的工具 fr
 test("fork（2026-09-14 拍板）：子继承父的 system、父的对话（截到派它的那条 assistant 之前）与父的工具菜单；父只拿到子的回复", async () => {
   const { fn, parentSeen, childSeen } = routedByTask(
     [toolTurn("c1", "subagent", { prompt: "FORK-TASK check the tail", mode: "fork" }), textTurn("parent done")],
-    [toolTurn("k1", "report", { status: "done", summary: "tail is fine" }), textTurn("forked reply")],
+    [toolTurn("k1", "ping", {}), textTurn("forked reply")],
   );
   const agent = await agentWith(fn);
   await agent.prompt("PARENT-ONLY-TOKEN");
-  expect(toolResults(agent)).toEqual([{ name: "subagent", content: "#1 [done] tail is fine", isError: false }]);
+  expect(toolResults(agent)).toEqual([{ name: "subagent", content: "forked reply", isError: false }]);
   expect(childSeen.length).toBe(2);
   const first = childSeen[0]!;
   // system 与父的一样（同一份装配），不是 null 也不是模型给的
@@ -310,8 +335,8 @@ test("fork（2026-09-14 拍板）：子继承父的 system、父的对话（截�
   expect(first.body).toContain("PARENT-ONLY-TOKEN");
   expect(first.body).not.toContain("tool_use");
   expect(first.body).toContain("FORK-TASK check the tail");
-  // 工具菜单 = 父菜单逐项照摆（subagent / tool_search 是替身），末尾加上 report
-  expect(first.tools).toEqual([...parentSeen[0]!.tools, "report"].sort());
+  // 工具菜单 = 父菜单逐项照摆（subagent / tool_search 是替身）
+  expect(first.tools).toEqual(parentSeen[0]!.tools);
   // 父的 transcript 一字不掺子的
   expect(agent.state.messages.filter((m) => m.role === "assistant").length).toBe(2);
 });
@@ -461,7 +486,7 @@ test("子 agent 自己的 context 照样自动压缩，但压缩的 hook（preCo
   };
   const probe = new Agent({ model: { provider: "t", id: "only", api: "scripted" }, streamFunction: fn, tools: [big] });
   await mountBuiltinTools(probe);
-  const sys = estimateText(await probe.assemblePrompt()) + fixedOverhead(visibleTools(probe.tools, new Set()), []);
+  const sys = estimateText(await probe.assemblePrompt()) + fixedOverhead(visibleTools(probe.tools, new Set()));
   // 父那边一直不过线（system + 工具 schema + 几十 token）；子读完大文件之后过线
   const model: Model = { provider: "t", id: "only", api: "scripted", capabilities: { contextWindow: sys + 400 } };
   const hooks = new HookRuntime();
@@ -479,13 +504,12 @@ test("子 agent 自己的 context 照样自动压缩，但压缩的 hook（preCo
   expect(seen).toEqual([]);
 });
 
-test("fork 的工具菜单与父逐字节相同、report 接在末尾（厂商前缀缓存接得上）；交不出去的几件摆的是替身，点名就被拒、不会真跑", async () => {
+test("fork 的整份请求以父的请求开头、逐字节相同：工具菜单一件不多一件不少（厂商前缀缓存接得上）；交不出去的几件摆的是替身，点名就被拒、不会真跑", async () => {
   const pinnedRuns: string[] = [];
   const pinned: ModelTool = { ...ping, name: "pinned", label: "pinned", delegable: false, execute: async () => (pinnedRuns.push("ran"), toolOk("pinned ran")) };
   const lazy: ModelTool = { ...ping, name: "lazy", deferred: true };
-  const parentTools: string[] = [];
-  const childTools: string[] = [];
-  const childBodies: string[] = [];
+  const parentSeen: Context[] = [];
+  const childSeen: Context[] = [];
   const p = scriptedStreamFn([toolTurn("c1", "subagent", { prompt: "FORK-TASK try things", mode: "fork" }), textTurn("parent done")]);
   const c = scriptedStreamFn([
     // 连着两轮全是无效调用循环会收手（INVALID_TOOL_TURNS_LIMIT），中间夹一次能跑的 ping
@@ -494,36 +518,58 @@ test("fork 的工具菜单与父逐字节相同、report 接在末尾（厂商�
     toolTurn("k2", "subagent", { prompt: "nested", mode: "fork" }),
     toolTurn("p2", "ping", {}),
     toolTurn("k3", "tool_search", { names: ["lazy"] }),
-    toolTurn("k4", "report", { status: "done", summary: "tried" }),
     textTurn("child done"),
   ]);
   const fn: StreamFn = (model, context, options) => {
     if (context.messages.some((m) => m.role === "user" && JSON.stringify(m).includes("FORK-TASK"))) {
-      childTools.push(JSON.stringify(context.tools));
-      childBodies.push(JSON.stringify(context.messages));
+      childSeen.push(structuredClone(context));
       return c(model, context, options);
     }
-    parentTools.push(JSON.stringify(context.tools));
+    parentSeen.push(structuredClone(context));
     return p(model, context, options);
   };
   const agent = await agentWith(fn, { tools: [ping, pinned, lazy] });
   await agent.prompt("go");
-  const parentMenu = JSON.parse(parentTools[0]!) as { name: string }[];
-  const childMenu = JSON.parse(childTools[0]!) as { name: string }[];
-  // 逐字节：父那份是子那份的前缀，后面只多一件 report
-  expect(JSON.stringify(childMenu.slice(0, parentMenu.length))).toBe(parentTools[0]!);
-  expect(childMenu.map((t) => t.name).slice(parentMenu.length)).toEqual(["report"]);
-  expect(parentMenu.map((t) => t.name)).toEqual(expect.arrayContaining(["pinned", "subagent", "tool_search"]));
+  const [parent0, child0] = [parentSeen[0]!, childSeen[0]!];
+  // 工具排在请求最前面：多一件（以前的 report）都会让父的整段对话缓存作废
+  expect(JSON.stringify(child0.tools)).toBe(JSON.stringify(parent0.tools));
+  expect(child0.systemPrompt).toBe(parent0.systemPrompt);
+  expect(JSON.stringify(child0.messages.slice(0, parent0.messages.length))).toBe(JSON.stringify(parent0.messages));
+  expect(child0.messages).toHaveLength(parent0.messages.length + 1); // 只多一条：派给它的任务
+  expect(parent0.tools.map((t) => t.name)).toEqual(expect.arrayContaining(["pinned", "subagent", "tool_search"]));
   // 替身：点名就被拒，原工具一次都没跑；嵌套 subagent、替父取 schema 同样被拒
   expect(pinnedRuns).toEqual([]);
-  const last = childBodies.at(-1)!;
+  const last = JSON.stringify(childSeen.at(-1)!.messages);
   expect(last).toContain("Tool 'pinned' is not available to a forked subagent");
   expect(last).toContain("Tool 'subagent' is not available to a forked subagent");
   expect(last).toContain("Tool 'tool_search' is not available to a forked subagent");
-  expect(toolResults(agent)).toEqual([{ name: "subagent", content: "#1 [done] tried", isError: false }]);
+  expect(toolResults(agent)).toEqual([{ name: "subagent", content: "child done", isError: false }]);
 });
 
 /* ══════════ 手上还有没有活（hasPendingWork，2026-11-16）与子 agent 的缺省预算 ══════════ */
+
+test("后台 fork：没有回执，收尾通知带末条正文；父只被叫醒这一次", async () => {
+  const parent = scriptedStreamFn([toolTurn("c1", "subagent", { prompt: "look around", mode: "fork", background: true }), textTurn("started"), textTurn("noted")]);
+  const child = scriptedStreamFn([textTurn("the tail is fine")]);
+  let parentCalls = 0;
+  const menus: { parent?: string; child?: string } = {};
+  // 任务原文作为一条 user 消息出现的是子；收尾通知里也带着这几个字，但它包在来源标签里
+  const fn: StreamFn = (m, c, o) => {
+    const isChild = c.messages.some((x) => x.role === "user" && JSON.stringify(x.content) === JSON.stringify([{ type: "text", text: "look around" }]));
+    if (!isChild) parentCalls++;
+    menus[isChild ? "child" : "parent"] ??= JSON.stringify(c.tools);
+    return (isChild ? child : parent)(m, c, o);
+  };
+  const agent = await agentWith(fn);
+  await agent.prompt("go");
+  await until(() => agent.state.messages.some((m) => m.role === "environment"), "收尾通知");
+  const notices = agent.state.messages.filter((m) => m.role === "environment").map((m) => JSON.stringify(m.content));
+  expect(notices).toHaveLength(1);
+  expect(menus.child).toBe(menus.parent!); // 菜单与父逐项相同，后台也一样
+  expect(notices[0]).toContain("finished. Its reply:\\nthe tail is fine");
+  await until(() => parentCalls === 3 && agent.state.status === "idle", "父处理完通知");
+  await agent.dispose();
+});
 
 test("hasPendingWork：后台子 agent 在跑就算有活；它的收尾通知被父处理完才变 false；后台的普通作业（dev server 之类）不算", async () => {
   let release: () => void = () => {};

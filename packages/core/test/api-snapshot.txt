@@ -7,7 +7,7 @@
 # 按 exports 入口分组，入口内按**声明来源模块**分组——划根入口与子路径读的就是这一层。
 
 == 入口 "." → src/index.ts ==
-符号 399（value 142 · type 240 · both 17）
+符号 402（value 143 · type 242 · both 17）
 
 -- src/admission/model-snapshot.ts (2) --
 both   ModelSnapshotError
@@ -363,12 +363,11 @@ value  fenceSafe
 value  neutralizeClosingTag
 value  truncateMarked
 
--- src/prompt/types.ts (6) --
+-- src/prompt/types.ts (5) --
 type   AssembleContext
 value  PROMPT_ORDER
 type   PromptCarrier
 type   PromptSection
-type   PromptSource
 type   PromptVariable
 
 -- src/provider/anthropic.ts (4) --
@@ -439,6 +438,11 @@ type   QuestionSettlement
 -- src/schedule/delivery.ts (1) --
 value  scheduleDelivery
 
+-- src/schedule/fields.ts (3) --
+type   ScheduleExtra
+type   ScheduleField
+type   ScheduleFields
+
 -- src/schedule/harness.ts (1) --
 type   AgentSchedule
 
@@ -457,8 +461,9 @@ type   Schedule
 value  openSessionIngress
 type   SessionIngressOptions
 
--- src/session/service.ts (3) --
+-- src/session/service.ts (4) --
 value  listSessions
+value  readSessionInfo
 both   SessionService
 value  setSessionStatus
 
@@ -572,7 +577,7 @@ value  listBackground
 value  startBackground
 
 == 入口 "./extension" → src/extension/public.ts ==
-符号 62（value 20 · type 40 · both 2）
+符号 63（value 20 · type 41 · both 2）
 
 -- src/extension/abi.ts (14) --
 value  defineExtension
@@ -630,11 +635,12 @@ type   ReloadReport
 type   ReloadResult
 type   ScheduleResult
 
--- src/extension/runtime.ts (5) --
+-- src/extension/runtime.ts (6) --
 type   AgentRuntime
 value  AgentRuntimeService
 type   CompactResult
 type   EquipResult
+type   HostToolCall
 type   RuntimeTurnResult
 
 -- src/inbox/watch.ts (3) --
@@ -669,7 +675,7 @@ type   McpHost
 type   McpServerSnapshot
 
 == 入口 "./observability" → src/observability/public.ts ==
-符号 85（value 20 · type 64 · both 1）
+符号 86（value 20 · type 65 · both 1）
 
 -- src/admission/types.ts (1) --
 type   RunSource
@@ -715,7 +721,7 @@ value  renderRunObservation
 -- src/observability/store.ts (1) --
 both   ObservationCorruptionError
 
--- src/observability/types.ts (59) --
+-- src/observability/types.ts (60) --
 type   ActiveEntrySnapshot
 type   AgentAssemblyObservationSnapshot
 type   AgentOutcomeObservation
@@ -727,6 +733,7 @@ type   EchoObservations
 type   EchoObservationSnapshot
 type   EchoRunResult
 type   EchoRuntimeStatus
+type   HostCallRunSource
 type   ListRunsOptions
 value  OBSERVATION_BLOB_REFS
 value  OBSERVATION_BOUNDARY_LIMITS
@@ -799,8 +806,8 @@ value  updateTask
 -- src/task/tools.ts (4) --
 value  makeTaskTools
 value  renderList
-value  renderTaskInjection
-value  taskInjections
+value  renderTaskNote
+value  taskNote
 
 == 入口 "./task/fs" → src/task/fs.ts ==
 符号 1（value 1 · type 0 · both 0）

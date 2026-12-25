@@ -21,7 +21,7 @@
 **A。** 代价两条,都接受:
 
 1. **总请求数下降**:同样的 `maxAttempts`,最坏从 12 次变 3 次。
-2. **每个 attempt 完整重建上下文**:同一 turn 内重试时,`getTurnInjections`、`transformContext`、`contextBeforeBuild`、`convertToLlm`、`getApiKey` 每个 attempt 各调一次——现状 dialect 重试是同一份请求体重发,不重建。重建在正确性上更好(两次 attempt 之间上下文可能已被应急压缩改过、短命 key 可能已过期),但是行为变化:有副作用的 `transformContext` 会被跑多次。这些回调的契约补一句「同一 turn 内可能被多次调用,有副作用的实现自己去重」。
+2. **每个 attempt 完整重建上下文**:同一 turn 内重试时,`getTurnInjections`(2026-12-25 删)、`transformContext`、`contextBeforeBuild`、`convertToLlm`、`getApiKey` 每个 attempt 各调一次——现状 dialect 重试是同一份请求体重发,不重建。重建在正确性上更好(两次 attempt 之间上下文可能已被应急压缩改过、短命 key 可能已过期),但是行为变化:有副作用的 `transformContext` 会被跑多次。这些回调的契约补一句「同一 turn 内可能被多次调用,有副作用的实现自己去重」。
 
 hook 侧 `modelCallFailed` / `retryScheduled` 现状没有任何发送点;`runTurn` 在 `attempt_end{failed}` 与 `retry_scheduled` 处发,attempt 计数与事件一致。
 

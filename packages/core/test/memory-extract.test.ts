@@ -885,7 +885,7 @@ test("提取子循环不做自动压缩：主对话在最后那条回答之后�
   const probe = new Agent({ model: FAKE_MODEL, streamFunction: fn, memory: memoriesOn(new InMemoryDir()) });
   await mountBuiltinTools(probe);
   const sys = estimateText(await probe.assemblePrompt());
-  const overhead = fixedOverhead(visibleTools(probe.tools, new Set()), []); // 工具 schema 也算进占用
+  const overhead = fixedOverhead(visibleTools(probe.tools, new Set())); // 工具 schema 也算进占用
   kinds.length = 0;
   foreground = 0;
   const reserve = 100;

@@ -118,6 +118,7 @@ function globTool(): ModelTool<{ pattern: string; path?: string }> {
     name: "glob",
     label: "找文件",
     concurrent: true, // 只读
+    refreshable: true,
     description:
       `Find files by glob pattern, e.g. "**/*.ts" or "src/**/*.test.ts". Returns paths relative to the workspace, sorted, at most ${GLOB_CAP}. ` +
       SCOPE_TEXT,
@@ -156,6 +157,7 @@ function listDirTool(): ModelTool<{ path?: string }> {
     name: "list_dir",
     label: "列目录",
     concurrent: true, // 只读
+    refreshable: true,
     description:
       "List the entries of one directory, not recursive: subdirectories first and marked with a trailing '/'. Default the workspace root. To find files by pattern use glob.",
     parameters: {
@@ -198,6 +200,7 @@ function grepTool(): ModelTool<GrepParams> {
     name: "grep",
     label: "找内容",
     concurrent: true, // 只读
+    refreshable: true,
     description:
       "Search file contents with a regular expression; paths in the results are relative to the workspace. " +
       "path may be a directory (searched recursively, narrowed by glob) or a single file (searched alone). " +

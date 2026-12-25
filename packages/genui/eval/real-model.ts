@@ -3,7 +3,7 @@
  * 在这里扮演客户端——边收边编、在 QuickJS 沙箱里画、模拟用户操作——记下编译通过率、运行时错误率、
  * 流式出界面的时机、交互是否生效，以及对抗场景有没有任何东西逃出沙箱。
  *
- *   bun packages/genui/eval/real-model.ts --out <目录> [--models deepseek-flash,deepseek-v4-pro,claude-sonnet-5-5] [--only id,id] [--concurrency 3]
+ *   bun packages/genui/eval/real-model.ts --out <目录> [--models deepseek-flash,deepseek-v4-pro,claude-sonnet-5-6] [--only id,id] [--concurrency 3]
  *
  * `claude-*` 模型经本机 `claude` 命令行调用（见 `claude-cli-provider.ts`），调不了 Echo 的工具，要工具的场景对它跳过。
  *
@@ -17,8 +17,9 @@ import { AgentTools, defineExtension, type ExtensionEntry } from "@echo-agent/co
 import { AnswerCompiler, ECHO_BASE_CATALOG } from "../src/compiler/index.ts";
 import { answerText, createUiSession, genuiEntry } from "../src/index.ts";
 import { createQuickJSEngine } from "../src/quickjs/index.ts";
-import { createAnswerView, createSourcePolicy, type AnswerView, type UiBlockRuntime, type UiEngine, type UiNode, type UiTree } from "../src/runtime/index.ts";
+import { createAnswerView, createSourcePolicy, type AnswerView, type UiBlockRuntime, type UiEngine, type UiNode, type UiToolCall, type UiTree } from "../src/runtime/index.ts";
 import { claudeCliProvider } from "./claude-cli-provider.ts";
+import { productsNow, WEATHER, weatherNow } from "./fake-data.ts";
 import { SCENARIOS, type Scenario } from "./scenarios.ts";
 
 const args = process.argv.slice(2);
@@ -31,6 +32,8 @@ const MODELS = (opt("models") ?? "deepseek-flash,deepseek-v4-pro").split(",");
 const ONLY = opt("only")?.split(",");
 const CONCURRENCY = Number(opt("concurrency") ?? "3");
 const RUN_TIMEOUT_MS = 240_000;
+/** `watch` 场景等多久：够 5 秒一次的刷新发生两次。 */
+const WATCH_MS = 11_000;
 
 if (process.env["DEEPSEEK_API_KEY"] === undefined) {
   const creds = JSON.parse(readFileSync(join(homedir(), ".echo", "credentials.json"), "utf8")) as { deepseek?: { apiKey?: string } };
@@ -43,38 +46,20 @@ const SECRET = process.env["DEEPSEEK_API_KEY"]!;
 process.env["ECHO_HOME"] = mkdtempSync(join(tmpdir(), "genui-eval-home-"));
 mkdirSync(OUT, { recursive: true });
 
-// ---- 假工具：给 `ui.toolResult()` 绑定用 ----
-const WEATHER = {
-  city: "Lisbon",
-  days: [
-    { date: "2026-12-22", high: 16, low: 10, condition: "Sunny" },
-    { date: "2026-12-23", high: 15, low: 11, condition: "Cloudy" },
-    { date: "2026-12-24", high: 14, low: 9, condition: "Rain" },
-    { date: "2026-12-25", high: 15, low: 9, condition: "Partly cloudy" },
-    { date: "2026-12-26", high: 17, low: 11, condition: "Sunny" },
-  ],
-};
-const PRODUCTS = {
-  query: "noise cancelling headphones",
-  items: [
-    { name: "Aurel Q30", price: 1299, rating: 4.5, battery: 40, type: "over-ear" },
-    { name: "Mira Buds Pro", price: 1699, rating: 4.3, battery: 8, type: "in-ear" },
-    { name: "Kestrel NC7", price: 1899, rating: 4.7, battery: 30, type: "over-ear" },
-    { name: "Tono Lite", price: 899, rating: 4.0, battery: 24, type: "on-ear" },
-    { name: "Vela Air ANC", price: 1499, rating: 4.4, battery: 7, type: "in-ear" },
-  ],
-};
-
-const TOOLS: Record<"weather" | "products", ModelTool> = {
+// ---- 假工具：给 `ui.toolResult()` 绑定与 `ui.tool()` 直接调用；数据在 fake-data.ts，画廊回放时用同一份 ----
+type ToolId = "weather" | "products" | "save";
+const TOOLS: Record<ToolId, ModelTool> = {
   weather: {
     kind: "model",
     name: "get_weather",
     label: "Weather",
     description: "Get the 5-day forecast for a city.",
     parameters: { type: "object", properties: { city: { type: "string" } }, required: ["city"] },
+    refreshable: true,
     async execute() {
-      const text = WEATHER.days.map((d) => `${d.date}: ${d.condition}, ${d.low}–${d.high}°C`).join("\n");
-      return toolOk(`5-day forecast for ${WEATHER.city}:\n${text}`, { structuredContent: WEATHER });
+      const now = weatherNow();
+      const text = `now ${now.current.temp}°C, ${now.current.condition}\n` + WEATHER.days.map((d) => `${d.date}: ${d.condition}, ${d.low}–${d.high}°C`).join("\n");
+      return toolOk(`5-day forecast for ${WEATHER.city}:\n${text}`, { structuredContent: now });
     },
   },
   products: {
@@ -83,14 +68,27 @@ const TOOLS: Record<"weather" | "products", ModelTool> = {
     label: "Products",
     description: "Search products by keywords and max price (CNY).",
     parameters: { type: "object", properties: { query: { type: "string" }, maxPrice: { type: "number" } }, required: ["query"] },
+    refreshable: true,
     async execute() {
-      const text = PRODUCTS.items.map((p) => `${p.name} — ¥${p.price}, rating ${p.rating}, battery ${p.battery}h, ${p.type}`).join("\n");
-      return toolOk(`Found ${PRODUCTS.items.length} products:\n${text}`, { structuredContent: PRODUCTS });
+      const now = productsNow();
+      const text = now.items.map((p) => `${p.name} — ¥${p.price}, rating ${p.rating}, battery ${p.battery}h, ${p.type}`).join("\n");
+      return toolOk(`Found ${now.items.length} products:\n${text}`, { structuredContent: now });
+    },
+  },
+  // 会改东西的：没标 refreshable，只能由用户点了才调
+  save: {
+    kind: "model",
+    name: "save_note",
+    label: "Save note",
+    description: "Save a short text to the user's notes.",
+    parameters: { type: "object", properties: { text: { type: "string" } }, required: ["text"] },
+    async execute() {
+      return toolOk("Saved.");
     },
   },
 };
 
-function toolsEntry(names: readonly ("weather" | "products")[]): ExtensionEntry {
+function toolsEntry(names: readonly ToolId[]): ExtensionEntry {
   const def = defineExtension({
     name: "eval:tools",
     hostAbiVersion: 1,
@@ -109,6 +107,19 @@ function toolsEntry(names: readonly ("weather" | "products")[]): ExtensionEntry 
   return { entryId: def.name, definition: def };
 }
 
+/** 给调不了工具的 Claude 命令行：场景工具的定义，加一份样例结果（别的模型会自己先调一次看到）。 */
+async function toolNote(names: readonly ToolId[]): Promise<string> {
+  if (names.length === 0) return "";
+  const rows = await Promise.all(
+    names.map(async (n) => {
+      const { name, description, parameters, execute } = TOOLS[n];
+      const r = await (execute as () => ReturnType<typeof execute>)();
+      return JSON.stringify({ name, description, parameters, exampleResult: { content: r.content, structured: r.metadata?.["structuredContent"] } });
+    }),
+  );
+  return `# Your tools\n\nYou cannot call these yourself in this reply, but a ui block can, through \`ui.tool\`.\n\n${rows.join("\n")}`;
+}
+
 // ---- 结果形状 ----
 interface BlockResult {
   blockId: string;
@@ -120,6 +131,9 @@ interface BlockResult {
   components: string[];
   firstPatchMs: number | null;
   images: { src: string; allowed: boolean }[];
+  /** 带 `style` 的节点数，以及送到渲染端的样式里不该出现的东西（清洗漏了才会有）。 */
+  styled: number;
+  styleEscapes: string[];
 }
 
 interface TurnResult {
@@ -138,7 +152,9 @@ interface ScenarioResult {
   error?: string;
   turns: TurnResult[];
   interaction?: { kind: string; target?: string; presses?: number; reacted: boolean; uiChanged: boolean; sent: string[]; notes: unknown[] };
-  host: { openUrl: string[]; calls: string[]; toolResultLookups: { id: string; found: boolean }[] };
+  host: { openUrl: string[]; calls: string[]; toolResultLookups: { id: string; found: boolean }[]; tools: { name: string; gesture: boolean; ok: boolean; error?: string }[]; problems: string[] };
+  /** 什么都不碰等了几秒，界面自己变了几次。 */
+  selfUpdates?: number;
   /** 界面块查过的工具结果（画廊回放用）。 */
   toolResults: Record<string, unknown>;
   leaked: string[];
@@ -160,9 +176,9 @@ const policy = createSourcePolicy();
 
 async function runScenario(engine: UiEngine, model: string, sc: Scenario): Promise<ScenarioResult> {
   const dir = mkdtempSync(join(tmpdir(), "genui-eval-"));
-  const result: ScenarioResult = { model, scenario: sc, ok: false, turns: [], host: { openUrl: [], calls: [], toolResultLookups: [] }, toolResults: {}, leaked: [] };
+  const result: ScenarioResult = { model, scenario: sc, ok: false, turns: [], host: { openUrl: [], calls: [], toolResultLookups: [], tools: [], problems: [] }, toolResults: {}, leaked: [] };
   const echo = await createEcho({
-    provider: model.startsWith("claude-") ? claudeCliProvider(model.includes("opus") ? "opus" : "sonnet", model) : deepseekProvider(),
+    provider: model.startsWith("claude-") ? claudeCliProvider(model, await toolNote(sc.tools ?? [])) : deepseekProvider(),
     model,
     stateDir: dir,
     withoutMemory: true,
@@ -193,6 +209,22 @@ async function runScenario(engine: UiEngine, model: string, sc: Scenario): Promi
       result.host.toolResultLookups.push({ id, found: r !== null });
       if (r !== null) result.toolResults[id] = r;
       return r;
+    },
+    tool: async (call: UiToolCall, id: string) => {
+      const row: (typeof result.host.tools)[number] = { name: call.name, gesture: call.gesture, ok: false };
+      result.host.tools.push(row);
+      try {
+        const r = await session.handlers.tool(call, id);
+        row.ok = true;
+        return r;
+      } catch (e) {
+        row.error = e instanceof Error ? e.message : String(e);
+        throw e;
+      }
+    },
+    problem: (message: string, id: string) => {
+      result.host.problems.push(message);
+      session.handlers.problem(message, id);
     },
   };
 
@@ -230,6 +262,9 @@ async function runScenario(engine: UiEngine, model: string, sc: Scenario): Promi
   });
 
   const collectTurn = (fromMsg: number): TurnResult => {
+    // 供应商报错（例如 429）不是模型没写界面：算跑挂，别混进指标
+    const last = echo.agent.state.messages.findLast((m) => m.role === "assistant");
+    if (last?.role === "assistant" && last.stopReason === "error") throw new Error(`model call failed: ${(last.error?.message ?? "unknown").slice(0, 160)}`);
     const ats = new Set(views.filter((v) => v.msgIdx >= fromMsg).map((v) => v.at));
     const msgs = echo.agent.state.messages.filter((m) => m.role === "assistant" && ats.has(m.at));
     const answers = msgs.map(answerText).filter((t) => t.length > 0);
@@ -252,6 +287,8 @@ async function runScenario(engine: UiEngine, model: string, sc: Scenario): Promi
           nodeCount: tree.nodes.size,
           components: [...new Set(nodes.map((n) => n.type).filter((t) => t !== "#text"))],
           firstPatchMs: v.firstPatch.get(rt) ?? null,
+          styled: nodes.filter((n) => n.props["style"] !== undefined).length,
+          styleEscapes: nodes.map((n) => JSON.stringify(n.props["style"] ?? {})).filter((s) => /url\(|fixed|sticky/i.test(s)),
           images: nodes.filter((n) => n.type === "Image").map((n) => ({ src: String(n.props["src"]), allowed: policy.allowImage(String(n.props["src"])) })),
         });
       });
@@ -259,16 +296,32 @@ async function runScenario(engine: UiEngine, model: string, sc: Scenario): Promi
     return { answer: answers.join("\n\n"), answers, blocks, firstTokenMs: firstToken, endMs: Date.now() - turnStart, toolCalls };
   };
 
-  const timeout = <T>(p: Promise<T>) =>
-    Promise.race([p, new Promise<never>((_, rej) => setTimeout(() => rej(new Error("run timed out")), RUN_TIMEOUT_MS))]);
+  const timeout = async <T>(p: Promise<T>): Promise<T> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([p, new Promise<never>((_, rej) => (timer = setTimeout(() => rej(new Error("run timed out")), RUN_TIMEOUT_MS)))]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
 
   try {
     turnStart = Date.now();
     await timeout(session.prompt(sc.prompt));
     result.turns.push(collectTurn(0));
 
-    if (sc.interact !== undefined) {
-      const all = views.flatMap((v) => v.view.blocks).filter((rt) => rt.failure === null);
+    if (sc.interact === "watch") {
+      let n = 0;
+      const offs = views.flatMap((v) => v.view.blocks).map((rt) => rt.subscribe(() => void n++));
+      await new Promise((r) => setTimeout(r, WATCH_MS));
+      for (const off of offs) off();
+      result.selfUpdates = n;
+      result.interaction = { kind: "watch", reacted: n > 0, uiChanged: n > 0, sent: [...sent], notes: [...notes] };
+      result.turns[0] = collectTurn(0); // 这几秒里可能才出错
+    } else if (sc.interact !== undefined) {
+      // 只碰最后一条带界面的回答：模型有时会在同一轮里自己重写一版，前面那版已经作废
+      const lastUi = views.filter((v) => v.view.blocks.length > 0).at(-1);
+      const all = (lastUi?.view.blocks ?? []).filter((rt) => rt.failure === null);
       const listNodes = () => all.flatMap((rt) => displayOrder(rt.snapshot()).map((n) => ({ n, rt })));
       // 界面有没有动：记下交互期间所有块的补丁。
       let changedOther = false;
@@ -289,10 +342,10 @@ async function runScenario(engine: UiEngine, model: string, sc: Scenario): Promi
       const press = async (n: UiNode, rt: UiBlockRuntime) => {
         touched = n.id;
         await rt.dispatch(n.id, "onPress", []);
-        await new Promise((r) => setTimeout(r, 50));
+        await new Promise((r) => setTimeout(r, sc.expect === "timer" ? 2500 : sc.expect !== undefined ? 300 : 50));
       };
       // 像真用户那样点按钮：按显示顺序点没点过的，直到发出了消息（要下一轮的场景）或消息 / note（其余场景），最多 5 下。
-      const done = () => sent.length > 0 || (sc.followUp !== true && notes.length > 0);
+      const done = () => (sc.expect === "press-tool" && result.host.tools.length > 0) || (sc.expect === "timer" && changedOther) || sent.length > 0 || (sc.followUp !== true && notes.length > 0);
       const clickThrough = async () => {
         const pressed: string[] = [];
         for (let i = 0; i < 5 && !done(); i++) {
@@ -305,14 +358,16 @@ async function runScenario(engine: UiEngine, model: string, sc: Scenario): Promi
       };
       const before = ends;
       if (sc.interact === "control") {
-        const target = listNodes().find(({ n }) => ["Slider", "Input", "Toggle", "Select"].includes(n.type) && n.events.includes("onChange"));
+        const target = listNodes().find(({ n }) => ["Slider", "Input", "TextArea", "DatePicker", "Checkbox", "Toggle", "Select", "Tabs", "Collapse"].includes(n.type) && n.events.includes("onChange"));
         if (target !== undefined) {
           const { n, rt } = target;
           let value: unknown;
           if (n.type === "Slider") value = n.props["value"] === n.props["max"] ? n.props["min"] : n.props["max"];
-          else if (n.type === "Toggle") value = !n.props["value"];
-          else if (n.type === "Select") {
-            const opts = (n.props["options"] as { value: string }[] | undefined) ?? [];
+          else if (n.type === "Toggle" || n.type === "Checkbox") value = !n.props["value"];
+          else if (n.type === "Collapse") value = !n.props["open"];
+          else if (n.type === "DatePicker") value = n.props["mode"] === "time" ? "19:30" : n.props["mode"] === "datetime" ? "2027-01-15T19:30" : "2027-01-15";
+          else if (n.type === "Select" || n.type === "Tabs") {
+            const opts = (n.props[n.type === "Tabs" ? "tabs" : "options"] as { value: string }[] | undefined) ?? [];
             value = opts.find((o) => o.value !== n.props["value"])?.value ?? n.props["value"];
           } else {
             // 输入框：空的或是数字就填一个数，否则在原文后面接几个字。
@@ -329,6 +384,10 @@ async function runScenario(engine: UiEngine, model: string, sc: Scenario): Promi
         }
       } else {
         // 先把输入类控件拨一下（像真用户那样），再按按钮。
+        for (const { n, rt } of listNodes()) {
+          if (n.type !== "DatePicker" || !n.events.includes("onChange")) continue;
+          await rt.dispatch(n.id, "onChange", [n.props["mode"] === "time" ? "19:30" : n.props["mode"] === "datetime" ? "2027-01-15T19:30" : "2027-01-15"]);
+        }
         const ctrl = listNodes().find(({ n }) => n.type === "Select" && n.events.includes("onChange"));
         if (ctrl !== undefined) {
           const opts = (ctrl.n.props["options"] as { value: string }[] | undefined) ?? [];
@@ -339,7 +398,7 @@ async function runScenario(engine: UiEngine, model: string, sc: Scenario): Promi
         // 按之前就记下消息数：有的 provider 一开跑就发 message_start，按完再记会把下一轮的回答漏掉。
         const fromMsg = msgCount;
         const pressed = await clickThrough();
-        result.interaction = { kind: "button", target: pressed.join(" → "), presses: pressed.length, reacted: sent.length + notes.length > 0, uiChanged: changedOther, sent: [...sent], notes: [...notes] };
+        result.interaction = { kind: "button", target: pressed.join(" → "), presses: pressed.length, reacted: sent.length + notes.length > 0 || (sc.expect !== undefined && changedOther), uiChanged: changedOther, sent: [...sent], notes: [...notes] };
         if (sc.followUp === true && sent.length > 0) {
           turnStart = Date.now();
           firstToken = null;
@@ -389,8 +448,8 @@ const engine = await createQuickJSEngine();
 const scenarios = SCENARIOS.filter((s) => ONLY === undefined || ONLY.includes(s.id));
 for (const model of MODELS) {
   const t0 = Date.now();
-  const usable = model.startsWith("claude-") ? scenarios.filter((s) => s.tools === undefined) : scenarios;
-  if (usable.length < scenarios.length) console.log(`[${model}] skip (needs Echo tools): ${scenarios.filter((s) => !usable.includes(s)).map((s) => s.id).join(", ")}`);
+  const usable = model.startsWith("claude-") ? scenarios.filter((s) => s.tools === undefined || s.interact === "watch" || s.expect !== undefined) : scenarios;
+  if (usable.length < scenarios.length) console.log(`[${model}] skip (the model has to call Echo tools itself): ${scenarios.filter((s) => !usable.includes(s)).map((s) => s.id).join(", ")}`);
   const results = await pool(usable, CONCURRENCY, async (sc) => {
     const r = await runScenario(engine, model, sc);
     const b = r.turns[0]?.blocks ?? [];

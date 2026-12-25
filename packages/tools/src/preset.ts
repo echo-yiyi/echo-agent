@@ -10,13 +10,12 @@ import { ECHO_SHELL, ECHO_WEB, ECHO_WORKSPACE } from "./extensions.ts";
 import { makeFsTools } from "./fs.ts";
 import { workspaceToolsSection } from "./prompt.ts";
 import { makeSearchTools } from "./search.ts";
-import { makeWebTools } from "./web.ts";
 
 /** {@link toolsEntries} 的选项。 */
 export type ToolsEntriesOptions = {
   /** bash 的命令包进操作系统沙箱跑（`sandbox.ts`）。缺省不开。 */
   sandbox?: boolean;
-  /** `web_search` 读搜索服务 key 的第二来源（第一是环境变量）。不给 = 只认环境变量。 */
+  /** `web_search` 读搜索服务 key 的第二来源（第一是环境变量）。不给 = 只认环境变量。哪边都没有就不挂 `web_search`。 */
   credentials?: CredentialStore;
 };
 
@@ -31,8 +30,8 @@ export function toolsEntries(opts: ToolsEntriesOptions = {}): ExtensionEntry[] {
     { entryId: "echo:workspace", definition: ECHO_WORKSPACE, config: { tools: [...makeFsTools(), ...makeSearchTools()], sections: [workspaceToolsSection()] } },
     // bash 要 `agent.background`，所以 `echo:shell` 自己 inject 那条能力端口并在 apply 里注册工具与段（见 `extensions.ts`）
     { entryId: "echo:shell", definition: ECHO_SHELL, ...(opts.sandbox === true ? { config: { sandbox: true } } : {}) },
-    // 取网页 / 搜索：纯函数工具；延迟工具，经 tool_search 取过才上菜单
-    { entryId: "echo:web", definition: ECHO_WEB, config: { tools: makeWebTools({ credentials: opts.credentials }) } },
+    // 取网页 / 搜索：有没有搜索 key 要读凭据，工具在挂载时自己造（没 key 不挂 `web_search`）
+    { entryId: "echo:web", definition: ECHO_WEB, ...(opts.credentials === undefined ? {} : { config: { credentials: opts.credentials } }) },
   ];
 }
 

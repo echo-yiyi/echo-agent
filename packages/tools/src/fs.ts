@@ -181,6 +181,7 @@ function readFileTool(seen: SeenFiles): ModelTool<{ path: string; offset?: numbe
     label: "读文件",
     // 只读：模型一口气读五个文件时同批同跑。`seen` 只按路径记一条 mtime，同批互不覆盖。
     concurrent: true,
+    refreshable: true,
     // 自己会分页（行数 + `READ_CAP` 截断并教 offset/limit），不走 core 的外存——外存再读一遍是绕路（2026-11-02，同 Claude Code 的 Read）
     maxInlineTokens: Infinity,
     description:

@@ -20,7 +20,7 @@
 | --- | --- | --- | --- |
 | `tools` | 本 turn 冻结的有效工具工作集，再投影为 schema | 每个 turn 一次 | 单工具名字、description、参数与返回契约 |
 | `systemPrompt` | `AgentPrompt` registry 中 `carrier` 为 `system`（缺省）的 sections + variables | Agent 路径每个 run 一次 | 身份、纪律、交互面、相对稳定的环境事实与跨工具习惯 |
-| `messages` | `carrier` 为 `messages` 的 sections + 压缩后的 transcript 视图 + attempt injection，再经 transform / hook / projection | 每个 attempt 一次（messages 的段每个 run 装一次，run 内原样复用） | 对话事实、运行中会变化但不应入账的临时材料，以及不是开发者写的常驻文本（项目指令、skill 目录、记忆正文） |
+| `messages` | `carrier` 为 `messages` 的 sections + 压缩后的 transcript 视图，再经 transform / hook / projection | 每个 attempt 一次（messages 的段每个 run 装一次，run 内原样复用） | 对话事实，以及不是开发者写的常驻文本（项目指令、skill 目录、记忆正文） |
 
 **prompt 段有两种载体，段自己声明**（[`PromptSection.carrier`](../../packages/core/src/prompt/types.ts#symbol=PromptCarrier)）。不写是 `system`：拼进 system prompt。写 `messages` 的段不进 system：每段渲染成一条环境消息（`source` 是段名），按 order 排在 transcript 视图之前，每个 run 装一次，不进 transcript 也不落 session，压缩不动它（`AgentContext.promptMessages`，由 [`Agent.assemble()`](../../packages/core/src/agent.ts#symbol=Agent.assemble) 与 system 一起装）。
 
@@ -48,7 +48,7 @@ flowchart LR
 
 另有三条刻意不走主 Agent 装配器的调用路径，各自定义 system 的来源与刷新规则：
 
-- `subagent` 的任务、system 与工具集由父模型在调用时给出（fresh），或整套继承父这次 run 的装配（fork：两种载体的段都带），见 [`SubagentSpec`](../../packages/core/src/subagent/tool.ts#symbol=SubagentSpec) 与 [`Agent.runSubagent()`](../../packages/core/src/agent.ts#symbol=Agent.runSubagent)。fork 的工具菜单与父逐项相同（交不出去的几件是同名同 schema、点名就拒的替身，`report` 接在末尾），前缀缓存接得上。
+- `subagent` 的任务、system 与工具集由父模型在调用时给出（fresh），或整套继承父这次 run 的装配（fork：两种载体的段都带），见 [`SubagentSpec`](../../packages/core/src/subagent/tool.ts#symbol=SubagentSpec) 与 [`Agent.runSubagent()`](../../packages/core/src/agent.ts#symbol=Agent.runSubagent)。fork 的工具菜单与父逐项相同（交不出去的几件是同名同 schema、点名就拒的替身；一件不多一件不少，`report` 只给 fresh），前缀缓存接得上。
 - compaction 的 collapse / summary 从主对话分叉：同一份 system、同一批 messages 的段与工具菜单，压缩指令（归压缩策略所有）作为末尾一条 harness 消息，见 [`defaultCompactionStages()`](../../packages/core/src/compaction/builtin.ts#symbol=defaultCompactionStages) 与 [Compaction](compaction.md) §5。
 - Dream 复用隔离循环但 system 为 `null`；它的整理指令由 memory模块提供，见 [`dreamTask()`](../../packages/core/src/memory/harness.ts#symbol=dreamTask)。
 
@@ -73,7 +73,7 @@ flowchart LR
 | skill 的规则（`skills` 段）、目录（`skills-catalog` 段，`carrier: "messages"`，不在 system）与正文（`skill_activate` 的工具结果） | skill module | [`renderSkillRules()`](../../packages/core/src/skill/compose.ts#symbol=renderSkillRules)、[`renderSkillCatalog()`](../../packages/core/src/skill/compose.ts#symbol=renderSkillCatalog)、[`renderSkillBody()`](../../packages/core/src/skill/compose.ts#symbol=renderSkillBody) |
 | memory 规则（`memory` 段：模块、层、怎么写、正文的地位） | memory模块| [`memoryPromptSections()`](../../packages/core/src/memory/harness.ts#symbol=memoryPromptSections) |
 | memory 正文（`memory-contents` 段，`carrier: "messages"`，不在 system） | memory模块| 同上；文本出自 [`memoryContents()`](../../packages/core/src/memory/harness.ts#symbol=memoryContents) |
-| task 快照 | task module | [`renderTaskInjection()`](../../packages/core/src/task/tools.ts#symbol=renderTaskInjection) |
+| 补进对话的任务清单 | task module | [`taskNote()`](../../packages/core/src/task/tools.ts#symbol=taskNote) |
 | 某组工具的跨调用习惯 | 拥有该工具组的 extension | [`sessionToolsSection()`](../../packages/core/src/session/tools.ts#symbol=sessionToolsSection)、[`compactionSection()`](../../packages/core/src/compaction/tool.ts#symbol=compactionSection) |
 
 `Agent`（core 内部）构造各能力本体，但 prompt registry 初始为空：可用的内建能力经 builtin extension 注册上去；产品 identity、conduct 和 surface 仍由产品 / 壳提供。`createEcho()` 是唯一 composition root，挂载顺序为 builtin → inline → 显式 `opts.extensions` → 盘上发现 → 角色；角色最后，因为它要替换的 `identity` 来自显式那一代（§3.3，[Extensions](extensions.md)「当前启动顺序」）。
@@ -135,15 +135,15 @@ flowchart LR
 | 项目指令（`instructions`，messages） | 每个 run 装配时读一次文件 | 本 run 不变；文件改了下个 run 换成新的那条，system 不变 |
 | 记忆正文（`memory-contents`，messages） | 会话内第一次装配时取一次；压缩落地、`reset`、续会话后重取 | system 与那条消息都不变；下一个前台 run 的输入前追加一条 `source: "memory"` 的 environment 消息（见 [memory §3](memory.md)） |
 | 工具工作集 | 每个 turn 开头冻结 | 下一 turn |
-| task injection | 每个 attempt 构建 working context 时重算 | 下一 attempt；通常就是下一 turn，重试时可能仍是同一 turn |
+| 任务清单 | 每个 turn 开头看一眼它还在不在模型看得到的对话里 | 建 / 改任务的结果当场带全量清单；不在了才追加一条（§6） |
 | transcript / compaction view | 每个 attempt 重建 | 按账本与压缩流水线的时序 |
 | transform / `contextBeforeBuild` / projection / key | 每个 attempt | 当次调用 |
 
-因此“每轮注入”只是历史名字，不是准确生命周期。重试属于同一个 turn 的下一个 attempt，[`callModel()`](../../packages/core/src/loop/run-turn.ts#symbol=callModel) 会重新取 injection、重新 transform、重新过 hook 与 projection。任何有副作用的回调都必须自行幂等。
+重试属于同一个 turn 的下一个 attempt，[`callModel()`](../../packages/core/src/loop/run-turn.ts#symbol=callModel) 会重新投影、重新 transform、重新过 hook 与 projection。任何有副作用的回调都必须自行幂等。
 
 system 的“冻结”只指主 Agent 从 registry 装配的快照。内部 loop 边界 的 `prepareNextTurn` 仍能直接替换 `AgentContext.systemPrompt`，但 Agent 没有把它暴露为产品或 extension 的 prompt 写入口。fresh 子 agent 与 Dream 使用独立 system、不带主循环的任何段（fork 子 agent、记忆提取与内建压缩调用沿用这次 run 的那份 system 与 messages 的段），不能据此声称“进程里所有模型调用的 system 每 run 都不变”。
 
-缓存层面只承诺仓库自己的确定性：sections 稳定排序、时间戳不进固定 prompt、messages 的段文本没变就是同一条、injection 追加在消息尾部，以及工具菜单的顺序（[`visibleTools()`](../../packages/core/src/tools/harness.ts#symbol=visibleTools)，`toolSchemas()` 按给定顺序投影）：常驻工具按名排，已加载的延迟工具按加载顺序追加在后，`tool_search` 垫底（它的描述随加载变）。加载一件延迟工具只动菜单尾巴——此前全体按名排，新加载的一件插进中间，它之后的工具、system 与整段对话一起失去缓存（本机会话实测命中从 9 600 掉到 896）；判据见 [菜单顺序](../../packages/core/test/tool-search.test.ts#test=菜单顺序常驻工具按名排已加载的延迟工具按加载顺序追加在后toolsearch-垫底加载一件只动菜单尾巴前面的字节与-provider-缓存不动)。是否命中、命中多少以及 tools / system / messages 在厂商缓存里的相对位置，都是 provider 行为，不是 core 契约。
+缓存层面只承诺仓库自己的确定性：sections 稳定排序、时间戳不进固定 prompt、messages 的段文本没变就是同一条、transcript 只追加而末尾不临时贴东西，以及工具菜单的顺序（[`visibleTools()`](../../packages/core/src/tools/harness.ts#symbol=visibleTools)，`toolSchemas()` 按给定顺序投影）：常驻工具按名排，已加载的延迟工具按加载顺序追加在后，`tool_search` 垫底（它的描述随加载变）。加载一件延迟工具只动菜单尾巴——此前全体按名排，新加载的一件插进中间，它之后的工具、system 与整段对话一起失去缓存（本机会话实测命中从 9 600 掉到 896）；判据见 [菜单顺序](../../packages/core/test/tool-search.test.ts#test=菜单顺序常驻工具按名排已加载的延迟工具按加载顺序追加在后toolsearch-垫底加载一件只动菜单尾巴前面的字节与-provider-缓存不动)。是否命中、命中多少以及 tools / system / messages 在厂商缓存里的相对位置，都是 provider 行为，不是 core 契约。
 
 ## 5. 工具与 prompt 必须同真同假
 
@@ -157,21 +157,15 @@ system 的“冻结”只指主 Agent 从 registry 装配的快照。内部 loop
 
 目前 skills 目录读取工具池，而角色限制作用于有效工作集。因此能力提示可能与角色可用工具不一致，见 §9。判断这类一致性应使用有效能力集合，而不是把尚未加载的 deferred 工具一律视为不可用。
 
-## 6. Attempt injections
+## 6. 该在对话里、此刻却不在的材料
 
-动态注入先加到压缩后的 working copy 末尾，再交给 `transformContext` 与 `contextBeforeBuild`，所以两者看到完整材料并有最后话语权。注入不发 `message_end`、不进 transcript、也不落 session；时间戳固定为 0，避免每次重算只因时间不同而换字节。
+模型看到的东西只有三处来源：system、开头的 prompt 消息、transcript 的投影。**不许在请求末尾临时贴材料**（2026-12-25 起，[决策](../decisions/implemented/2026-12-25-mechanism-review-fixes.md)）：贴的那份每次挪位置，要自己打缓存断点的厂商会让整段对话次次重付。运行中会变的材料一律追加进 transcript。
 
-当前主 Agent 内部只有一种来源（skill 正文 2026-12-24 起不再是注入：它是 `skill_activate` 的工具结果，进对话一次，压缩后重新附上，见 [决策](../decisions/implemented/2026-12-24-skill-body-once.md)）：
+今天只有任务清单需要补：建 / 改任务的结果本来就带全量清单，平时不用管；每个 turn 开头（轮首压缩之后）[`AgentLoopConfig.missingNotes`](../../packages/core/src/loop/types.ts#symbol=AgentLoopConfig.missingNotes) 拿压缩投影之后的对话，从后往前找最近一份清单，跟现状一致就不动；被折掉、清掉、`/clear` 了，或被工具之外的人改过，就追加一条 `source: "task"` 的环境消息，走 `message_end`，照常落 session。内容是在做的与能开始的（各最多 10 条，超出只报条数）；没有待办不补；本 turn 菜单里没有 `TaskList` 不补。
 
-| 来源 | 何时出现 | 体积规则 | 工具门控 |
-| --- | --- | --- | --- |
-| task snapshot | active / ready 任一非空 | 两组各最多 10 条；完成与阻塞项不重复注入 | 读本 turn 冻结菜单里的 `TaskList` |
+条数限制不是字符预算：`TaskSpec.title` 只验非空，`renderList()` 原样插入 title / executor。一条 100 000 字符、带换行的标题会原样进对话，并能造出新的 Markdown 标题。
 
-task 的条数限制不是字符预算：`TaskSpec.title` 只验非空，`renderList()` 原样插入 title / executor。一条 100 000 字符、带换行的标题会生成 100 000 字符以上的 injection，并能造出新的 Markdown 标题。因此 task injection 当前没有字符总上界。
-
-PromptSource 虽从根入口导出，但当前只由 Agent 内部构造，`EchoAgentOptions` 与 AgentPromptRegistry 没有 source 注册方法。它不能作为第三方动态注入入口；生命周期命名与公开面限制见 §9。
-
-Dream 继承父 Agent 的 injections；fresh 模式的 subagent 明确关闭它们，因为子 agent 看不到父会话、拿到的是调用者单独给的 task / system / tools；fork 模式与 Dream 一样继承。接线见 [`Agent.runSubagent()`](../../packages/core/src/agent.ts#symbol=Agent.runSubagent)。
+fork 模式的子 agent 按同一条规则补（种子里通常已经有）；fresh 的子 agent、记忆提取与 Dream 不补，那是前台这场对话的清单。接线见 [`Agent.runSubagent()`](../../packages/core/src/agent.ts#symbol=Agent.runSubagent)。
 
 ## 7. 文本来源、预算与信任
 
@@ -218,9 +212,8 @@ PromptSection 不区分 required / optional，render 异常统一省略。产品
 
 - **底层注册可绕过。** Agent.promptSections / promptVariables 仍是可写 Map，registry 的名字、顺序值与所有权校验只守经过 registry 的路径。产品使用扩展注册，不直接改容器。
 - **能力提示与角色限制尚未统一。** 工具包的 section 不随 restrict 自动消失，skills 目录也读取原始工具池；工具禁用后相关提示可能仍在。
-- **生命周期命名有历史差异。** getTurnInjections 实际每个 attempt 调用，重试时会重算。这是已确认的上下文重建行为，不应改回每 turn 只算一次；PromptSource 仍是公开但没有外部注册入口的内部来源类型。
 - **上下文字段含义需按实现读取。** AssembleContext.agentId 当前赋值为 product，不代表角色身份。
-- **预算与信任有限。** task 标题和 executor 未建立注入字符总上界；格式定界与反引号替换不能证明外部文本不会影响模型指令理解。
+- **预算与信任有限。** task 标题和 executor 没有字符总上界；格式定界与反引号替换不能证明外部文本不会影响模型指令理解。
 - **「system 只放开发者写的」是纪律，不是机器门。** 项目指令、skill 目录与记忆正文已经是 messages 载体的段，内建的段里不再有第三方或模型写的正文留在 system；但一个 extension 把第三方文本注册成 system 的段，registry 不拦——`carrier` 由段的作者声明，没有按内容来源判定的机制。
 - **messages 载体的段没有自己的预算。** 记忆正文受各模块预算约束、项目指令有正文截断阈值，都在各自的 `render()` 里；装配器不设这类段的总上界。
 
@@ -240,8 +233,8 @@ PromptSection 不区分 required / optional，render 异常统一省略。产品
 | 段的载体：`carrier` 只收两种；messages 的段与 system 的段同一套装配规则；文本没变跨 run 是同一条消息 | [注册](../../packages/core/test/prompt.test.ts#test=段与变量注册进两张表同名抛disposer-只卸自己那个对象)、[两种载体](../../packages/core/test/prompt.test.ts#test=两种载体carrier-为-messages-的段不进-system一段一份按-order排序空段失败插值与-system-的段同一套规则)、[Agent 接线](../../packages/core/test/prompt.test.ts#test=carrier-为-messages-的段不进-system是对话最前面的一条消息包在来源标签里按-order-排不进-transcript文本没变跨-run-逐字不变变了才换) |
 | prompt / tool pack 原子注册、卸载、撞名回滚 | [pack 测试](../../packages/core/test/prompt.test.ts#test=definepromptpack-definetoolpack-带段mount-进表unmount-撤走撞名整包回滚) |
 | role identity 的受控替换与复原 | [agent definition 测试](../../packages/core/test/agent-def.test.ts#test=identity-被替换工具收成子集unmount-两样都复原) |
-| skill 正文是对话事实、task 清单不进 transcript，system 在 run 内都不随其变化 | [主接线测试](../../packages/core/test/prompt.test.ts#test=内建段经-echo-装进-prompt环境段带-workspacemodelskill-的规则在-system目录是对话最前面的一条消息激活拿到正文system-与目录逐字节不变)、[task 测试](../../packages/core/test/prompt.test.ts#test=任务清单每轮注入空清单不占位建完下一轮就可见不打-system-缓存不进-transcript) |
-| 注入里的工具门控使用本 turn 冻结菜单 | [冻结菜单测试](../../packages/core/test/prompt.test.ts#test=注入的工具门控读本轮冻结的菜单turnstart-里才注册的-tasklist本轮菜单与清单都没有下一轮一起出现) |
+| skill 正文与任务清单都是对话事实、只追加，system 在 run 内不随其变化 | [主接线测试](../../packages/core/test/prompt.test.ts#test=内建段经-echo-装进-prompt环境段带-workspacemodelskill-的规则在-system目录是对话最前面的一条消息激活拿到正文system-与目录逐字节不变)、[task 测试](../../packages/core/test/task-note.test.ts#test=挂着清单时每次请求都以上一次的消息开头逐字不变清单在建任务的结果里不另外补) |
+| 补清单的工具门控读本 turn 的菜单 | [菜单门控](../../packages/core/test/task-note.test.ts#test=门控读本轮菜单turnstart-里才注册的-tasklist本轮不提清单下一轮一起出现) |
 | 默认 coding 产品的 prompt 文本、工具集与执行预算同源 | [identity 漂移测试](../../packages/coding/test/identity.test.ts#test=identity-的工具集与-prompt-与真装出来的-coding-agent-一致漂移即红) |
 
 这些门不证明文案有效、不证明项目指令或 skill 安全、不证明角色口吻适合任务，也不证明不同 provider 对同一 system 的遵循程度。以下仍只能由人审：身份与纪律是否冲突、某项行为该放 description 还是跨工具 section、文案是否诱导模型越权、项目指令 / skill 的信任来源、预算损失是否值得、模型评测是否真的改善。机器可以守字节、所有权、刷新、上限与失败语义，不能替人批准 prompt 的意思。

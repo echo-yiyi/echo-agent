@@ -4,12 +4,16 @@
 // 触发是**投递不是执行**:到期 → host.deliver(environment 消息)→ inbox → 回 idle 后
 // autoConsumeInbox 开新 run。调度器永远不直接开 run、不打断正在跑的任务。
 
+import type { ScheduleExtra } from "./fields.ts";
+
 type ScheduleBase = {
   /** 寻址键:cancel、inbox 去重的 ref。schedule_create 生成短 id 并返回给模型。 */
   readonly id: string;
   /** 触发时投给 agent 的话——喂给未来的 LLM,不是 shell(所以不做关键词安全匹配)。 */
   readonly prompt: string;
   readonly createdAt: number;
+  /** 产品声明的参数（`scheduleFields`，2026-12-25）的值。core 不解释，原样存下、交给调度系统，到点随那句话一起给模型。没有就不出现。 */
+  readonly extra?: ScheduleExtra;
 };
 
 /** 一次性:到时刻触发一次,随即删除。 */

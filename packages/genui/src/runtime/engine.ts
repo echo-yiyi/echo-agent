@@ -13,16 +13,23 @@ export interface UiLimits {
   readonly deadlineMs: number;
   /** 一次渲染产出的节点数上限。 */
   readonly maxNodes: number;
+  /** 定时器的最短间隔，毫秒；写得更短的按它走（设计 §5.4）。 */
+  readonly minTimerMs: number;
+  /** 每个界面块同时存在的定时器个数上限。 */
+  readonly maxTimers: number;
 }
 
-/** 上限初值（设计 §5.1）：每块 16 MB 内存，每次渲染或事件 50 ms，每块 500 个节点。 */
+/** 上限初值（设计 §5.1）：每块 16 MB 内存，每次渲染或事件 50 ms，每块 500 个节点；定时器最短 1 秒、最多 8 个。 */
 export const DEFAULT_UI_LIMITS: UiLimits = {
   memoryBytes: 16 * 1024 * 1024,
   deadlineMs: 50,
   maxNodes: 500,
+  minTimerMs: 1000,
+  maxTimers: 8,
 };
 
-export type UiEvalResult = { readonly ok: true; readonly value: unknown } | { readonly ok: false; readonly error: string };
+/** `jobError`：脚本本身成功了，它排下的微任务里有一个被期限打断或耗尽了内存。 */
+export type UiEvalResult = { readonly ok: true; readonly value: unknown; readonly jobError?: string } | { readonly ok: false; readonly error: string };
 
 export interface UiIsolate {
   /** 求值一段脚本，并跑完它排下的微任务。值以 JSON 跨越边界；超期、超内存、抛异常都返回错误，不抛出。 */

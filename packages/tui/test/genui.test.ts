@@ -9,10 +9,11 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createEcho, createProvider, createProviderStreams, type AgentMessage, type Dialect, type Echo, type Provider, type ProviderEvent } from "@echo-agent/core";
+import { createEcho, createProvider, createProviderStreams, toolOk, type AgentMessage, type Dialect, type Echo, type ModelTool, type PermissionPolicy, type Provider, type ProviderEvent } from "@echo-agent/core";
 import { textTurn, type ScriptedTurn } from "@echo-agent/core/testing";
 import { answerText, genuiEntry, UI_MESSAGE_SOURCE } from "@echo-agent/genui";
 import { runTui } from "../src/app.ts";
+import { stepDate } from "../src/genui.ts";
 import { fakeTui } from "../src/testing.ts";
 
 process.env["ECHO_HOME"] = mkdtempSync(join(tmpdir(), "echo-tui-genui-home-"));
@@ -60,7 +61,7 @@ function scriptedProvider(script: { turn: ScriptedTurn; pauseAt: number }[], gat
   });
 }
 
-async function start(script: { turn: ScriptedTurn; pauseAt: number }[], gate: Promise<void> = Promise.resolve()) {
+async function start(script: { turn: ScriptedTurn; pauseAt: number }[], gate: Promise<void> = Promise.resolve(), agent: { tools?: ModelTool[]; permission?: PermissionPolicy } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "tui-genui-"));
   dirs.push(dir);
   const calls = { n: 0 };
@@ -72,6 +73,7 @@ async function start(script: { turn: ScriptedTurn; pauseAt: number }[], gate: Pr
     stateDir: dir,
     workspace: dir,
     extensions: [genuiEntry()],
+    agent,
   });
   echos.push(echo);
   await echo.start();
@@ -229,4 +231,201 @@ test("界面块写进去的终端控制序列不会到达屏幕", async () => {
   expect(ui.screen()).not.toContain("pwned\x07");
   quit(ui);
   expect(await done).toBe(0);
+});
+
+/** 开一段对话，让回答带着这个界面块画出来。 */
+async function show(block: string, agent: { tools?: ModelTool[]; permission?: PermissionPolicy } = {}) {
+  const { echo, calls } = await start([chunkedTurn(["```ui", block, "```"].join("\n")), { turn: textTurn("Noted."), pauseAt: -1 }], undefined, agent);
+  const ui = fakeTui();
+  const done = runTui({ agent: echo.agent, ui });
+  await sleep(10);
+  ui.feed("go");
+  ui.feed("\r");
+  return { echo, calls, ui, close: async () => (quit(ui), expect(await done).toBe(0)) };
+}
+const lookup = (seen: unknown[], extra: Partial<ModelTool> = {}): ModelTool => ({
+  kind: "model",
+  name: "lookup",
+  label: "lookup",
+  description: "look something up",
+  parameters: { type: "object", properties: { q: { type: "string" } } },
+  execute: async (p) => (seen.push(p), toolOk("2 rows", { structuredContent: { rows: [1, 2] } })),
+  ...extra,
+});
+
+test("按钮直接调工具：要问人的先摆出来，放行后结果只到界面，不进对话", async () => {
+  const seen: unknown[] = [];
+  const { echo, calls, ui, close } = await show(
+    `const [n, setN] = useState(0)
+<Stack><Text>rows: {n}</Text><Button onPress={async () => { const r = await ui.tool("lookup", { q: "tides" }); setN(r.structured.rows.length) }}>Look up</Button></Stack>`,
+    { tools: [lookup(seen)], permission: { responder: "host", askTimeoutMs: null, authorize: () => ({ kind: "ask", reason: "check with the user" }) } },
+  );
+  await until(() => ui.screen().includes("Look up") && idle(echo), ui);
+  ui.feed(TAB);
+  ui.feed("\r");
+  await until(() => ui.screen().includes("允许 lookup？"), ui);
+  expect(ui.screen()).toContain("tides"); // 参数看得见
+  expect(seen).toEqual([]);
+  ui.feed("y");
+  await until(() => ui.screen().includes("rows: 2"), ui);
+  expect(seen).toEqual([{ q: "tides" }]);
+  expect(calls.n).toBe(1); // 没有因此多开一轮
+  expect(echo.agent.state.messages.some((m) => m.role === "toolResult")).toBe(false);
+  await close();
+});
+
+test("界面自己定时调的工具被拒：原因给界面，不往对话里一行行写 [拒绝]", async () => {
+  const { echo, ui, close } = await show(
+    `const [err, setErr] = useState("")
+useEffect(() => { ui.tool("lookup", {}).catch((e) => setErr("failed")) }, [])
+<Text>status {err}</Text>`,
+    { tools: [lookup([], { refreshable: true })], permission: { responder: "host", askTimeoutMs: null, authorize: () => ({ kind: "deny", reason: "not today" }) } },
+  );
+  await until(() => ui.screen().includes("status failed") && idle(echo), ui);
+  expect(ui.screen()).not.toContain("[拒绝]");
+  await close();
+});
+
+test("一次操作出错：界面还在，下面多一行提示，下一次操作撤掉", async () => {
+  const { echo, ui, close } = await show(`const [n, setN] = useState(0)
+<Stack><Button onPress={() => { null.x }}>Broken</Button><Button onPress={() => setN(n + 1)}>Count {n}</Button></Stack>`);
+  await until(() => ui.screen().includes("Count 0") && idle(echo), ui);
+  ui.feed(TAB);
+  ui.feed("1");
+  await until(() => ui.screen().includes("（这个操作没能执行）"), ui);
+  expect(ui.screen()).toContain("Broken");
+  ui.feed("2");
+  await until(() => ui.screen().includes("Count 1"), ui);
+  expect(ui.screen()).not.toContain("（这个操作没能执行）");
+  await close();
+});
+
+test("style 在终端里：颜色换成最接近的终端颜色，接近黑白灰的忽略，粗体 / 下划线照画，往里继承", async () => {
+  const { echo, ui, close } = await show(`<Stack style={{ padding: 20, background: "#102030", color: "#e11d48" }}>
+  <Text>inherits-red</Text>
+  <Text style={{ color: "$positive", fontWeight: 700 }}>own-green</Text>
+  <Text style={{ color: "#7c3aed", textDecoration: "underline" }}>purple</Text>
+  <Text style={{ color: "#f8fafc" }}>near-white</Text>
+  <Text tone="muted">tone-wins</Text>
+</Stack>`);
+  await until(() => ui.screen().includes("tone-wins") && idle(echo), ui);
+  const s = ui.screen();
+  expect(s).toContain("\x1b[31minherits-red\x1b[39m");
+  expect(s).toContain("\x1b[1m\x1b[32mown-green\x1b[39m\x1b[22m");
+  expect(s).toContain("\x1b[4m\x1b[35mpurple\x1b[39m\x1b[24m");
+  expect(s).toContain("\x1b[31mnear-white\x1b[39m"); // 自己的颜色认不出来，用外层的
+  expect(s).toContain("\x1b[2mtone-wins\x1b[22m");
+  await close();
+});
+
+test("定时器：整块在屏幕里才走；滚出去就停，回来接着走；/clear 之后不再走", async () => {
+  const seen: unknown[] = [];
+  const { echo, ui, close } = await show(
+    `const [n, setN] = useState(0)
+useEffect(() => { const id = setInterval(() => { setN((x) => x + 1); ui.tool("lookup", { q: "tick" }) }, 1000); return () => clearInterval(id) }, [])
+<Text>tick {n}</Text>`,
+    { tools: [lookup(seen, { refreshable: true })] },
+  );
+  await until(() => ui.screen().includes("tick 0") && idle(echo), ui);
+  await until(() => ui.screen().includes("tick 1"), ui);
+  // 终端变矮：这一块滚到屏幕上方去了
+  const terminal = ui.terminal as unknown as { rows: number };
+  const rows = terminal.rows;
+  terminal.rows = 3;
+  ui.screen();
+  await sleep(10);
+  const at = seen.length;
+  await sleep(1300);
+  ui.screen();
+  expect(seen.length).toBe(at);
+  terminal.rows = rows;
+  await until(() => (ui.screen(), seen.length > at), ui);
+  ui.feed("\x1b"); // 不在界面焦点里，等于空操作
+  ui.feed("/clear");
+  ui.feed("\r");
+  await until(() => !ui.screen().includes("tick "), ui);
+  const cleared = seen.length;
+  await sleep(1200);
+  expect(seen.length).toBe(cleared);
+  await close();
+}, 15_000);
+
+/** 屏幕上的字，去掉颜色。 */
+const plain = (ui: ReturnType<typeof fakeTui>) => ui.screen().replace(/\x1b\[[0-9;]*m/g, "");
+
+test("展示类组件在终端里都画得出来：卡片有边框，网格并排，列表、时间线、提示框、图表各有样子", async () => {
+  const { echo, ui, close } = await show(`<Stack>
+  <Card title="Trip" subtitle="3 days"><Text>Lisbon</Text></Card>
+  <Grid columns={2}><Stat label="Orders" value={1204} delta="+4%" /><Stat label="Refunds" value={31} delta="-9%" /></Grid>
+  <Progress label="Packed" value={1} max={4} />
+  <List items={[{ icon: "plane", title: "Flight", subtitle: "9:40", trailing: <Badge tone="warning">Late</Badge> }, { title: "Hotel", trailing: "$120" }]} />
+  <Timeline items={[{ title: "Ordered", time: "Mon", status: "done" }, { title: "Shipped", status: "current" }]} />
+  <Callout tone="warning" title="Careful">Bring cash</Callout>
+  <Chart kind="pie" data={[{ label: "Rent", value: 75 }, { label: "Food", value: 25 }]} />
+  <Chart kind="line" series={[{ key: "a", label: "Plan" }, { key: "b", label: "Real" }]} data={[{ label: "Q1", a: 1, b: 8 }, { label: "Q2", a: 2, b: 7 }]} />
+  <Table columns={[{ key: "n", label: "Name" }, { key: "s", label: "State" }]} rows={[{ n: "Rent", s: <Badge>Paid</Badge> }]} />
+</Stack>`);
+  await until(() => plain(ui).includes("Paid") && idle(echo), ui);
+  const s = plain(ui);
+  expect(s).toMatch(/╭─ Trip ─+╮/);
+  expect(s).toMatch(/│ 3 days +│/);
+  expect(s).toMatch(/Orders +Refunds/); // 并排
+  expect(s).toMatch(/1204 {2}▲ \+4% +31 {2}▼ -9%/);
+  expect(s).toMatch(/Packed {2}█+░+ 25%/);
+  expect(s).toMatch(/✈ Flight +‹Late›/);
+  expect(s).toMatch(/• Hotel +\$120/);
+  expect(s).toContain("● Mon  Ordered");
+  expect(s).toContain("◉ Shipped");
+  expect(s).toMatch(/┃ Careful\s+▎ ┃ Bring cash/);
+  expect(s).toMatch(/Rent █+ +75 · 75%/);
+  expect(s).toMatch(/Real\s+▎ █▇/); // 两条线同一把尺
+  expect(s).toMatch(/Rent +│ ‹Paid›/);
+  await close();
+});
+
+test("输入类组件在终端里能操作：标签页 ←→，折叠回车，勾选空格，日期分段调，多行输入回车换行", async () => {
+  const { echo, ui, close } = await show(`const [tab, setTab] = useState("a"); const [open, setOpen] = useState(false); const [on, setOn] = useState(false)
+const [d, setD] = useState("2026-01-31"); const [t, setT] = useState("")
+<Stack>
+  <Tabs value={tab} tabs={[{ value: "a", label: "One" }, { value: "b", label: "Two" }]} onChange={setTab}><Text>panel-{tab}</Text></Tabs>
+  <Collapse title="More" open={open} onChange={setOpen}><Button onPress={() => {}}>Inside</Button></Collapse>
+  <Checkbox label="Passport" value={on} onChange={setOn} />
+  <DatePicker label="Day" value={d} onChange={setD} />
+  <TextArea label="Notes" value={t} onChange={setT} />
+</Stack>`);
+  await until(() => plain(ui).includes("panel-a") && idle(echo), ui);
+  const see = (text: string) => until(() => plain(ui).includes(text), ui);
+  expect(plain(ui)).not.toContain("Inside");
+  ui.feed(TAB);
+  ui.feed(RIGHT);
+  await see("panel-b");
+  ui.feed(TAB);
+  ui.feed("\r");
+  await see("[ Inside ]");
+  ui.feed(TAB); // 展开后里面的按钮排在后面
+  ui.feed(TAB);
+  ui.feed(" ");
+  await see("[x] Passport");
+  ui.feed(TAB);
+  ui.feed("\r"); // 年 → 月
+  ui.feed(RIGHT);
+  await see("2026-02-28");
+  ui.feed(TAB);
+  for (const k of ["h", "i", "\r", "y"]) {
+    ui.feed(k);
+    await sleep(20);
+  }
+  expect(plain(ui)).toMatch(/│ hi\s+▎ │ y/);
+  await close();
+});
+
+test("日期时间按段加减：进位照日历，夹在 min / max 之间，没选过先落在现在", () => {
+  const now = new Date(2026, 11, 24, 9, 41);
+  expect(stepDate("2026-12-31", "date", 2, 1)).toBe("2027-01-01");
+  expect(stepDate("2024-02-29", "date", 0, 1)).toBe("2025-02-28");
+  expect(stepDate("23:55", "time", 1, 1)).toBe("00:00");
+  expect(stepDate("2026-03-05T14:30", "datetime", 3, -1)).toBe("2026-03-05T13:30");
+  expect(stepDate("2026-03-05", "date", 2, -1, { min: "2026-03-05" })).toBe("2026-03-05");
+  expect(stepDate("", "datetime", 0, 1, {}, now)).toBe("2026-12-24T09:45");
+  expect(stepDate("2026-99-99", "date", 0, 1, {}, now)).toBe("2026-12-24");
 });

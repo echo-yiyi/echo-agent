@@ -265,14 +265,15 @@ test("装配面:四类工具都在(fs/bash/搜索/任务清单);skill 目录空�
   const menu = menuOf(first);
   const deferred = deferredOf(first);
   const offered = [...menu, ...deferred];
-  for (const n of ["read_file", "write_file", "edit_file", "bash", "glob", "grep", "TaskCreate", "TaskList", "worktree_enter", "worktree_exit", "web_fetch", "web_search"]) {
+  for (const n of ["read_file", "write_file", "edit_file", "bash", "glob", "grep", "TaskCreate", "TaskList", "worktree_enter", "worktree_exit", "web_fetch"]) {
     expect(offered).toContain(n);
   }
-  // 2026-09-03：worktree_exit / web_fetch / web_search 是延迟工具——不在菜单上，列在 tool_search 里，取过才上
-  for (const n of ["worktree_exit", "web_fetch", "web_search"]) {
-    expect(menu).not.toContain(n);
-    expect(deferred).toContain(n);
-  }
+  // 2026-09-03：worktree_exit 是延迟工具——不在菜单上，列在 tool_search 里，取过才上
+  expect(menu).not.toContain("worktree_exit");
+  expect(deferred).toContain("worktree_exit");
+  // 2026-12-25：web_fetch 常驻；没配搜索 key 时 web_search 哪都不出现（测试环境没有这个 key）
+  expect(menu).toContain("web_fetch");
+  expect(offered).not.toContain("web_search");
   expect(menu).toContain("worktree_enter");
   expect(deferred).not.toContain("worktree_enter");
   // **2026-08-31：skill 工具现在恒在**。原判据是「零 skill 别装——空可选集白占 token」，
@@ -303,25 +304,27 @@ test("装配面:四类工具都在(fs/bash/搜索/任务清单);skill 目录空�
 test("两件 worktree 工具交不给子 agent（2026-09-14：切工作目录改的是父 agent 的状态）；bash 与取过的延迟工具照常交", async () => {
   // 看子 agent 的模型实际收到的菜单：fork 模式与父逐项相同（2026-11-03，前缀缓存接得上），
   // 交不出去的两件 worktree 工具摆的是同名同 schema 的替身、点名就被拒（替身的判据在 core 的 subagent.test.ts）。
-  // 先 tool_search 把 worktree_exit / web_fetch 取上菜单，证明「取过的延迟工具」这条路本身是通的。
+  // 先 tool_search 把 worktree_exit 取上菜单，证明「取过的延迟工具」这条路本身是通的。
   const { echo, seen } = await echoWith({
     permission: false,
     turns: [
-      toolTurn("s1", "tool_search", { names: ["worktree_exit", "web_fetch"] }),
+      toolTurn("s1", "tool_search", { names: ["worktree_exit"] }),
       toolTurn("s2", "subagent", { prompt: "look around", mode: "fork" }),
       textTurn("child done"), // 子 agent 那一轮
       textTurn("parent done"),
     ],
   });
   await echo.agent.prompt("派个子 agent");
-  const parentMenus = seen.filter((s) => !menuOf(s).includes("report")).map(menuOf);
-  const childMenus = seen.filter((s) => menuOf(s).includes("report")).map(menuOf);
+  // fork 的菜单与父一模一样（2026-12-25 起不带 report），按请求里有没有派给子的那条任务分
+  const isChild = (s: (typeof seen)[number]): boolean => s.messages.some((m) => m.role === "user" && JSON.stringify(m.content).includes('"look around"'));
+  const parentMenus = seen.filter((s) => !isChild(s)).map(menuOf);
+  const childMenus = seen.filter(isChild).map(menuOf);
   // 父派出子的那一轮：两件 worktree 工具都在父自己的菜单上
   expect(parentMenus[1]).toEqual(expect.arrayContaining(["worktree_enter", "worktree_exit", "web_fetch", "subagent"]));
   expect(childMenus.length).toBe(1);
   const child = childMenus[0]!;
   expect(child).toEqual(expect.arrayContaining(["bash", "read_file", "web_fetch", "worktree_enter", "worktree_exit"]));
-  expect(child).toEqual([...parentMenus[1]!, "report"]);
+  expect(child).toEqual(parentMenus[1]!);
   await echo.stop();
 });
 

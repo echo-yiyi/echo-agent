@@ -86,7 +86,7 @@ export class FakeElement extends FakeNode {
   readonly listeners = new Map<string, Listener[]>();
   readonly styles = new Map<string, string>();
   [prop: string]: unknown;
-  readonly style: Record<string, unknown> & { setProperty(k: string, v: string): void };
+  readonly style: Record<string, unknown> & { setProperty(k: string, v: string): void; removeProperty(k: string): void };
   readonly dataset: Record<string, string | undefined>;
   readonly classList: { add(...c: string[]): void; remove(...c: string[]): void; contains(c: string): boolean; toggle(c: string, on?: boolean): boolean };
 
@@ -94,13 +94,14 @@ export class FakeElement extends FakeNode {
     super();
     this.tagName = tag.toUpperCase();
     const styles = this.styles;
-    this.style = new Proxy({ setProperty: (k: string, v: string) => void styles.set(k, v) } as Record<string, unknown> & { setProperty(k: string, v: string): void }, {
+    const methods = { setProperty: (k: string, v: string) => void styles.set(k, v), removeProperty: (k: string) => void styles.delete(k) };
+    this.style = new Proxy(methods as FakeElement["style"], {
       set(t, k, v) {
         if (typeof k === "string") styles.set(k, String(v));
         return true;
       },
       get(t, k) {
-        return k === "setProperty" ? t.setProperty : typeof k === "string" ? styles.get(k) : undefined;
+        return k === "setProperty" ? t.setProperty : k === "removeProperty" ? t.removeProperty : typeof k === "string" ? styles.get(k) : undefined;
       },
     });
     const attrs = this.attributes;
@@ -190,6 +191,18 @@ export const fakeDocument = {
   createElementNS: (_ns: string, tag: string) => new FakeElement(tag),
   createDocumentFragment: () => new FakeFragment(),
   createTextNode: (text: string) => new FakeText(text),
+  /** 页面在不在前台；测试改它再 `fire("visibilitychange")`。 */
+  visibilityState: "visible",
+  listeners: new Map<string, Set<Listener>>(),
+  addEventListener(type: string, fn: Listener): void {
+    this.listeners.set(type, (this.listeners.get(type) ?? new Set()).add(fn));
+  },
+  removeEventListener(type: string, fn: Listener): void {
+    this.listeners.get(type)?.delete(fn);
+  },
+  fire(type: string): void {
+    for (const fn of this.listeners.get(type) ?? []) fn();
+  },
 };
 
 /** 把 `document` 换成假的，返回还原函数。 */

@@ -2,7 +2,7 @@
 // 分类器本身的判据在 core 的 safety-classifier.test.ts；这里只验工具这一头交出去的东西对不对。
 
 import { expect, test } from "bun:test";
-import type { PermissionPolicy, PermissionPolicyInput } from "@echo-agent/core";
+import type { CredentialStore, PermissionPolicy, PermissionPolicyInput } from "@echo-agent/core";
 import { makeShellTools } from "../src/bash.ts";
 import { makeFsTools } from "../src/fs.ts";
 import { SHELL_CLASSIFIER_NOTES, TOOLS_SAFE_TOOLS, askOutsideSandbox, toolsEntries } from "../src/preset.ts";
@@ -33,7 +33,10 @@ test("toolsEntries：三条，顺序 echo:workspace / echo:shell / echo:web；sa
   expect(toolsEntries({ sandbox: true })[1]!.config).toEqual({ sandbox: true });
   const names = (e: (typeof plain)[number]) => (e.config as { tools: { name: string }[] }).tools.map((t) => t.name);
   expect(names(plain[0]!)).toEqual(["read_file", "write_file", "edit_file", "glob", "grep", "list_dir"]);
-  expect(names(plain[2]!)).toEqual(["web_fetch", "web_search"]);
+  // echo:web 与 echo:shell 一样自己造工具，条目只带凭据从哪来
+  expect(plain[2]!.config).toBeUndefined();
+  const credentials = {} as CredentialStore;
+  expect(toolsEntries({ credentials })[2]!.config).toEqual({ credentials });
   // 文件工具的「读过」记录跟着这一组工具走：两次调用不能共用同一组对象
   const tools = (e: (typeof plain)[number]) => (e.config as { tools: object[] }).tools;
   expect(tools(toolsEntries()[0]!)[0]).not.toBe(tools(plain[0]!)[0]);
@@ -46,6 +49,11 @@ test("免判名单：只读的、只动工作区文件的、后台作业的读�
   // 名单与真工具集对得上：免判的加上要判的两件，恰好是这个包的全部工具——加了新工具没归类就红
   expect([...TOOLS_SAFE_TOOLS, "bash", "web_fetch"].sort()).toEqual([...all].sort());
   expect(SHELL_CLASSIFIER_NOTES).toContain('"sandbox": false runs outside the sandbox');
+});
+
+test("界面不用点也能调的（refreshable）：恰好是只读的查询；能改东西、起进程、去任意网址的都没标", () => {
+  const all = [...makeFsTools(), ...makeSearchTools(), ...makeShellTools(), ...makeWebTools()];
+  expect(all.filter((t) => t.refreshable === true).map((t) => t.name).sort()).toEqual(["glob", "grep", "list_dir", "read_file", "web_search"]);
 });
 
 test("askOutsideSandbox：沙箱管不到的三种——bash 带 sandbox: false、extension_reload、点了 workspace 的 session_create——改问人；别的照放；策略自己说拒或问的不动", async () => {

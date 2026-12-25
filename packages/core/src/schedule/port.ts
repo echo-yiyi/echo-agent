@@ -31,6 +31,7 @@ export type ScheduleListing = Readonly<{
  * 实现方要保证五条：
  *   1. `create` / `update` resolve 之前把整个 `Schedule`（纯 JSON）和 `sessionId` 持久存下；存不住就 reject：
  *      新建的之后不许响，改的那条照旧按原来的响。
+ *      `extra`（产品加的参数，2026-12-25）是条目的一部分，一起存、原样还，不必懂它的意思。
  *   2. 按条目里的规则和时区触发；表达不了的在 `create` / `update` 时 reject，不存一个近似的。
  *   3. 触发了就至少投成功一次：`openSessionIngress()` 投 `scheduleDelivery(schedule)`，返回 `accepted` 才算投到，
  *      否则重试（`runtime-disposed` = 会话已关，停止重试并删掉任务）。一次性任务错过了也要补投。
@@ -38,13 +39,14 @@ export type ScheduleListing = Readonly<{
  *   5. `update` / `list` / `cancel` 只碰这个 `sessionId` 的任务；改完只按新的那条安排触发，取消之后不再安排。
  *
  * 不要求恰好一次、准点到秒，也不用把触发结果告诉 core。每段会话的条数上限与请求超时由实现方自己定。
+ * core 不设时限（2026-12-25 拍板）：四个方法一直不回话，这一轮就一直等到用户中止，没人盯着的会话会卡在这里。
  */
 export interface AgentSchedulePort {
   /** resolve = 已持久登记、到点会触发。建不了就 reject：错误文字原样进模型上下文，别带凭据或内部地址。 */
   create(schedule: Schedule, call: ScheduleCall): Promise<void>;
   /**
    * 按 `schedule.id` 整条替换（2026-12-24）；没有这一条返回 false。改不了就 reject，旧的那条原样留着。
-   * `createdAt` 变了 = 触发规则改过，从它重新算，之前欠着的作废；没变 = 只改了 `prompt`，触发节奏照旧。
+   * `createdAt` 变了 = 触发规则改过，从它重新算，之前欠着的作废；没变 = 只改了内容（`prompt` / `extra`），触发节奏照旧。
    */
   update(schedule: Schedule, call: ScheduleCall): Promise<boolean>;
   /** 这段会话还有效的全部条目。 */

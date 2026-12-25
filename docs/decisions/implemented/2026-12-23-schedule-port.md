@@ -1,6 +1,6 @@
 # 定时任务开一个端口：使用方可以接任何分布式调度系统
 
-> 状态:implemented · 提出 2026-12-23（有使用者要求部署时能接分布式 schedule）· 方向拍板 2026-12-23（用户：「把规则和工具存储剥离」「目标就是可配置，使用方可以接任何的分布式 schedule，只要满足，提供工具入口就行」「我要的就是接任何分布式系统」）· 接口形状、外部五条规则与条数上限归实现方，2026-12-23 用户同意并让开始实现 · 实现 2026-12-23 · 2026-12-24 加第四个方法 `update`（[记录](2026-12-24-schedule-update.md)，下文已按四个方法改写）· 落地 `packages/core/src/schedule/port.ts` / `backend.ts` / `delivery.ts`、`packages/core/src/session/ingress.ts`
+> 状态:implemented · 提出 2026-12-23（有使用者要求部署时能接分布式 schedule）· 方向拍板 2026-12-23（用户：「把规则和工具存储剥离」「目标就是可配置，使用方可以接任何的分布式 schedule，只要满足，提供工具入口就行」「我要的就是接任何分布式系统」）· 接口形状、外部五条规则与条数上限归实现方，2026-12-23 用户同意并让开始实现 · 实现 2026-12-23 · 2026-12-24 加第四个方法 `update`（[记录](2026-12-24-schedule-update.md)，下文已按四个方法改写）· 2026-12-25 产品可给时区与附加参数（[记录](2026-12-25-schedule-extras.md)）· 落地 `packages/core/src/schedule/port.ts` / `backend.ts` / `delivery.ts`、`packages/core/src/session/ingress.ts`
 
 **给谁看**：要把 agent 的定时任务接到自己调度系统上的部署方，和实现这个端口的 agent。假设已知 [会话](../../design/sessions.md) 的 inbox 与 lease，以及 [会话投递口](2026-11-16-session-ingress.md)。
 
@@ -17,7 +17,7 @@
 - **不公开到期判断**（五段 cron 的下一次、补跑窗口）：外部系统有自己的一套。真有人要自己写触发循环时再开。
 - **不从 `settings.json` 配**：端口是代码对象，由产品或嵌入程序传入。
 - **不改 `--serve`**：会话已在跑时再起一个，照旧退出码 1。
-- **不加时区参数给模型**：cron 用建任务时进程的时区，部署方用 `TZ` 定。
+- **不加时区参数给模型**：cron 用建任务时进程的时区，部署方用 `TZ` 定。（2026-12-25 起产品可以给 `scheduleTimeZone`，仍不给模型参数，[记录](2026-12-25-schedule-extras.md)。）
 
 ## 现状（拍板前）
 
@@ -118,7 +118,7 @@ interface AgentSchedulePort {
 - 命令行的 `--serve --resume` 只认本地会话目录。用自定义 `store` 的部署要用自己的程序启动会话：`createEcho({ store, lock, sessionId })` 再 `start()`。
 - 自定义 `store` 的会话重新打开时，`createEcho` 不会从 `store` 里读出它的角色（那一步直接读本地文件），带角色的会话要由调用方再传一次 `agentDef`。
 - 共享盘上文件锁是否可靠没有验证过。
-- 容器的时区常常是 UTC，用户说的「9 点」会按 UTC 算。部署方要给容器设 `TZ`。
+- 容器的时区常常是 UTC，用户说的「9 点」会按 UTC 算。部署方要给容器设 `TZ`，或由产品给 `scheduleTimeZone`（2026-12-25，[记录](2026-12-25-schedule-extras.md)）。
 
 ## 验收
 

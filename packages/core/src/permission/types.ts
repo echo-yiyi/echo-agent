@@ -63,9 +63,10 @@ export type PermissionAuthorizeInput = Readonly<{
  * 拒绝不是策略本身说的、而是 Agent 的授权 stage 替它定的那几种（2026-12-02，观测白盒化 §5「工具」）：
  * `no_responder` = 策略要问人，但声明了没有应答方（`responder: "none"`），问即拒；
  * `no_subscriber` = 声明了宿主会答、又不超时，可此刻没有任何订阅者，开了 ask 就永远等不到，当场拒；
- * `safety_classifier` = 安全分类器判拦。只给观测分类用（决定点 `tool.permission` 的原因），给模型的仍是 `reason` 那句话。
+ * `safety_classifier` = 安全分类器判拦；`no_gesture` = 策略要问人，可这次调用不是用户点出来的（`AgentRuntime.callTool()`
+ * 的 `gesture: false`，例如界面定时刷新），不去打扰人，当场拒（2026-12-22）。只给观测分类用（决定点 `tool.permission` 的原因），给模型的仍是 `reason` 那句话。
  */
-export type PermissionDenyCause = "no_responder" | "no_subscriber" | "safety_classifier";
+export type PermissionDenyCause = "no_responder" | "no_subscriber" | "safety_classifier" | "no_gesture";
 
 /** authorization 的裁决。**只能决定，不能改参数**——这里没有 patch 位。 */
 export type PermissionVerdict =
@@ -126,4 +127,9 @@ export type PermissionAskHandle = Readonly<{
 export interface PermissionStage {
   authorize(input: PermissionAuthorizeInput): PermissionVerdict | Promise<PermissionVerdict>;
   ask(input: PermissionAuthorizeInput & Readonly<{ reason: string }>, signal: AbortSignal): PermissionAskHandle;
+  /**
+   * 这条消息里接下来要跑的几个调用，先告诉 stage 一声（2026-12-25）：要问模型的判断可以一起发出去，不必等前一个工具跑完。
+   * 只是预告——裁决仍由轮到它时的 `authorize()` 给，参数被 hook 改过的以那时为准。绝不抛、不等。不给 = 不预告。
+   */
+  announce?(inputs: readonly PermissionAuthorizeInput[]): void;
 }

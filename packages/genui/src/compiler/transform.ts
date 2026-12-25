@@ -1,5 +1,6 @@
 import { Parser } from "acorn";
 import jsx from "acorn-jsx";
+import { styleProblem } from "../catalog/style.ts";
 import { checkSchema, type ComponentSpec, type UiCatalog } from "../catalog/types.ts";
 
 /**
@@ -13,6 +14,11 @@ import { checkSchema, type ComponentSpec, type UiCatalog } from "../catalog/type
  */
 export const JSX_FACTORY = "__echo_jsx";
 export const JSX_FRAGMENT = "__echo_fragment";
+/**
+ * `async` 函数的返回值包一层它（设计 §5.5）：`load()` 失败又没人接时，沙箱才发现得了。QuickJS 的绑定没有实现
+ * 「未处理的 Promise 拒绝」通知。同样由序言定义。
+ */
+export const ASYNC_TRACK = "__echo_track";
 
 export type UiProblemCode =
   | "syntax_error"
@@ -148,6 +154,14 @@ function isJsx(n: Node): boolean {
   return n.type === "JSXElement" || n.type === "JSXFragment";
 }
 
+/** 要包一层 {@link ASYNC_TRACK} 的 async 函数。对象方法与类方法不改写（它们的源码区间不是一个完整的函数）。 */
+function isTrackedAsync(n: Node, parent: Node | null): boolean {
+  if (n["async"] !== true || n["generator"] === true) return false;
+  if (n.type === "ArrowFunctionExpression" || n.type === "FunctionDeclaration") return true;
+  if (n.type !== "FunctionExpression") return false;
+  return !(parent !== null && (parent.type === "MethodDefinition" || (parent.type === "Property" && (parent["method"] === true || parent["kind"] !== "init"))));
+}
+
 /**
  * 解析一段（已补全的）界面块源码，把 JSX 改写成工厂函数调用（{@link JSX_FACTORY}），并按目录校验。
  * 最后一条表达式语句成为块函数的返回值；最后一条已经是 `return` 也行。
@@ -178,15 +192,25 @@ export function transformBlock(source: string, catalog: UiCatalog): TransformRes
 
   const problems: UiProblem[] = [];
   const jsxNodes: Node[] = [];
+  /** 要改写的节点：JSX，加上 async 函数。 */
+  const rewrites: Node[] = [];
   const declared = new Set<string>();
-  walk(program, (n) => {
+  /** 块里自己写的函数。和目录组件重名时用自己写的那个，同 JS 的就近规则：模型常顺手写 `function Card(…)`。 */
+  const own = new Set<string>();
+  walk(program, (n, parent) => {
     if (isJsx(n)) jsxNodes.push(n);
+    if (isJsx(n) || isTrackedAsync(n, parent)) rewrites.push(n);
     if (n.type === "FunctionDeclaration" || n.type === "VariableDeclarator" || n.type === "ClassDeclaration") {
       const id = n.id as Node | null;
-      if (id !== null && id.type === "Identifier") declared.add((id as unknown as { name: string }).name);
+      if (id !== null && id.type === "Identifier") {
+        const name = (id as unknown as { name: string }).name;
+        declared.add(name);
+        const init = n["init"] as Node | null | undefined;
+        if (n.type === "FunctionDeclaration" || init?.type === "ArrowFunctionExpression" || init?.type === "FunctionExpression") own.add(name);
+      }
     }
   });
-  jsxNodes.sort((a, b) => a.start - b.start || b.end - a.end);
+  rewrites.sort((a, b) => a.start - b.start || b.end - a.end);
   if (jsxNodes.length === 0) {
     return { code: null, problems: [{ code: "no_jsx", line: 1, column: 1, message: "The ui block has no JSX. End it with a JSX expression such as <Stack>...</Stack>." }] };
   }
@@ -212,19 +236,28 @@ export function transformBlock(source: string, catalog: UiCatalog): TransformRes
   const componentNames = Object.keys(catalog.components);
   const available = componentNames.join(", ");
 
-  /** 把 [start, end) 这段源码输出成 JS，其中最外层的 JSX 节点换成工厂函数调用。 */
-  const emit = (start: number, end: number): string => {
+  /** 把 [start, end) 这段源码输出成 JS，其中最外层的待改写节点换成改写后的样子。`self`：正在改写的这个节点自己，跳过。 */
+  const emit = (start: number, end: number, self?: Node): string => {
     let out = "";
     let cursor = start;
     let coveredUntil = -1;
-    for (const node of jsxNodes) {
-      if (node.start < start || node.end > end) continue;
+    for (const node of rewrites) {
+      if (node === self || node.start < start || node.end > end) continue;
       if (node.start < coveredUntil) continue;
-      out += source.slice(cursor, node.start) + emitJsx(node);
+      out += source.slice(cursor, node.start) + (isJsx(node) ? emitJsx(node) : emitAsync(node));
       cursor = node.end;
       coveredUntil = node.end;
     }
     return out + source.slice(cursor, end);
+  };
+
+  /** 原函数一字不动，外面套一个同步函数，把它返回的 Promise 交给 {@link ASYNC_TRACK}。声明仍是声明，提升照旧。 */
+  const emitAsync = (node: Node): string => {
+    const inner = `(${emit(node.start, node.end, node)})`;
+    if (node.type === "ArrowFunctionExpression") return `((...__a) => ${ASYNC_TRACK}(${inner}(...__a)))`;
+    const call = `return ${ASYNC_TRACK}(${inner}.apply(this, __a));`;
+    if (node.type === "FunctionDeclaration") return `function ${(node.id as unknown as { name: string }).name}(...__a) { ${call} }`;
+    return `(function (...__a) { ${call} })`;
   };
 
   const emitJsx = (node: Node): string => {
@@ -241,7 +274,7 @@ export function transformBlock(source: string, catalog: UiCatalog): TransformRes
       typeExpr = "null";
     } else {
       const name = (nameNode as unknown as { name: string }).name;
-      spec = catalog.components[name];
+      spec = own.has(name) ? undefined : catalog.components[name];
       if (spec !== undefined) {
         typeExpr = JSON.stringify(name);
       } else if (/^[a-z]/.test(name)) {
@@ -306,6 +339,16 @@ export function transformBlock(source: string, catalog: UiCatalog): TransformRes
             problems.push(
               problemAt(an, "unknown_event", `<${name}> has no event ${propName}.${known.length > 0 ? ` Its events: ${known.join(", ")}.` : " It has no events."}`),
             );
+          }
+        } else if (propName === "style") {
+          // 每个组件都有；写死的值当场查一遍（不致命：不合规的条目运行时丢掉）
+          if (staticVal !== NOT_STATIC) {
+            const entries = typeof staticVal === "object" && staticVal !== null && !Array.isArray(staticVal) ? Object.entries(staticVal) : null;
+            if (entries === null) problems.push(problemAt(value ?? an, "invalid_prop_value", `<${name}> style must be an object such as style={{ padding: 12 }}.`));
+            for (const [k, v] of entries ?? []) {
+              const p = styleProblem(k, v);
+              if (p !== null) problems.push(problemAt(value ?? an, "invalid_prop_value", `<${name}> ${p}.`));
+            }
           }
         } else {
           const ps = spec.props?.[propName];
