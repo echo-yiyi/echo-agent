@@ -28,6 +28,7 @@
 // | `pauseManagedWork` / `activate` | handoff 语义，属 O3 Runtime，壳子不该碰 |
 
 import type { MemorySettleResult } from "../memory/observe.ts";
+import type { AgentToolResult } from "../tools/types.ts";
 import type { AgentListener, AgentOutcome } from "../events.ts";
 import type { LifecycleEventListener } from "../hooks/runtime.ts";
 import type { AgentState } from "../agent.ts";
@@ -58,9 +59,23 @@ export type CompactResult =
   | Readonly<{ kind: "rejected"; reason: string }>;
 
 /**
+ * 宿主替界面发起的一次工具调用（2026-12-22 用户拍板，`AgentRuntime.callTool()`）。
+ */
+export type HostToolCall = Readonly<{
+  /** 工具名：模型此刻菜单上的、且能交给子 agent 的那些（`delegable`）。 */
+  name: string;
+  /** 模型给参数时的那个形状：同样过工具自己的 `prepareArguments`。 */
+  input: unknown;
+  /** 是不是用户的一次动作直接引起的。`false`（界面自己定时重查、一画出来就取数）只能调标了 `refreshable` 的工具，也不会去问人。 */
+  gesture: boolean;
+  /** 来处：哪个界面（界面块的 id）。只进观测。 */
+  ref: string;
+}>;
+
+/**
  * 壳子（TUI / Web / 任何 UI）看得到的**全部**。封闭：加一支就是改契约。
  *
- * 五组，按壳子实际要做的事分：**看**什么、**说**什么、**答**什么、**换**什么、**停**什么。
+ * 六组，按壳子实际要做的事分：**看**什么、**说**什么、**调**什么、**答**什么、**换**什么、**停**什么。
  * 「换」那组是 P3a（2026-09-01 拍板）：setModel / setThinkingLevel / reset——机制早在 Agent 上
  * （装备 setter 与 `reset()`），这里只开协议口；开闭仍是**封闭**，理由不变（见上）。
  */
@@ -101,6 +116,23 @@ export interface AgentRuntime {
    */
   steer(message: AgentMessage | string): Promise<SteerResult>;
   followUp(message: AgentMessage | string): Promise<FollowUpResult>;
+
+  /* ── 调 ───────────────────────────────────────────────────────────── */
+
+  /**
+   * 替界面调一次工具（2026-12-22 用户拍板，生成式 UI 第二期）：结果交回给界面，**不进对话**、不开一轮。
+   *
+   * **权限与模型一样，不多也不少**：同一份菜单，同一条流水线（修参 → preToolUse → 授权与安全分类器 → 执行 → postToolUse），
+   * 每次调用在观测里是一个 `source.kind: "host"` 的 run。能调的是模型此刻菜单上的工具，去掉不能交给子 agent 的那几件。
+   *
+   *   · `gesture: true`：用户点出来的。策略要问人就照常发 `permissionRequest`。没标 `refreshable` 的工具要等 agent 空闲才调得了，
+   *     忙时直接拒；几次这样的调用排队，一次一个。
+   *   · `gesture: false`：只收标了 `refreshable` 的工具；策略要问人就当场拒，不打扰人。agent 忙的时候也能调。
+   *
+   * **永不 reject**：被拒、出错、收摊都是一份 `isError: true` 的结果，正文说明原因（英文，模型写的界面代码会读它）。
+   * 它在 `subscribeLifecycle` 的事件里（问权限、被拒）`toolCallId` 以 `host-` 开头，壳子据此分得出不是对话里的调用。
+   */
+  callTool(call: HostToolCall): Promise<AgentToolResult>;
 
   /* ── 答 ───────────────────────────────────────────────────────────── */
 
@@ -181,7 +213,7 @@ export interface AgentRuntime {
    */
   readonly acceptsWork: boolean;
   /**
-   * 手上还有没收完的活（2026-11-16）：在跑的 run、在跑的后台子 agent、在跑或排着的记忆提取（2026-11-17）、
+   * 手上还有没收完的活（2026-11-16）：在跑的 run、在跑的后台子 agent、替界面调着的工具（2026-12-22）、在跑或排着的记忆提取（2026-11-17）、
    * inbox 里会被自动消费却还没消费的消息（含正在落盘的投递）。记忆整理不算：它推迟到下次不丢东西。
    *
    * 宿主收摊前看它：管道形态等它变 false 再退出，`--serve` 把它算进「忙」。不看的话，后台子 agent 跑到一半就随收摊被停，

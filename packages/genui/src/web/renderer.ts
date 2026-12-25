@@ -1,15 +1,19 @@
+import { UNITLESS_STYLE_PROPERTIES, type StyleColor, type UiStyle } from "../catalog/style.ts";
 import type { UiBlockRuntime, UiNode, UiPatch } from "../runtime/block-runtime.ts";
 import { createSourcePolicy, type SourcePolicy } from "../runtime/policy.ts";
 
 /**
  * 网页参考渲染器（设计 §2、§9、R4）：把一个界面块的节点表画成 DOM，按补丁增量更新。
- * 只认 `echo.base` 的组件；样式全部交给主题（`theme.ts` 的 CSS 变量与类名），这里不写任何颜色或尺寸。
+ * 只认 `echo.base` 的组件；缺省的长相全部交给主题（`theme.ts` 的 CSS 变量与类名），这里不写任何颜色或尺寸。
+ * 模型写的 `style` 叠在主题之上（设计 §6.1）：到这里时已经清洗过，直接写成行内样式。
  */
 export interface MountOptions {
   /** 图片与链接的来源策略；不给就是最严的缺省（只放 data:image）。 */
   readonly policy?: SourcePolicy;
   /** 后备文字（块显示不出来时）。 */
   readonly fallbackText?: string;
+  /** 一次操作没能执行时，块下面那行提示（设计 §5.5）。 */
+  readonly problemText?: string;
   /** 还没有可显示的程序时的占位文字。 */
   readonly pendingText?: string;
 }
@@ -28,6 +32,27 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, attrs: Re
 const str = (v: unknown, d = ""): string => (typeof v === "string" ? v : typeof v === "number" ? String(v) : d);
 const num = (v: unknown, d: number): number => (typeof v === "number" && Number.isFinite(v) ? v : d);
 
+/** 主题色 → 主题里的 CSS 变量。`surface` 用「高一层」的底色：和卡片底色一样的话，嵌一张卡片就看不出来。 */
+const COLOR_VARS: Readonly<Record<StyleColor, string>> = {
+  accent: "--gx-accent",
+  ink: "--gx-ink",
+  muted: "--gx-ink-3",
+  surface: "--gx-raised",
+  line: "--gx-line",
+  positive: "--gx-ok",
+  negative: "--gx-bad",
+};
+
+/** 清洗过的 `style` → CSS 声明。 */
+export function cssDeclarations(style: UiStyle): [property: string, value: string][] {
+  return Object.entries(style).map(([k, v]) => [
+    k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`),
+    typeof v === "number"
+      ? UNITLESS_STYLE_PROPERTIES.has(k) || v === 0 ? String(v) : `${v}px`
+      : v.replace(/\$(\w+)/g, (_m, name: string) => `var(${COLOR_VARS[name as StyleColor]})`),
+  ]);
+}
+
 /** 看起来像数的单元格右对齐、等宽数字。 */
 function numericLike(v: unknown): boolean {
   if (typeof v === "number") return true;
@@ -42,6 +67,34 @@ export function mountBlock(container: El, runtime: UiBlockRuntime, options: Moun
   const els = new Map<string, El>();
   const nodes = new Map<string, UiNode>();
   let rootId: string | null = null;
+  /** 每个元素上由 `style` 写进去的属性：下一版没有了就要撤掉。 */
+  const styled = new Map<El, string[]>();
+  let notice: El | null = null;
+
+  /** 块里的内容：界面本身，加上出错时的那行提示。 */
+  const layout = () => {
+    const r = rootId !== null ? els.get(rootId) : undefined;
+    root.replaceChildren(...(r !== undefined ? [r] : []), ...(notice !== null ? [notice] : []));
+  };
+
+  const showProblem = (message: string | null) => {
+    if (runtime.failure !== null) return;
+    if (message === null) notice = null;
+    else {
+      notice = h("div", "gx-problem", { role: "status", title: message });
+      notice.textContent = options.problemText ?? "（这个操作没能执行）";
+    }
+    layout();
+  };
+
+  const applyStyle = (el: El, style: unknown) => {
+    const next = style === undefined ? [] : cssDeclarations(style as UiStyle);
+    const names = next.map(([k]) => k);
+    for (const k of styled.get(el) ?? []) if (!names.includes(k)) el.style.removeProperty(k);
+    for (const [k, v] of next) el.style.setProperty(k, v);
+    if (names.length > 0) styled.set(el, names);
+    else styled.delete(el);
+  };
 
   const dispatch = (id: string, event: string, args: unknown[]) => {
     void runtime.dispatch(id, event, args).then(() => {
@@ -288,6 +341,8 @@ export function mountBlock(container: El, runtime: UiBlockRuntime, options: Moun
 
   const apply = (patch: UiPatch) => {
     for (const id of patch.remove) {
+      const gone = els.get(id);
+      if (gone !== undefined) styled.delete(gone);
       els.delete(id);
       nodes.delete(id);
     }
@@ -300,12 +355,12 @@ export function mountBlock(container: El, runtime: UiBlockRuntime, options: Moun
       }
       nodes.set(n.id, n);
       update(el, n);
+      applyStyle(el, n.props["style"]);
     }
     for (const n of patch.upsert) syncChildren(els.get(n.id)!, n);
     if (patch.root !== rootId || root.firstChild === null || root.firstChild !== (patch.root !== null ? els.get(patch.root) : null)) {
       rootId = patch.root;
-      const r = rootId !== null ? els.get(rootId) : undefined;
-      root.replaceChildren(...(r !== undefined ? [r] : []));
+      layout();
     }
     root.classList.remove("gx-block--pending");
   };
@@ -331,10 +386,38 @@ export function mountBlock(container: El, runtime: UiBlockRuntime, options: Moun
   }
   const off1 = runtime.subscribe(apply);
   const off2 = runtime.onFailure(showFailure);
+  const off3 = runtime.onProblem(showProblem);
+  if (runtime.problem !== null) showProblem(runtime.problem);
+  const unwatch = watchVisibility(root, (v) => runtime.setVisible(v));
   return () => {
     off1();
     off2();
+    off3();
+    unwatch();
+    runtime.setVisible(false);
     root.remove();
+  };
+}
+
+/**
+ * 这一块此刻看不看得见：元素在视口里，并且页面在前台（设计 §5.4）。没有 `IntersectionObserver` 的环境只看页面。
+ * 从页面上摘掉的元素会报「不在视口里」，所以忘了卸载的块也不会一直计时。
+ */
+function watchVisibility(el: El, report: (visible: boolean) => void): () => void {
+  let onScreen = typeof IntersectionObserver === "undefined";
+  const tell = () => report(onScreen && document.visibilityState !== "hidden");
+  tell();
+  const io = onScreen
+    ? null
+    : new IntersectionObserver((entries) => {
+        onScreen = entries[entries.length - 1]!.isIntersecting;
+        tell();
+      });
+  io?.observe(el);
+  document.addEventListener("visibilitychange", tell);
+  return () => {
+    io?.disconnect();
+    document.removeEventListener("visibilitychange", tell);
   };
 }
 

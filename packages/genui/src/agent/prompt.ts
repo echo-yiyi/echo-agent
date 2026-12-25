@@ -1,4 +1,7 @@
+import { STYLE_COLORS } from "../catalog/style.ts";
 import type { ComponentSpec, UiCatalog, UiSchema } from "../catalog/types.ts";
+import { MAX_AUTO_TOOL_CALLS_PER_MINUTE } from "../runtime/block-runtime.ts";
+import { DEFAULT_UI_LIMITS } from "../runtime/engine.ts";
 
 function schemaText(s: UiSchema | undefined): string {
   if (s === undefined) return "any";
@@ -25,11 +28,11 @@ export function genuiInstructions(catalog: UiCatalog): string {
   lines.push(
     "# Generative UI",
     "",
-    "The user's screen can show interactive UI that you write inside your answer. When a visual or interactive element would help more than prose — a calculator or converter the user can adjust, a comparison table, a chart, a set of choices to pick from, a small form — add a ```ui fenced block to your Markdown answer. Plain questions get plain answers; do not add UI for its own sake.",
+    "The user's screen can show interactive UI that you write inside your answer. When a visual or interactive element would help more than prose — a calculator or converter the user can adjust, a comparison table, a chart, a set of choices to pick from, a small form, a live view that refreshes itself — add a ```ui fenced block to your Markdown answer. Plain questions get plain answers; do not add UI for its own sake.",
     "",
     "A ui block is part of your reply text, not a tool call. There is no `ui` tool: never call a tool to show UI; just write the fenced block in your reply.",
     "",
-    "A ui block is JavaScript plus JSX. Write statements first (state and calculations), then end the block with one JSX expression: the UI to show. Do not wrap it in a function, do not `export`, do not import anything.",
+    "A ui block is JavaScript plus JSX. Write statements first (state and calculations), then end the block with one JSX expression: the UI to show. Both go inside the same fence; a fence closed after the statements shows nothing. Do not wrap it in a function, do not `export`, do not import anything.",
     "",
     "```ui",
     "const [people, setPeople] = useState(2)",
@@ -44,15 +47,39 @@ export function genuiInstructions(catalog: UiCatalog): string {
     "",
     "What a ui block can use:",
     "- Modern JavaScript: functions, closures, loops, destructuring, optional chaining, template strings, array methods, Math, JSON, Date.",
-    "- `useState(initial)` and `useMemo(fn, deps)`, with React's rules: call them at the top level of the block or of a component function you define in the block, in a fixed order.",
+    "- `useState(initial)`, `useMemo(fn, deps)` and `useEffect(fn, deps)`, with React's rules: call them at the top level of the block or of a component function you define in the block, in a fixed order.",
+    `- \`setInterval\` and \`setTimeout\` (and their clear functions), only inside \`useEffect\` or an event handler: at least ${DEFAULT_UI_LIMITS.minTimerMs / 1000} second, at most ${DEFAULT_UI_LIMITS.maxTimers} at a time; clear them in the function your \`useEffect\` returns. They pause while the block is off screen, so work out remaining or elapsed time from \`Date.now()\`, not by counting ticks.`,
     "- Your own component functions, e.g. `function Row({ label, value }) { return <Stack direction=\"row\">...</Stack> }`, used as `<Row label=\"...\" value={...} />`.",
-    "- `format.number(n, { digits })`, `format.currency(n, \"USD\")`, `format.percent(ratio, digits)`, `format.date(dateOrMs, \"date\" | \"time\" | \"datetime\")`. There is no `Intl` and no `toLocaleString` formatting.",
-    "- `ui.send(text)`: send `text` as the user's next message, which starts a new turn with you. Write it in the user's voice and language. Use it for buttons that ask you to do something next. It works only from an event handler such as `onPress={() => ui.send(...)}`; called while rendering, it does nothing.",
+    "- `format.number(n, { digits })`, `format.currency(n, \"USD\")`, `format.percent(ratio, digits)`, `format.date(dateOrMs, \"date\" | \"time\" | \"datetime\")`, e.g. `format.date(Date.now(), \"time\")` for \"last updated\"; these four are all there is. There is no `Intl` and no `toLocaleString` formatting.",
+    "- `ui.send(text)`: send `text` as the user's next message, which starts a new turn with you. Write it in the user's voice and language. Use it for buttons that ask you to do something next. It works only from an event handler such as `onPress={() => ui.send(...)}`, one message per action; called while rendering, it sends nothing.",
     "- `ui.note(data)`: tell you about the user's choices without starting a turn; you receive the latest note from each block with the user's next message. Use it for selections you will need later.",
     "- `ui.toolResult(id)`: the result of one of your earlier tool calls, as `{ content, structured }` or null. Tool results that carry data end with a line naming the exact call, e.g. `ui.toolResult(\"call_1\")`; use that and read `.structured` instead of retyping the numbers.",
+    `- \`await ui.tool(name, input)\`: call one of your own tools from the block, with the same input you would give it. Tools are not functions here: always go through \`ui.tool\`. Resolves to \`{ content, structured }\` (\`structured\` only if the tool provides data) and throws if the call fails, so catch errors and show them. Tools that only look things up, such as searching the web or reading files, may also be called from \`useEffect\` and timers to load or refresh data, at most ${MAX_AUTO_TOOL_CALLS_PER_MINUTE} times a minute per block; every other tool only works inside a user action such as onPress. Never call it while rendering. The result goes to the block, not to you. Use it for data that changes or that the user picks; for data you already have, use \`ui.toolResult\`.`,
     "- `ui.openUrl(url)`: open an https link after the user confirms. Like `ui.send`, only from an event handler.",
     "",
-    "Nothing else exists: no HTML tags (<div>, <span>, <button>…), no CSS or style props, no `fetch`, no timers, no `window` or `document`, no `useEffect`. Only the components below.",
+    "A block that refreshes itself:",
+    "",
+    "```ui",
+    "const [data, setData] = useState(null)",
+    "const [error, setError] = useState(null)",
+    "useEffect(() => {",
+    '  const load = async () => {',
+    '    try { setData((await ui.tool("some_lookup_tool", { query: "..." })).structured); setError(null) }',
+    "    catch (e) { setError(e.message) }",
+    "  }",
+    "  load()",
+    "  const id = setInterval(load, 60000)",
+    "  return () => clearInterval(id)",
+    "}, [])",
+    "",
+    '<Stack gap="s">',
+    '  {error ? <Text tone="negative">{error}</Text> : data ? <Table columns={[{ key: "title", label: "Title" }]} rows={data.results} /> : <Text tone="muted">Loading…</Text>}',
+    "</Stack>",
+    "```",
+    "",
+    `Every component takes a \`style\` prop, as in React: \`style={{ padding: 16, borderRadius: 12, background: "$surface", display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}\`. Colors, gradients, fonts, spacing, sizes, borders, shadows, flex and grid layout, transforms and transitions work; numbers are pixels. The theme colors ${STYLE_COLORS.map((c) => `\`"$${c}"\``).join(", ")} fit the user's light or dark screen: prefer them, and if you set a fixed background, set the text color on it too. The plain box is \`<Stack style={{ ... }}>\`: use it wherever you would reach for a <div> — a card, a grid, a cell, a thin bar, a decorative shape (it may be empty). No \`url()\`, no \`position: "fixed"\`, no CSS classes, no keyframe animations. Without \`style\` the components already look right; use it for layout and emphasis. Text-only screens show just text color, bold and italic.`,
+    "",
+    "Nothing else exists: no HTML tags (<div>, <span>, <button>…), no `fetch`, no `window` or `document`, no `useRef` or other hooks. Only the components below.",
     "",
     "Components:",
   );
@@ -70,7 +97,7 @@ export function genuiInstructions(catalog: UiCatalog): string {
     "- Also state the key facts and numbers in Markdown text. Some screens cannot show UI and drop the ui blocks; your text must stand on its own.",
     "- Numbers you show must come from the conversation, a tool result, or a calculation in the block. Never invent data.",
     "- Keep a block focused: usually under 60 lines, at most two blocks per answer. Text children go inside <Text> or <Button>.",
-    "- If a block of yours fails to show, you will be told why at the start of the next turn; fix it if it still matters.",
+    "- If a block of yours fails to show, or something in it fails when used, you will be told why in the next turn; fix it if it still matters.",
   );
   if (catalog.instructions !== undefined) lines.push("", catalog.instructions);
   return lines.join("\n");

@@ -174,7 +174,7 @@ Sequencer 的契约没变：一批几个 run 的记录与 RunIndex 在同一个�
 - **只读入口不启动 agent、不取会话锁**，所以正在跑的会话也能读——读到的是它已提交的部分。reader 只读 rename 完成的文档，看不到半截；`runs/` 最多落后正在写派生文件的那一批。
 - **`getRun()` 只有两态**：`found` / `unknown`（从未有过，或已被过期规则删掉）。
 - **`readBlob(ref)` 按引用取正文**：文件不在（被清扫或手动删了）返回 `null`——「正文已不在」，不是 corruption；在但 digest / 字节数对不上引用是 corruption。一次送模的整份上下文由 [`readContextContent`](../../packages/core/src/observability/context-content.ts#symbol=readContextContent)（`@echo-agent/core/observability` 导出） 凭 `context.built` 的 `content` 还原：system 原文、投影之前的视图（再过一遍 `defaultConvertToLlm` 就是线上的 messages）、工具 schema。
-- **`lastRun()` 是最近一次顶层 run**：隔离子循环（§7）是某个 run 派出来的，`source` 带 `parentRunId`，不算「上一次」。`listRuns()` 照常列出全部。
+- **`lastRun()` 是最近一次顶层 run**：隔离子循环（§7）是某个 run 派出来的，`source` 带 `parentRunId`，不算「上一次」；界面发起的工具调用（来源 `host`，§7）也不算。`listRuns()` 照常列出全部。
 - **列举顺序新的在前**（[`RunIndexOrderKey`](../../packages/core/src/observability/document-store.ts#symbol=RunIndexOrderKey)）：`acceptedAt` 倒序；同一毫秒时，同一个 runtime 内按 `firstSeq` 倒序（`run.accepted` 的 seq 就是 admission 顺序），跨 runtime 按 `runtimeId` 定一个固定次序——跨 runtime 的 seq 各数各的，没有可比的先后。三段逐级比较是全序，分页游标带的就是这三个字段，所以翻页不重不漏。
 - **renderer 是纯函数**（[render.ts](../../packages/core/src/observability/render.ts#symbol=renderRunObservation) 头注）：`buildRunObservationViewModel()` 与 `renderRunObservation()` 不读 Agent、不查 store、不看订阅状态，也不改原 envelope。同一批记录必然同一输出，所以能上 golden。时间全部相对 `acceptedAt`，golden 不锁 wall clock。
 - **旧账本里的流式片段记录**（2026-12-08 之前 `content` 档写下的 `model.generate.delta` / `tool.execute.progress`）不迁移：`observe` 的人读文本与面板都把它们当普通记录逐条显示，不再折叠。
@@ -217,10 +217,11 @@ run 的三条边界 + `run.assembly` 由 `ObservationRuntime` 独家发，不走
 - **子循环。** 记忆整理（dream）、记忆提取、子 agent 跑的是同一个循环（[`Agent.runSubagent`](../../packages/core/src/agent.ts#symbol=Agent.runSubagent)），**每次调用在账本里是一个 run**，不经 admission：
   - **身份跟着循环走，不从 Agent 身上补。** 循环与压缩的每条事实自带发出它的那个循环实例的 `runId`，turn 里的再带 `turnId`（[`loopProbeFor`](../../packages/core/src/loop/observe.ts#symbol=loopProbeFor)）；Agent 的 scope 供给只给「是哪个 agent、哪段会话」。同一个 Agent 里可能同时跑着几个循环实例——后台子 agent 在父 run 封口之后才跑、前台子 agent 嵌在父的一次工具调用里——Agent 的当前 run / 开着的 turn 只对主循环成立。所以子循环与主循环用同一组探针，没有专门的观测代码。
   - **后台判出来的事实不挂此刻在跑的 run**（2026-12-08）。Agent 自身、收件、定时这几个探针缺省按「此刻在跑的 run」补归属；定时器与轮询那一拍判出来的事与那个 run 无关，只是恰好同时发生。descriptor 用 [`background`](../../packages/core/src/observability/fact-sink.ts#symbol=CapabilityFactDescriptor) 声明哪些是（按拍反复判的决定点、定时器的到期判断与按点投递、收件刷新扫进来的），它们改走只有身份的 scope，记成 run 之外的活动。
-  - **来源链回派出它的 run。** `source` 是 [`SubloopRunSource`](../../packages/core/src/observability/types.ts#symbol=SubloopRunSource)：dream / extract 带 `parentRunId`；subagent 另带 `parentToolCallId`（派出它的那次工具调用）与 `background`。admission 的 `RunSource` 不动——header 上的类型是两者的并集 `ObservedRunSource`。runId 是 `<kind>-<uuid>`，前台子 agent 不再借父 run 的 runId，turnId 与权限 tombstone 都不再撞。
+  - **来源链回派出它的 run。** `source` 是 [`SubloopRunSource`](../../packages/core/src/observability/types.ts#symbol=SubloopRunSource)：dream / extract 带 `parentRunId`；subagent 另带 `parentToolCallId`（派出它的那次工具调用）与 `background`。admission 的 `RunSource` 不动——header 上的类型是它们与下面 `HostCallRunSource` 的并集 `ObservedRunSource`。runId 是 `<kind>-<uuid>`，前台子 agent 不再借父 run 的 runId，turnId 与权限 tombstone 都不再撞。
   - **边界与主循环同一套**，只有一处不同：`run.started` 的 `startedBy` 是 `subloop`。
   - **状态快照照拍**，`state.agent.activeRunId` 记 Agent 此刻开着的 admission run——子循环里是派出它的那个，或者没有。run 开头的 `agent.state` 自带 `runId`，同样不从 Agent 身上补。
   - 面板：子循环在 session 的 run 列表里挂在派出它的 run 下面（可以关掉）；子 agent 的那次工具调用展开后能跳到子 run，子 run 的标题栏能跳回父 run。
+- **界面发起的工具调用。** 渲染端经 [`AgentRuntime.callTool()`](../../packages/core/src/extension/runtime.ts#symbol=AgentRuntime.callTool) 替回答里的界面调工具（[生成式 UI §7.4](generative-ui.md#74-直接调-agent-的工具)），**每次调用在账本里是一个 run**，不经 admission、没有模型：`source` 是 [`HostCallRunSource`](../../packages/core/src/observability/types.ts#symbol=HostCallRunSource)（`ref` 是界面块 id，`gesture` 是不是用户点的），`startedBy` 是 `host-call`。工具的几道门和执行走同一组探针。没过受理的（agent 正忙、没有用户点击）不成 run，记一条 `agent.request` 拒绝。
 
 **新工具自动进观测**：工具执行的事实只有一个来源（`loop/run-turn.ts` 的探针），所以产品加工具不需要额外埋点。但**面板要念出人话**得在术语表 `packages/base/src/observe/lexicon.ts` 里登记——没登记只会显示原始名字。该映射需随新记录和工具维护，自动覆盖范围见 §8。
 

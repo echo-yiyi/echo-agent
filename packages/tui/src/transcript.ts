@@ -3,7 +3,7 @@
 // **它只是投影**——不持有会话真相，不回写 Agent。真相在 `agent.messages` 与事件流里，
 // 这里存的是「已经渲染成什么样」的一列组件。
 //
-// P2 起它是一个 pi-tui `Container`，每条消息是一个组件（`messages.ts`），各自持有状态——
+// P2 起它是一列 pi-tui 组件，每条消息一个（`messages.ts`），各自持有状态——
 // 工具调用的折叠 / 展开就靠这个。上一版是扁平的字符串数组，条目没有状态，折叠做不了。
 //
 // ## 投影边界 = 清洗边界
@@ -12,7 +12,7 @@
 // 组件里只管画。**新增一种条目就必须在 `push()` 里加一支清洗**——漏一支就是一个没洗的洞。
 
 import type { AgentToolResult } from "@echo-agent/core";
-import { Container, type Component } from "@earendil-works/pi-tui";
+import type { Component } from "@earendil-works/pi-tui";
 import { AssistantMessage, Notice, ToolExecution, UserMessage, type AssistantBody, type ToolState } from "./messages.ts";
 import { clean } from "./text.ts";
 
@@ -29,7 +29,6 @@ export type TranscriptEntry =
 export type AssistantContent = Readonly<{ text: string; thinking?: string }>;
 
 export class Transcript {
-  private readonly container = new Container();
   private readonly items: Component[] = [];
   private toolsExpanded = false;
 
@@ -64,7 +63,6 @@ export class Transcript {
         break;
     }
     this.items.push(item);
-    this.container.addChild(item);
     return this.items.length - 1;
   }
 
@@ -120,7 +118,6 @@ export class Transcript {
    */
   clear(): void {
     this.items.length = 0;
-    this.container.clear();
   }
 
   /** Ctrl+O：全部工具调用一起展开 / 收起。返回切换后的状态。 */
@@ -134,7 +131,14 @@ export class Transcript {
     for (const item of this.items) item.invalidate?.();
   }
 
-  render(width: number): string[] {
-    return this.container.render(width);
+  /** `top`：对话上方已经有几行（欢迎头）。每条画完告诉它落在哪一行，见 `AssistantBody.placed`。 */
+  render(width: number, top = 0): string[] {
+    const lines: string[] = [];
+    for (const item of this.items) {
+      const at = top + lines.length;
+      for (const l of item.render(width)) lines.push(l);
+      if (item instanceof AssistantMessage) item.placed(at);
+    }
+    return lines;
   }
 }

@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import { compileBlock, ECHO_BASE_CATALOG, mergeCatalogs, type UiCatalog } from "../src/compiler/index.ts";
+import { cpuDeadline } from "../src/quickjs/deadline.ts";
 import { createQuickJSEngine } from "../src/quickjs/index.ts";
 import { createBlockRuntime, createSourcePolicy, urlsIn, type UiBlockRuntime, type UiEngine, type UiHostHandlers, type UiNode } from "../src/runtime/index.ts";
 import { FIXTURES } from "./fixtures.ts";
@@ -187,6 +188,20 @@ describe("streaming keeps state", () => {
 });
 
 describe("limits", () => {
+  test("the deadline counts the time the sandbox ran, not the time the whole process was suspended", () => {
+    let t = 0;
+    const running = cpuDeadline(50, () => t);
+    let checks = 0;
+    while (!running()) (t += 1), checks++;
+    expect(checks).toBe(51); // running flat out: stopped right after 50 ms
+    t = 0;
+    const suspended = cpuDeadline(50, () => t);
+    t += 200; // one long stall on a busy machine
+    expect(suspended()).toBe(false);
+    t += 301; // but never past ten times the limit
+    expect(suspended()).toBe(true);
+  });
+
   test("an infinite loop in render is interrupted and fails the block", () => {
     const h = harness();
     const t0 = Date.now();
@@ -210,6 +225,19 @@ describe("limits", () => {
     expect(h.failures[0]).toMatch(/out of memory|interrupted/);
   });
 
+  test("a block that exhausted the memory gives it back: another block on the same engine still works", () => {
+    const bomb = harness();
+    const t0 = performance.now();
+    bomb.run(`const a = []\nwhile (true) a.push(new Array(1e5).fill(1))\n<Text>x</Text>`);
+    expect(bomb.failures[0]).toMatch(/out of memory|interrupted/);
+    // 封顶之前要涨到 1.5 GB、跑好几秒；慢机器上也远到不了这个数
+    expect(performance.now() - t0).toBeLessThan(3000);
+    const next = harness();
+    next.run(`<Text>{new Array(1e5).fill(1).length}</Text>`); // bomb 还没 dispose
+    expect(next.failures).toEqual([]);
+    expect(next.text()).toBe("100000");
+  });
+
   test("deep recursion fails the block instead of crashing the host", () => {
     const h = harness();
     h.run(`function f(n) { return f(n + 1) + 1 }\nconst v = f(0)\n<Text>{v}</Text>`);
@@ -224,12 +252,12 @@ describe("limits", () => {
 });
 
 describe("no ambient authority", () => {
-  test("fetch, timers, require, process, XMLHttpRequest and host functions are absent", () => {
+  test("fetch, require, process, XMLHttpRequest and host functions are absent", () => {
     const h = harness();
     h.run(
-      `<Text>{[typeof fetch, typeof setTimeout, typeof setInterval, typeof require, typeof process, typeof XMLHttpRequest, typeof __host_send, typeof __host_call, typeof Intl].join(",")}</Text>`,
+      `<Text>{[typeof fetch, typeof require, typeof process, typeof XMLHttpRequest, typeof __host_send, typeof __host_call, typeof __host_tool, typeof __host_timer, typeof __echo_limits, typeof Intl].join(",")}</Text>`,
     );
-    expect(h.text()).toBe(Array(9).fill("undefined").join(","));
+    expect(h.text()).toBe(Array(10).fill("undefined").join(","));
   });
 
   test("the Function constructor reaches only the sandbox's own global", () => {

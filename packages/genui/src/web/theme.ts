@@ -1,6 +1,8 @@
 /**
  * 网页参考渲染器的主题。同一棵组件树、同一套 DOM，换一个类名就换一种长相——
- * 组件目录只定语义（`gap: "s" | "m" | "l"`、`tone: "muted"`），像素与颜色全在这里。
+ * 组件目录只定语义（`gap: "s" | "m" | "l"`、`tone: "muted"`），缺省的像素与颜色全在这里。模型写了 `style` 时叠在上面，
+ * `$accent` 这类主题色取这里的变量（`renderer.ts` 的 `COLOR_VARS`）。块裁在自己的框里（`overflow: clip` 加
+ * `isolation: isolate`），绝对定位和层叠都出不去。
  *
  * - `panel`：观测面板同一家族，浅底、细线、蓝色强调，紧凑。
  * - `paper`：纸本，暖白纸面、衬线标题、发丝线表格、墨色按钮，像一张印出来的卡片。
@@ -28,11 +30,12 @@ export const GENUI_CSS = String.raw`
 /* ---------- 结构（所有主题共用） ---------- */
 .gx { font-family: var(--gx-font); color: var(--gx-ink); font-size: var(--gx-size); line-height: 1.5; -webkit-font-smoothing: antialiased; }
 .gx *, .gx *::before, .gx *::after { box-sizing: border-box; }
-.gx-block { background: var(--gx-surface); border: var(--gx-card-border); border-radius: var(--gx-radius-card); padding: var(--gx-pad-card); box-shadow: var(--gx-card-shadow); margin: 12px 0; position: relative; }
+.gx-block { background: var(--gx-surface); border: var(--gx-card-border); border-radius: var(--gx-radius-card); padding: var(--gx-pad-card); box-shadow: var(--gx-card-shadow); margin: 12px 0; position: relative; isolation: isolate; overflow: hidden; overflow: clip; }
 .gx-block--pending { min-height: 72px; }
 .gx-pending { color: var(--gx-ink-3); font-size: 0.92em; display: flex; align-items: center; gap: 10px; }
 .gx-pending::before { content: ""; width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--gx-line); border-top-color: var(--gx-accent); animation: gx-spin 0.9s linear infinite; }
 @keyframes gx-spin { to { transform: rotate(360deg); } }
+.gx-problem { color: var(--gx-ink-3); font-style: italic; font-size: 0.92em; margin-top: 8px; }
 .gx-fallback { color: var(--gx-ink-3); font-style: italic; font-size: 0.92em; }
 .gx-stack { display: flex; flex-direction: column; min-width: 0; }
 .gx-stack[data-dir="row"] { flex-direction: row; flex-wrap: wrap; align-items: center; }

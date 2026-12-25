@@ -183,8 +183,14 @@ export type SubloopRunSource =
       backgroundId?: string;
     }>;
 
-/** journal 里一个 run 的来源：admission 颁发的 run 是 `RunSource`，隔离子循环是 `SubloopRunSource`。 */
-export type ObservedRunSource = RunSource | SubloopRunSource;
+/**
+ * 宿主发起的一次工具调用（`AgentRuntime.callTool()`，2026-12-22）：不经 admission、没有模型，一次调用记成一个 run。
+ * `ref` 是调用方给的来处（界面块的 id），`gesture` 是不是用户点出来的。
+ */
+export type HostCallRunSource = Readonly<{ kind: "host"; ref: string; gesture: boolean }>;
+
+/** journal 里一个 run 的来源：admission 颁发的 run 是 `RunSource`，隔离子循环是 `SubloopRunSource`，宿主的工具调用是 `HostCallRunSource`。 */
+export type ObservedRunSource = RunSource | SubloopRunSource | HostCallRunSource;
 
 /* ══════════════════ RunObservation 家族 ══════════════════ */
 
@@ -548,7 +554,7 @@ export type ObservationSubscribeOptions = Readonly<{
 export interface EchoObservations {
   getRun(runId: string): Promise<RunLookupResult>;
   getSubmission(submissionId: string): Promise<SubmissionObservation | null>;
-  /** 最近一次**顶层** run：隔离子循环（source 带 `parentRunId`）是某个 run 派出来的，不算「上一次」。 */
+  /** 最近一次**顶层** run：隔离子循环（source 带 `parentRunId`）与界面发起的工具调用（来源 `host`）不算「上一次」。 */
   lastRun(): Promise<RunLookupResult>;
   listRuns(options?: ListRunsOptions): Promise<RunObservationPage>;
   snapshot(): Promise<EchoObservationSnapshot>;
@@ -569,7 +575,7 @@ export interface EchoObservations {
 export interface EchoObservationReader {
   getRun(runId: string): Promise<RunLookupResult>;
   getSubmission(submissionId: string): Promise<SubmissionObservation | null>;
-  /** 最近一次**顶层** run：隔离子循环（source 带 `parentRunId`）是某个 run 派出来的，不算「上一次」。 */
+  /** 最近一次**顶层** run：隔离子循环（source 带 `parentRunId`）与界面发起的工具调用（来源 `host`）不算「上一次」。 */
   lastRun(): Promise<RunLookupResult>;
   listRuns(options?: ListRunsOptions): Promise<RunObservationPage>;
   snapshot(): Promise<EchoObservationSnapshot>;

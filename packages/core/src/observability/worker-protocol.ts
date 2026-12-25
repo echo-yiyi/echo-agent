@@ -7,6 +7,7 @@
 //
 // 工作消息带递增的 `n`：观测线程空闲时回报处理到了哪一条，主线程据此决定线程要不要继续拖住进程退出（thread.ts）。
 
+import type { RunStartedBy } from "./draft.ts";
 import type { BuiltinSlotContribution } from "./assembly.ts";
 import type { ObservationFactProjection } from "./fact-sink.ts";
 import type { ObservationSubscribeItem, SequencerLimits } from "./sequencer.ts";
@@ -78,7 +79,7 @@ export type ObservationWork =
   | Readonly<{ t: "fact-failed"; rt: string; sink: number; at: number; runId?: string }>
   | Readonly<{ t: "run-accepted"; rt: string; at: number; runId: string; source: ObservedRunSource; identity: RunIdentity; model: RunModelData; waitedMs?: number; links?: readonly ObservationLink[] }>
   /** `state` / `finalState` 为 null：`off` 档主线程不拍状态。 */
-  | Readonly<{ t: "run-started"; rt: string; at: number; runId: string; identity: RunIdentity; startedBy: "permit-executor" | "subloop"; state: ObservableStateInput | null }>
+  | Readonly<{ t: "run-started"; rt: string; at: number; runId: string; identity: RunIdentity; startedBy: RunStartedBy; state: ObservableStateInput | null }>
   | Readonly<{ t: "run-closed"; rt: string; at: number; runId: string; identity: RunIdentity; outcome: RunOutcomeData; finalState: ObservableStateInput | null }>
   /** 读之前：把此刻之前交出去的全部写完（没开始写的 runtime 这时开始写）再回信。 */
   | Readonly<{ t: "flush"; rt: string; id: number }>

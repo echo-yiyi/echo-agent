@@ -24,6 +24,8 @@ export interface CreateAnswerViewOptions {
   readonly catalog: UiCatalog;
   readonly host: UiHostHandlers;
   readonly limits?: Partial<UiLimits>;
+  /** 界面块一开始看不看得见，见 `CreateBlockRuntimeOptions.visible`。 */
+  readonly visible?: boolean;
   /** 已知回答的 `at`（重放 transcript 时）。 */
   readonly messageAt?: number;
   /** 新的界面块出现时（建好控制器、还没喂程序之前）调用，渲染端借此先订阅。 */
@@ -53,6 +55,7 @@ export function createAnswerView(options: CreateAnswerViewOptions): AnswerView {
             host: options.host,
             catalog: options.catalog,
             ...(options.limits !== undefined ? { limits: options.limits } : {}),
+            ...(options.visible !== undefined ? { visible: options.visible } : {}),
           });
           blocks[i] = rt;
           options.onBlock?.(rt, i);

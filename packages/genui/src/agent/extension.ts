@@ -11,7 +11,7 @@ import type { UiCatalog } from "../catalog/types.ts";
 import { compileAnswer } from "../compiler/compile.ts";
 import { genuiInstructions } from "./prompt.ts";
 
-/** 界面消息的 `source`：`ui.note()` 与编译问题都用它（设计 §7.1、§4.2）。 */
+/** 界面消息的 `source`：`ui.note()`、用户点出来的工具调用、出错原因与编译问题都用它（设计 §7.1、§7.4、§5.5、§4.2）。 */
 export const UI_MESSAGE_SOURCE = "echo:ui";
 
 /** 交互面带（20–29）里的位置：生成式 UI 是「模型面对的界面」的一部分。 */
@@ -134,7 +134,9 @@ export const ECHO_GENUI = defineExtension<GenuiConfig>({
         // 模型看不到工具调用的 id：带结构化数据的工具结果末尾注明怎么在界面块里取它（设计 §7.3）。
         const offTag = hooks.on(
           "postToolUse",
-          (e) => {
+          (e, hookCtx) => {
+            // 界面自己发起的调用（设计 §7.4）：结果不进对话，模型看不到，不注明
+            if (hookCtx.origin === "host") return;
             const meta = e.result.metadata as { structuredContent?: unknown } | null;
             if (e.result.isError || meta === null || typeof meta !== "object" || meta.structuredContent === undefined) return;
             return { patch: { result: { ...e.result, content: `${e.result.content}\n\n${toolResultHint(e.toolCallId, meta.structuredContent)}` } } };

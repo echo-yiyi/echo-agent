@@ -34,7 +34,9 @@ export type RunAcceptedBodyV1 = Readonly<{ header: RunObservationHeaderSeed; wai
  * `run.started`：真正进入 loop 的那一拍，只记是谁进的。`permit-executor` = admission 颁发的 run 由 permit executor 进入；
  * `subloop` = 隔离子循环由派出它的 Agent 直接进入（不经 admission）。
  */
-export type RunStartedBodyV1 = Readonly<{ startedBy: "permit-executor" | "subloop" }>;
+export type RunStartedBodyV1 = Readonly<{ startedBy: RunStartedBy }>;
+/** 谁让这个 run 起步的：admission 的 permit、派出隔离子循环的 Agent、宿主的一次工具调用（`AgentRuntime.callTool()`）。 */
+export type RunStartedBy = "permit-executor" | "subloop" | "host-call";
 
 /** run 边界三事实的固定名字；其它 producer 不得重发（唯一 emission owner）。 */
 export const RUN_BOUNDARY_NAMES = ["run.accepted", "run.started", "run.closed"] as const;

@@ -246,7 +246,8 @@ export class SessionObservationReaders {
       let last: RunObservationHeader | null = null;
       let anomalies = 0;
       for (const { header, digest } of await this.allRuns(sessionId, reader)) {
-        if (last === null) last = header; // reader 按受理顺序倒排给出，第一条就是最近的
+        // reader 按受理顺序倒排给出，第一条就是最近的；界面自己发起的工具调用不算「最近一条 run」
+        if (last === null && header.source.kind !== "host") last = header;
         if (digest !== null) anomalies += anomalyCount(digest);
       }
       rows.push({ sessionId, brief: this.briefs[sessionId] ?? null, readable: true, runs: counts.runs, records: counts.records, last, anomalies, live: await this.live(sessionId) });
@@ -258,15 +259,25 @@ export class SessionObservationReaders {
     return rows.sort((a, b) => recency(b) - recency(a) || (a.sessionId < b.sessionId ? -1 : a.sessionId > b.sessionId ? 1 : 0));
   }
 
-  /** 一段 session 的一页 run（新的在前），每条带摘要。这段没有观测（或读不了）返回 null。 */
+  /**
+   * 一段 session 的一页 run（新的在前），每条带摘要。这段没有观测（或读不了）返回 null。
+   * `limit` 不数界面发起的工具调用（来源 `host`）：一个定时刷新的界面一小时能有几百次，数进去会把真正的 run 挤出这一页。
+   * 有这种调用时一页会比 `limit` 长。
+   */
   async sessionRuns(sessionId: string, opts: Readonly<{ limit: number; cursor?: string }>): Promise<SessionRunsPage | null> {
     await this.refresh();
     const reader = this.readers.get(sessionId);
     if (reader === undefined) return null;
-    const page = await reader.listRuns({ limit: opts.limit, ...(opts.cursor === undefined ? {} : { cursor: opts.cursor }) });
-    const items = [];
-    for (const header of page.items) items.push({ header, digest: await this.digestOf(sessionId, reader, header) });
-    return { items, nextCursor: page.nextCursor };
+    const items: { header: RunObservationHeader; digest: RunDigest | null }[] = [];
+    let cursor = opts.cursor;
+    let room = opts.limit;
+    do {
+      const page = await reader.listRuns({ limit: opts.limit, ...(cursor === undefined ? {} : { cursor }) });
+      for (const header of page.items) items.push({ header, digest: await this.digestOf(sessionId, reader, header) });
+      room -= page.items.filter((h) => h.source.kind !== "host").length;
+      cursor = page.nextCursor ?? undefined;
+    } while (room > 0 && cursor !== undefined);
+    return { items, nextCursor: cursor ?? null };
   }
 
   /** 一条 run 的摘要（run 详情的异常栏用）。找不到返回 null。 */

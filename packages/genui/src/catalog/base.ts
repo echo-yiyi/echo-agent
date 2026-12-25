@@ -25,7 +25,7 @@ export const ECHO_BASE_CATALOG: UiCatalog = {
       children: "any",
     },
     Text: {
-      description: "A run of text. Children are text and {expressions}.",
+      description: "A run of plain text. Children are text and {expressions}, never elements such as <b> or another <Text>; to emphasize part of a line, put several <Text> side by side in <Stack direction=\"row\" gap=\"s\">.",
       props: {
         variant: { schema: { type: "string", enum: ["body", "caption", "title"] } },
         tone: { schema: { type: "string", enum: ["default", "muted", "positive", "negative"] } },
@@ -83,7 +83,7 @@ export const ECHO_BASE_CATALOG: UiCatalog = {
       children: "none",
     },
     Table: {
-      description: "A table. Each row is an object keyed by column key.",
+      description: "A table. Each row is an object keyed by column key. Cells hold text and numbers only, not components; lay out a grid of controls with Stack rows.",
       props: {
         columns: {
           schema: {
