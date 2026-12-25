@@ -714,7 +714,7 @@ describe("调度工具的时间与状态", () => {
     const statuses = async (): Promise<string[]> => {
       const r = await list!.execute({}, ctx);
       const views = (r.metadata as { schedules: { prompt: string; status: string }[] }).schedules;
-      expect(r.content.split("\n")).toHaveLength(views.length);
+      expect(r.content.split("\n")).toHaveLength(1 + views.length); // 第一行是现在几点
       for (const v of views) expect(r.content).toContain(`] ${v.status}, next `);
       return views.map((v) => `${v.prompt}:${v.status}`);
     };

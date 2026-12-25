@@ -172,6 +172,8 @@ export type { AgentSchedule } from "./schedule/harness.ts";
 // 到点时用 `scheduleDelivery()` 拼出要投的消息，经 `openSessionIngress()` 投回会话
 export type { AgentSchedulePort, ScheduleCall, ScheduleListing } from "./schedule/port.ts";
 export type { CronSchedule, IntervalSchedule, OneShotSchedule, Schedule } from "./schedule/types.ts";
+// 产品给定时任务加的参数（2026-12-25）：声明经 `createEcho({ agent: { scheduleFields } })`，值在 `Schedule.extra`
+export type { ScheduleExtra, ScheduleField, ScheduleFields } from "./schedule/fields.ts";
 export { scheduleDelivery } from "./schedule/delivery.ts";
 export type { InboxStore } from "./inbox/store.ts";
 // durable ingress 的公共协议（`agent.ingress` 的类型）与两份持久 schema。

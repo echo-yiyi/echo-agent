@@ -263,7 +263,7 @@ test("列表只写端口给了的项：没给状态与时刻就不出现，不�
   const every: Schedule = { id: "b", prompt: "巡检", createdAt: 0, kind: "every", everyMs: 60_000 };
   const { list, ctx } = toolsOn({ create: async () => {}, update: async () => false, cancel: async () => false, list: async () => [{ schedule: cron }, { schedule: every, nextFireAt: at }] });
   const r = await list.execute({}, ctx);
-  const [first, second] = r.content.split("\n");
+  const [, first, second] = r.content.split("\n"); // 第一行是现在几点
   expect(first).toBe(`- a [cron '0 9 * * *' (${zone})]: 日报`);
   expect(second).toStartWith("- b [every 60s] next 2026-08-06T");
   expect((r.metadata as { schedules: unknown[] }).schedules).toEqual([

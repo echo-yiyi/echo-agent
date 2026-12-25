@@ -115,6 +115,7 @@ import {
 } from "./schedule/harness.ts";
 import { createScheduleProbe, externalSchedule, inProcessSchedule } from "./schedule/backend.ts";
 import type { AgentSchedulePort } from "./schedule/port.ts";
+import type { ScheduleFields } from "./schedule/fields.ts";
 import { makeScheduleTools } from "./schedule/tools.ts";
 import { assemblePrompt as assembleSections, type AssembleReport } from "./prompt/assemble.ts";
 import { promptSectionOwners } from "./extension/registries.ts";
@@ -327,6 +328,16 @@ export type AgentOptions = {
    * 到点由外部经 `openSessionIngress()` 投回来。
    */
   schedulePort?: AgentSchedulePort;
+  /**
+   * 用这个 agent 的人在哪个时区（IANA 名，2026-12-25）：定时任务的「每天 9 点」、没带时差的时刻都按它算，显示也用它。
+   * 不给 = 本进程的时区；容器里常是 UTC，一个进程服务几个时区的人时要给。认不出的名字装配时就抛。
+   */
+  scheduleTimeZone?: string;
+  /**
+   * 给 `schedule_create` / `schedule_update` 加的参数（2026-12-25）。值存在 `Schedule.extra`，交给调度系统、列表和到点的那句话都带着它；
+   * core 不解释它的意思，也不能靠它加新的触发方式。与内建参数重名、声明不对，装配时就抛。
+   */
+  scheduleFields?: ScheduleFields;
   /**
    * 回到 idle 时自动消费 inbox（外面发生的事 → 自动开一轮）。
    *
@@ -1041,9 +1052,13 @@ export class Agent {
     }
     if (opts.schedule !== undefined && opts.schedulePort !== undefined) throw new Error("schedule 与 schedulePort 只能给一个：两边都触发，同一条提醒会响两次");
     this.schedule = opts.schedule;
+    const scheduleToolOptions = {
+      ...(opts.scheduleTimeZone === undefined ? {} : { timeZone: opts.scheduleTimeZone }),
+      ...(opts.scheduleFields === undefined ? {} : { fields: opts.scheduleFields }),
+    };
     if (opts.schedulePort !== undefined) {
       this.scheduleProbe = createScheduleProbe(opts.clock ?? systemClock);
-      scheduleTools = makeScheduleTools(externalSchedule(opts.schedulePort, { sessionId: () => this._state.sessionId, probe: this.scheduleProbe }));
+      scheduleTools = makeScheduleTools(externalSchedule(opts.schedulePort, { sessionId: () => this._state.sessionId, probe: this.scheduleProbe }), scheduleToolOptions);
     }
     if (this.schedule !== undefined) {
       // 触发 = 投递进 inbox，不是执行。
@@ -1051,7 +1066,7 @@ export class Agent {
       // （删一次性任务 / 刷 lastFiredAt），否则落盘失败时两边都不剩那个事实。
       this.schedule.deliver = (m: AgentMessage): Promise<string> => this.deliverForSchedule(m);
       this.schedule.report = report;
-      scheduleTools = makeScheduleTools(inProcessSchedule(this.schedule));
+      scheduleTools = makeScheduleTools(inProcessSchedule(this.schedule), scheduleToolOptions);
     }
     // 每组带上它自己的 prompt 段（谁拥有工具，谁拥有讲它怎么用的段）：
     //   · skills：两段（格式归 skill/compose.ts）——规则段进 system；目录段是 `carrier: "messages"`，不进 system

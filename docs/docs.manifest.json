@@ -574,6 +574,10 @@
       "bilingual": false
     },
     {
+      "path": "docs/decisions/implemented/2026-12-25-schedule-extras.md",
+      "bilingual": false
+    },
+    {
       "path": "docs/decisions/implemented/2026-12-23-schedule-port.md",
       "bilingual": false
     },

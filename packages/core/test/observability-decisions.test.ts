@@ -821,7 +821,7 @@ test("建定时任务被拒（2026-12-02）：创建闸与 schedule_create 工�
     return { isError: r.isError === true, text: String(r.content) };
   };
   // 工具自己的三条前置校验
-  expect(await run({ prompt: "p" })).toEqual({ isError: true, text: "Give exactly one of at / every_seconds / cron" });
+  expect(await run({ prompt: "p" })).toEqual({ isError: true, text: "Give exactly one of in_seconds / at / every_seconds / cron" });
   expect(await run({ prompt: "p", at: "明天早上" })).toEqual({ isError: true, text: "Unrecognized timestamp '明天早上' (use ISO format)" });
   expect(await run({ prompt: "p", every_seconds: "1h" })).toEqual({ isError: true, text: "every_seconds must be a finite number of seconds (at least 60), got '1h'" });
   // 创建闸：经工具，与宿主直接调 addSchedule
@@ -839,16 +839,16 @@ test("建定时任务被拒（2026-12-02）：创建闸与 schedule_create 工�
     ["schedule.add", "reject", "bad_cron"],
     ["schedule.add", "reject", "duplicate_id"],
   ]);
-  expect(refused[0]![3]).toBe("Give exactly one of at / every_seconds / cron");
+  expect(refused[0]![3]).toBe("Give exactly one of in_seconds / at / every_seconds / cron");
   expect(refused[5]![3]).toBe("Schedule 's1' already exists");
 });
 
 test("改定时任务被拒（2026-12-24）：每个原因各记一条 schedule.update 的拒绝，不记到 schedule.add 上；给模型的那句英文也进 note", async () => {
   const { ctx, clock, rows } = scheduleSink();
   await addSchedule(ctx, { id: "s1", kind: "every", everyMs: 60_000, prompt: "p", createdAt: clock.now() });
-  const update = makeScheduleTools(inProcessSchedule(ctx)).find((t) => t.name === "schedule_update")!;
+  const update = makeScheduleTools(inProcessSchedule(ctx), { fields: { who: { type: "string", description: "Who it is for" } } }).find((t) => t.name === "schedule_update")!;
   const says: string[] = [];
-  for (const params of [{}, { prompt: "" }, { every_seconds: 5 }, { at: "2020-01-01T00:00:00Z" }, { cron: "nope" }, { at: "x", cron: "y" }, { at: "x" }, { every_seconds: "1h" }]) {
+  for (const params of [{}, { prompt: "" }, { every_seconds: 5 }, { at: "2020-01-01T00:00:00Z" }, { cron: "nope" }, { at: "x", cron: "y" }, { at: "x" }, { every_seconds: "1h" }, { who: 3 }]) {
     says.push(String((await update.execute({ id: "s1", ...params } as never, {} as never)).content));
   }
   const refused = rows();

@@ -40,14 +40,27 @@ export function cronMatches(expr: string, d: Date): boolean {
   return fieldsMatch(f, d.getMinutes(), d.getHours(), d.getDate(), d.getMonth() + 1, d.getDay());
 }
 
-/** 本进程的时区（IANA 名）。建 cron 任务时写进条目。 */
+/** `t` 这一刻那个时区比 UTC 快多少毫秒（东正西负）；不给时区就是本进程的。 */
+export function zoneOffsetMs(t: number, timeZone?: string): number {
+  return offsetsOf(timeZone)(t);
+}
+
+/**
+ * 那个时区的墙上走到 `wall` 是真实的哪一刻。`wall` 是把墙上时间的各字段当成 UTC 读出来的毫秒数。
+ * 回拨里出现两次的取前一次，拨快时不存在的取间隙之后的第一刻——与 cron 的固定时刻同一条规则。
+ */
+export function instantOfWall(wall: number, timeZone: string): number {
+  return firstReaching(wall, offsetsOf(timeZone));
+}
+
+/** 本进程的时区（IANA 名）。产品没给 `scheduleTimeZone` 时，建 cron 任务写进条目的就是它。 */
 export function processTimeZone(): string {
   return new Intl.DateTimeFormat().resolvedOptions().timeZone;
 }
 
 /** 合法返回 null，认不出的时区返回给模型看的错误说明。 */
 export function validateTimeZone(timeZone: unknown): string | null {
-  if (typeof timeZone !== "string" || timeZone === "") return "cron needs a time zone name, e.g. America/New_York";
+  if (typeof timeZone !== "string" || timeZone === "") return "a time zone name is needed, e.g. America/New_York";
   try {
     new Intl.DateTimeFormat("en-US", { timeZone });
     return null;
