@@ -4,7 +4,8 @@
 // （Agent 的私有 `processEvents()`），所以对外广播与状态更新同源，不可能漂移。
 // 三种字段各有一个口：
 //   · 存储字段（model、messages、status…）——归约它的那个事件就是变化本身；
-//   · 读取时现算的视图（`tools` / `activeSkills` / `tasks`）——权威在各自的集合，集合一改就发 `view_changed`；
+//   · 读取时现算的视图——`tools` / `tasks` 的权威在各自的集合，集合一改就发 `view_changed`；`activeSkills` 从
+//     `messages` 与 `compaction` 现算，那两项的事件就是它的变化；
 //   · 协议上的派生值 `acceptsWork`——判据的输入一变就核对一次，变了发 `availability_changed`。
 // 两处例外，都写在这里：`stop()` 收摊之后的归零不发事件（Agent 已不再服务）；Inbox 账本无法裁决时
 // 直写 `lastError`，同一次收尾里 `availability_changed` 带着同一条消息发出（`Agent.enterInboxFailure`）。
@@ -110,7 +111,7 @@ export type CoreAgentEvent =
   /**
    * 逐项的资源变化：后台任务的起止（`background/harness.ts`）与 MCP 适配器经 `McpHost.onChanged` 报的连断。
    * **它是观察事件,不是状态写路径**——后台任务不在 `state` 里，MCP 的 `state.mcp` 是读取时现算的视图。
-   * 工具与 skill 不走它（对象上没有来源字段可报），它们的变化是 `view_changed`。
+   * 工具不走它（对象上没有来源字段可报），它的变化是 `view_changed`。
    */
   | { type: "resource_changed"; kind: string; action: "added" | "removed" | "activated" | "deactivated"; name: string; source: string }
   /* 队列 */
@@ -143,8 +144,8 @@ export type CoreAgentEvent =
    * 已经 idle 却不接活，stop 之后同理。
    */
   | { type: "availability_changed"; acceptsWork: boolean; reason: string | null }
-  /** 读取时现算的视图变了（工具池或收紧、已激活 skill、任务清单），重读 `state` 的那一项。同一拍里的多次改动合成一条。 */
-  | { type: "view_changed"; view: "tools" | "activeSkills" | "tasks" };
+  /** 读取时现算的视图变了（工具池或收紧、任务清单），重读 `state` 的那一项。同一拍里的多次改动合成一条。 */
+  | { type: "view_changed"; view: "tools" | "tasks" };
 
 /** 上层 agent 的领域事件走这里（评测打分、飞轮进展…），内核零改动。 */
 export interface CustomAgentEvents {}

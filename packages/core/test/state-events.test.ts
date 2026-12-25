@@ -9,7 +9,6 @@ import type { AgentEvent, LifecycleEvent } from "../src/events.ts";
 import { environmentMessage } from "../src/messages.ts";
 import { toolOk, type ModelTool } from "../src/tools/types.ts";
 import { registerTool, restrictTools } from "../src/tools/harness.ts";
-import { activateSkill, addSkills } from "../src/skill/harness.ts";
 import { createTasks } from "../src/task/harness.ts";
 import { startBackground } from "../src/background/harness.ts";
 import { SessionService } from "../src/session/service.ts";
@@ -170,7 +169,7 @@ test("宿主要回答 ask 却没人订阅 lifecycle 时不接活；订阅上的�
   expect(ofType(events, "availability_changed").at(-1)).toMatchObject({ acceptsWork: true, reason: null });
 });
 
-test("现算的视图：工具池、收紧、已激活 skill、任务清单改了发 view_changed；同一拍的多次改动只发一条", async () => {
+test("现算的视图：工具池、收紧、任务清单改了发 view_changed；同一拍的多次改动只发一条", async () => {
   const agent = new Agent({ model: FAKE_MODEL, streamFunction: scriptedStreamFn([]) });
   const events = collect(agent);
 
@@ -187,12 +186,9 @@ test("现算的视图：工具池、收紧、已激活 skill、任务清单改�
   await settle();
   expect(ofType(events, "view_changed").map((e) => e.view)).toEqual(["tools", "tools", "tools"]);
 
-  addSkills(agent.skills, [{ name: "s", description: "d", content: "c", files: [], requiredTools: [], modelInvocable: true, frontmatter: {} }]);
-  activateSkill(agent.skills, agent.activeSkills, "s");
-  await settle();
   createTasks(agent.tasks, [{ title: "t" }]);
   await settle();
-  expect(ofType(events, "view_changed").map((e) => e.view).slice(3)).toEqual(["activeSkills", "tasks"]);
+  expect(ofType(events, "view_changed").map((e) => e.view).slice(3)).toEqual(["tasks"]);
 });
 
 test("提问答上了：lifecycle 发 questionAnswered，与 question / questionCancelled 凑齐三拍", async () => {

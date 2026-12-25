@@ -4,7 +4,7 @@ import { FAKE_MODEL, scriptedStreamFn, textTurn, toolTurn, type ScriptedTurn } f
 import { toolOk, type AgentTool, type ModelTool } from "../src/tools/types.ts";
 import { registerTool, registerTools, enableTools, disableTools } from "../src/tools/harness.ts";
 import { addSkills } from "../src/skill/harness.ts";
-import type { ActiveSkillMap, SkillMap } from "../src/skill/harness.ts";
+import type { SkillMap } from "../src/skill/harness.ts";
 import type { Skill } from "../src/skill/types.ts";
 import { HookRuntime, INTERCEPTABLE, isInterceptable, type HookContext } from "../src/hooks/runtime.ts";
 import type { LifecycleEventType } from "../src/events.ts";
@@ -491,20 +491,17 @@ test("registerTools 的卸载器逐条认身份，只报真卸掉的名字", () 
   expect(map.get("y")).toBe(y2); // y 是别人的了，旧卸载器没碰它
 });
 
-test("addSkills 的卸载器认对象身份，并顺手撤下激活", () => {
+test("addSkills 的卸载器认对象身份", () => {
   const skills: SkillMap = new Map();
-  const active: ActiveSkillMap = new Map();
   const s1 = { name: "s", description: "d", content: "c", requiredTools: [] } as unknown as Skill;
   const s2 = { name: "s", description: "d2", content: "c", requiredTools: [] } as unknown as Skill;
-  const off1 = addSkills(skills, [s1], { active });
-  active.set("s", { name: "s", activatedAt: 1 });
-  addSkills(skills, [s2], { replace: true, active });
+  const off1 = addSkills(skills, [s1]);
+  addSkills(skills, [s2], { replace: true });
   expect(off1()).toEqual([]); // s 已经是 s2 的了
   expect(skills.get("s")).toBe(s2);
-  expect(active.has("s")).toBe(true);
-  const off2 = addSkills(skills, [s1], { replace: true, active });
+  const off2 = addSkills(skills, [s1], { replace: true });
   expect(off2()).toEqual(["s"]);
-  expect(active.has("s")).toBe(false);
+  expect(skills.size).toBe(0);
 });
 
 test("卸载器只认注册那一刻的快照：注册后清空/改动调用方的数组与 config，仍能完整卸载", () => {
@@ -516,19 +513,14 @@ test("卸载器只认注册那一刻的快照：注册后清空/改动调用方�
   expect(offTools().slice().sort()).toEqual(["a", "b"]);
   expect([...map.keys()]).toEqual([]);
 
-  // skills：注册后清空原数组、换掉 opts 对象里的 active
+  // skills：注册后清空原数组
   const skills: SkillMap = new Map();
-  const active: ActiveSkillMap = new Map();
   const s = { name: "s", description: "d", content: "c", requiredTools: [] } as unknown as Skill;
   const skillList = [s];
-  const opts = { active };
-  const offSkills = addSkills(skills, skillList, opts);
-  active.set("s", { name: "s", activatedAt: 1 });
+  const offSkills = addSkills(skills, skillList);
   skillList.length = 0;
-  (opts as { active?: ActiveSkillMap }).active = undefined;
   expect(offSkills()).toEqual(["s"]);
   expect(skills.size).toBe(0);
-  expect(active.has("s")).toBe(false); // 用的是注册时快照下来的 active
 
   // script hook：注册后改 config.event / args
   const hooks = new HookRuntime({ externalRunner: async () => undefined });

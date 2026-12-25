@@ -89,8 +89,8 @@ export class FileDir implements StorageDir {
     return target;
   }
 
-  /** root 缺省 `~/.echo`;各模块用子目录隔域(memory/、schedule/)。 */
-  constructor(private readonly root: string = echoHome()) {}
+  /** root 缺省 `~/.echo`;各模块用子目录隔域(memory/、schedule/)。可读:要把真实路径说给模型的地方(skill 目录)用它。 */
+  constructor(readonly root: string = echoHome()) {}
 
   async read(path: string): Promise<string | null> {
     const target = await this.resolveSafe(path);

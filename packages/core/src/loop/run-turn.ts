@@ -283,7 +283,7 @@ async function callModel(deps: RunDeps, turnId: string, attempt: number, workset
 
   /* ① AgentMessage 层变换。messages 载体的 prompt 段（`AgentContext.promptMessages`，本 run 装好的那份）在最前，
      接着按压缩状态投影 transcript（段 → 摘要、旧工具结果 → 占位；transcript 本身不动），
-     再拼每轮注入（激活 skill 正文，末尾、不进 transcript），
+     再拼每轮注入（任务清单，末尾、不进 transcript），
      再过 transformContext 与 contextBeforeBuild——上层能看到注入后的全貌，有最终话语权。
      注入的**工具门控读本轮冻结的工具集**（与模型菜单同一份快照）：turn_start 里才注册的工具，
      菜单里没有，注入也不许提——否则末尾一段清单要模型用一个它这轮点不到的工具。 */

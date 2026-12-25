@@ -191,7 +191,7 @@ export interface AgentLoopConfig {
     ctx: PrepareNextTurnContext,
   ) => AgentLoopTurnUpdate | undefined | Promise<AgentLoopTurnUpdate | undefined>;
   /**
-   * 每个 attempt 注入:run 中途会变、但**不属于对话事实**的内容(激活的 skill 正文)。
+   * 每个 attempt 注入:run 中途会变、但**不属于对话事实**的内容(任务清单)。
    * 每次重算,拼在 working 副本**末尾**——前缀(真实对话)字节不动,不破缓存;不进 transcript。
    * 与 getTools 同构:工具每轮重取,注入每次重算。契约:绝不抛;没有返回 []。
    * `visibleTools` 是本轮冻结的、模型菜单上的工具名——注入里的工具门控只许读它，不读活池。

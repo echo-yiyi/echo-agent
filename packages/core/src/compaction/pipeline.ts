@@ -25,7 +25,7 @@ import { CONTEXT_COMPACT, compactionAttrs, probeCompaction, type CompactionStage
 import { hookFailuresOf } from "../hooks/runtime.ts";
 import { decide, type Decision } from "../observability/decision.ts";
 import { loopProbeFor } from "../loop/observe.ts";
-import { estimateText, estimateTokens, buildWorkingMessages, measureContext, normalizeCompaction, prefixEstimate, sameCompaction, type ContextAnchor } from "./view.ts";
+import { estimateText, estimateTokens, buildWorkingMessages, isClearable, measureContext, normalizeCompaction, prefixEstimate, sameCompaction, type ContextAnchor } from "./view.ts";
 import type { LoopDeps, TurnResult } from "../loop/types.ts";
 import { clampDelay, sleep } from "../loop/backoff.ts";
 import { defaultConvertToLlm, type AgentMessage } from "../messages.ts";
@@ -371,7 +371,7 @@ export function idleClearDue(messages: readonly AgentMessage[], state: Compactio
   let tokens = 0;
   for (let i = state.clearedBefore; i < cut; i++) {
     const m = messages[i]!;
-    if (m.role === "toolResult" && !state.spans.some((s) => s.from <= i && i < s.to)) tokens += estimateTokens([m]);
+    if (isClearable(m) && !state.spans.some((s) => s.from <= i && i < s.to)) tokens += estimateTokens([m]);
   }
   return Math.ceil(tokens * calibration) >= DEFAULT_IDLE_CLEAR_MIN_TOKENS;
 }

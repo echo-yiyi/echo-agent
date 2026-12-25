@@ -1,7 +1,7 @@
 // `echo:compaction` 的缺省阶梯：四个阶段 + transcript_read + prompt 段。设计见 docs/design/compaction.md §5。
 //
 // 阶梯（按 order）：
-//   10 tool-results  清旧的工具结果正文，零模型成本。只在触发时整批清，两次触发之间字节不动，不打 prompt 缓存。
+//   10 tool-results  清旧的工具结果正文（skill 正文除外），零模型成本。只在触发时整批清，两次触发之间字节不动，不打 prompt 缓存。
 //   20 collapse      auto 专用：从最旧的原文起，一段一段折成摘要（每段一次小调用），够了就停。渐进，不一次全丢。
 //   30 summary       把尾巴之前的全部（已有的段摘要 + 剩余原文）折成一份结构化摘要。auto 在 collapse 不够时、manual 恒、overflow 恒。
 //   40 snip          只在 overflow：summary 都失败了，把尾巴之前直接省略——总好过再撞一次窗。
@@ -32,7 +32,7 @@ import {
   type CompactionStage,
   type CompactionState,
 } from "./types.ts";
-import { estimateTokens, isLegalCut, isTurnStart, projectRange, viewAt } from "./view.ts";
+import { estimateTokens, isClearable, isLegalCut, isTurnStart, projectRange, viewAt } from "./view.ts";
 
 /** 应急时尾巴只留这么多（再吸到轮边界）：撞窗了，先活下来。 */
 export const OVERFLOW_KEEP_TOKENS = 2_000;
@@ -148,7 +148,8 @@ export const SUMMARY_INSTRUCTION =
   `${SUMMARY_PROMPT_OPENING} ` +
   "The summary takes the place of the original messages, and the same agent will carry on from it. " +
   "Preserve what the work depends on: the user's words, decisions, identifiers, paths, commands, numbers, and error output, quoted exactly. " +
-  "Do not add opinions, advice, or anything the conversation does not contain. Reply with text only; do not call any tools.\n\n" +
+  "Do not add opinions, advice, or anything the conversation does not contain. " +
+  "Leave out the instructions of activated skills: they are repeated right after your summary. Reply with text only; do not call any tools.\n\n" +
   "Write the compaction summary for the conversation above.\n\n" +
   "Draft first inside <scratchpad></scratchpad>: walk through the conversation in order and note, for each stretch, " +
   "what the user asked for, what happened, which files and tools were involved, and what was learned or decided. The scratchpad is discarded.\n\n" +
@@ -205,7 +206,8 @@ export const COLLAPSE_PROMPT_OPENING =
 export const COLLAPSE_INSTRUCTION =
   `${COLLAPSE_PROMPT_OPENING} ` +
   "Only this stretch is replaced; everything after it stays. Keep what later work may need, quoted exactly: " +
-  "the user's words, decisions, paths, identifiers, commands, results, error output. No opinions, no advice. Reply with text only; do not call any tools.\n\n" +
+  "the user's words, decisions, paths, identifiers, commands, results, error output. No opinions, no advice. " +
+  "Leave out the instructions of activated skills: they are repeated right after the condensed stretches. Reply with text only; do not call any tools.\n\n" +
   "Condense the stretch above. Use <scratchpad></scratchpad> first if it helps; it is discarded. " +
   "Then write inside <summary></summary>, in the language the user has mostly been writing in, a tight account in order: " +
   "what was asked, what was done and with which files or tools, what came out of it, what was decided. " +
@@ -295,7 +297,7 @@ export function toolResultsStage(keepBatches: number = DEFAULT_KEEP_RECENT_TOOL_
       if (cut <= state.clearedBefore) return null;
       let any = false;
       for (let i = state.clearedBefore; i < cut; i++) {
-        if (messages[i]!.role === "toolResult" && !inSpan(state, i)) {
+        if (isClearable(messages[i]!) && !inSpan(state, i)) {
           any = true;
           break;
         }

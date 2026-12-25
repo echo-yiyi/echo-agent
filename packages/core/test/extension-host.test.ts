@@ -27,7 +27,6 @@ import { Agent } from "../src/agent.ts";
 import { FAKE_MODEL, scriptedStreamFn } from "../src/testing.ts";
 import { registerTool, type ToolMap } from "../src/tools/harness.ts";
 import { toolOk, type ModelTool } from "../src/tools/types.ts";
-import type { ActiveSkillMap } from "../src/skill/harness.ts";
 import type { Skill } from "../src/skill/types.ts";
 
 function tool(name: string): ModelTool {
@@ -424,11 +423,10 @@ test("config：解析失败在 PREPARE 就拒（apply 一个都不跑）；解�
   expect(applied).toEqual([{ n: 1 }]);
 });
 
-test("AgentSkills registry：批量 add 先查后写；disposer 只卸那一批对象，且顺手撤 active", async () => {
+test("AgentSkills registry：批量 add 先查后写；disposer 只卸那一批对象", async () => {
   const pool = new Map<string, Skill>();
-  const active: ActiveSkillMap = new Map();
   const skill = (name: string): Skill => ({ name, description: name, content: name, files: [], requiredTools: [], modelInvocable: true, frontmatter: {} });
-  const host = new ExtensionHost({ services: agentRegistries({ tools: new Map(), hooks: new HookRuntime(), skills: { pool, active } }) });
+  const host = new ExtensionHost({ services: agentRegistries({ tools: new Map(), hooks: new HookRuntime(), skills: pool }) });
   const ext = defineExtension({
     name: "skills",
     hostAbiVersion: 1,
@@ -440,10 +438,8 @@ test("AgentSkills registry：批量 add 先查后写；disposer 只卸那一批�
   });
   await host.mount("g", [entry("skills", ext)]);
   expect([...pool.keys()]).toEqual(["s1", "s2"]);
-  active.set("s1", { name: "s1", activatedAt: 0 });
   await host.unmount("g");
   expect(pool.size).toBe(0);
-  expect(active.size).toBe(0);
   // 同名 fail-loud：先查后写，不留半批
   pool.set("s2", skill("s2"));
   await expect(host.mount("g2", [entry("skills", ext)])).rejects.toThrow("已存在");
@@ -518,7 +514,7 @@ test("软依赖 + tryGet 的 conformance：Host 没给 skills 时扩展照常装
 
   const withSkills: ToolMap = new Map();
   const pool = new Map<string, Skill>();
-  const h2 = new ExtensionHost({ services: agentRegistries({ tools: withSkills, hooks: new HookRuntime(), skills: { pool, active: new Map() } }) });
+  const h2 = new ExtensionHost({ services: agentRegistries({ tools: withSkills, hooks: new HookRuntime(), skills: pool }) });
   await h2.mount("g", [entry("graceful", ext)]);
   expect([...withSkills.keys()]).toEqual(["t1"]);
   expect([...pool.keys()]).toEqual(["s1"]);
