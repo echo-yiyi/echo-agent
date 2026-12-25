@@ -107,7 +107,7 @@ describe("compileBlock on fixtures", () => {
 
 describe("problems", () => {
   const cases: [string, string, UiProblemCode][] = [
-    ["unknown component", "<Card />", "unknown_component"],
+    ["unknown component", "<Panel />", "unknown_component"],
     ["html tag", "<div>hi</div>", "html_tag"],
     ["member name", "<UI.Stack />", "unsupported_jsx"],
     ["unknown prop", '<Text color="red">a</Text>', "unknown_prop"],
@@ -130,8 +130,16 @@ describe("problems", () => {
   }
 
   test("fatal problems leave no program; prop-level problems keep it", () => {
-    expect(final("<Card />").program).toBeNull();
+    expect(final("<Panel />").program).toBeNull();
     expect(final('<Text color="red">a</Text>').program).not.toBeNull();
+  });
+
+  test("a component defined in the block wins over a catalog component of the same name", () => {
+    const b = compileBlock(`const Badge = ({ text }) => <Text>{text}</Text>
+function Card({ heading }) { return <Badge text={heading} /> }
+<Card heading="x" />`, { blockId: "b", final: true, catalog });
+    expect(b.problems).toEqual([]);
+    expect(b.program).toContain("__echo_jsx(Card,");
   });
 
   test("a component defined in the block is not unknown", () => {

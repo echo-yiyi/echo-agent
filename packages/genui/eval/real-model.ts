@@ -358,14 +358,16 @@ async function runScenario(engine: UiEngine, model: string, sc: Scenario): Promi
       };
       const before = ends;
       if (sc.interact === "control") {
-        const target = listNodes().find(({ n }) => ["Slider", "Input", "Toggle", "Select"].includes(n.type) && n.events.includes("onChange"));
+        const target = listNodes().find(({ n }) => ["Slider", "Input", "TextArea", "DatePicker", "Checkbox", "Toggle", "Select", "Tabs", "Collapse"].includes(n.type) && n.events.includes("onChange"));
         if (target !== undefined) {
           const { n, rt } = target;
           let value: unknown;
           if (n.type === "Slider") value = n.props["value"] === n.props["max"] ? n.props["min"] : n.props["max"];
-          else if (n.type === "Toggle") value = !n.props["value"];
-          else if (n.type === "Select") {
-            const opts = (n.props["options"] as { value: string }[] | undefined) ?? [];
+          else if (n.type === "Toggle" || n.type === "Checkbox") value = !n.props["value"];
+          else if (n.type === "Collapse") value = !n.props["open"];
+          else if (n.type === "DatePicker") value = n.props["mode"] === "time" ? "19:30" : n.props["mode"] === "datetime" ? "2027-01-15T19:30" : "2027-01-15";
+          else if (n.type === "Select" || n.type === "Tabs") {
+            const opts = (n.props[n.type === "Tabs" ? "tabs" : "options"] as { value: string }[] | undefined) ?? [];
             value = opts.find((o) => o.value !== n.props["value"])?.value ?? n.props["value"];
           } else {
             // 输入框：空的或是数字就填一个数，否则在原文后面接几个字。
@@ -382,6 +384,10 @@ async function runScenario(engine: UiEngine, model: string, sc: Scenario): Promi
         }
       } else {
         // 先把输入类控件拨一下（像真用户那样），再按按钮。
+        for (const { n, rt } of listNodes()) {
+          if (n.type !== "DatePicker" || !n.events.includes("onChange")) continue;
+          await rt.dispatch(n.id, "onChange", [n.props["mode"] === "time" ? "19:30" : n.props["mode"] === "datetime" ? "2027-01-15T19:30" : "2027-01-15"]);
+        }
         const ctrl = listNodes().find(({ n }) => n.type === "Select" && n.events.includes("onChange"));
         if (ctrl !== undefined) {
           const opts = (ctrl.n.props["options"] as { value: string }[] | undefined) ?? [];

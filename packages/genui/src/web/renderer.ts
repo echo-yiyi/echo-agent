@@ -1,6 +1,8 @@
 import { UNITLESS_STYLE_PROPERTIES, type StyleColor, type UiStyle } from "../catalog/style.ts";
-import type { UiBlockRuntime, UiNode, UiPatch } from "../runtime/block-runtime.ts";
+import { slotNodes, type UiBlockRuntime, type UiNode, type UiPatch } from "../runtime/block-runtime.ts";
 import { createSourcePolicy, type SourcePolicy } from "../runtime/policy.ts";
+import { drawChart } from "./chart.ts";
+import { drawIcon } from "./icons.ts";
 
 /**
  * 网页参考渲染器（设计 §2、§9、R4）：把一个界面块的节点表画成 DOM，按补丁增量更新。
@@ -59,6 +61,35 @@ function numericLike(v: unknown): boolean {
   return typeof v === "string" && /^[-+]?[¥$€£₩₹]?\s?\d[\d,.]*\s?(%|[A-Za-z°\u4e00-\u9fa5]{0,4})$/.test(v.trim());
 }
 
+/**
+ * 让 `parent` 里恰好是这几个子节点，已经在位的不动。整批换掉的话，正在输入的框会丢焦点、正在拖的滑块会断。
+ */
+function place(parent: El, kids: readonly Node[]): void {
+  for (const c of [...parent.childNodes]) if (!kids.includes(c)) c.remove();
+  kids.forEach((k, i) => {
+    const at = parent.childNodes[i];
+    if (at !== k) parent.insertBefore(k, at ?? null);
+  });
+}
+
+/** 让 `parent` 恰好有 `n` 个子元素：多的去掉，少的用 `make` 补。 */
+function resize(parent: El, n: number, make: () => El): El[] {
+  while (parent.childNodes.length > n) parent.childNodes[parent.childNodes.length - 1]!.remove();
+  while (parent.childNodes.length < n) parent.append(make());
+  return [...parent.childNodes] as El[];
+}
+
+function setText(el: El, text: string): void {
+  if (el.textContent !== text) el.textContent = text;
+  el.hidden = text === "";
+}
+
+const objects = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.filter((x): x is Record<string, unknown> => typeof x === "object" && x !== null) : []);
+
+const CALLOUT_ICONS: Readonly<Record<string, string>> = { info: "info", positive: "check", warning: "warning", negative: "x" };
+/** 子节点放在里层的组件，和里层的类名。 */
+const INNER: Readonly<Record<string, string>> = { Card: "gx-card-body", Tabs: "gx-tab-panel", Collapse: "gx-collapse-body", Callout: "gx-callout-body" };
+
 /** 把一个界面块挂进容器，返回卸载函数。 */
 export function mountBlock(container: El, runtime: UiBlockRuntime, options: MountOptions = {}): () => void {
   const policy = options.policy ?? createSourcePolicy();
@@ -114,6 +145,57 @@ export function mountBlock(container: El, runtime: UiBlockRuntime, options: Moun
       }
       case "Stack":
         return h("div", "gx-stack");
+      case "Card": {
+        const c = h("section", "gx-card");
+        const head = h("div", "gx-card-head");
+        head.append(h("div", "gx-card-title"), h("div", "gx-card-sub"));
+        c.append(head, h("div", "gx-card-body"));
+        return c;
+      }
+      case "Grid":
+        return h("div", "gx-grid");
+      case "Tabs": {
+        const t = h("div", "gx-tabs");
+        t.append(h("div", "gx-tablist", { role: "tablist" }), h("div", "gx-tab-panel", { role: "tabpanel" }));
+        return t;
+      }
+      case "Collapse": {
+        const c = h("div", "gx-collapse");
+        const head = h("button", "gx-collapse-head", { type: "button" });
+        head.append(h("span", "gx-collapse-mark"), h("span", "gx-collapse-title"));
+        head.addEventListener("click", () => dispatch(n.id, "onChange", [head.getAttribute("aria-expanded") !== "true"]));
+        c.append(head, h("div", "gx-collapse-body"));
+        return c;
+      }
+      case "Stat": {
+        const t = h("div", "gx-stat");
+        t.append(h("div", "gx-stat-label"), h("div", "gx-stat-value"), h("div", "gx-stat-delta"));
+        return t;
+      }
+      case "Badge":
+        return h("span", "gx-badge");
+      case "Progress": {
+        const f = h("div", "gx-progress");
+        const head = h("div", "gx-field-head");
+        head.append(h("span", "gx-label"), h("span", "gx-value"));
+        const bar = h("div", "gx-progress-bar", { role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100" });
+        bar.append(h("div", "gx-progress-fill"));
+        f.append(head, bar);
+        return f;
+      }
+      case "List":
+        return h("ul", "gx-list");
+      case "Timeline":
+        return h("ol", "gx-timeline");
+      case "Callout": {
+        const c = h("div", "gx-callout", { role: "note" });
+        const main = h("div", "gx-callout-main");
+        main.append(h("div", "gx-callout-title"), h("div", "gx-callout-body"));
+        c.append(h("div", "gx-callout-icon"), main);
+        return c;
+      }
+      case "Icon":
+        return h("span", "gx-icon-box");
       case "Text":
         return h("p", "gx-text");
       case "Button": {
@@ -138,6 +220,28 @@ export function mountBlock(container: El, runtime: UiBlockRuntime, options: Moun
         const input = h("input", "gx-input", { type: "text" });
         input.addEventListener("input", () => dispatch(n.id, "onChange", [input.value]));
         f.append(h("span", "gx-label"), input);
+        return f;
+      }
+      case "TextArea": {
+        const f = h("label", "gx-field gx-field--area");
+        const input = h("textarea", "gx-input gx-area", { rows: "3" });
+        input.addEventListener("input", () => dispatch(n.id, "onChange", [input.value]));
+        f.append(h("span", "gx-label"), input);
+        return f;
+      }
+      case "DatePicker": {
+        const f = h("label", "gx-field gx-field--date");
+        const input = h("input", "gx-input gx-date");
+        input.addEventListener("input", () => dispatch(n.id, "onChange", [input.value]));
+        f.append(h("span", "gx-label"), input);
+        return f;
+      }
+      case "Checkbox": {
+        const f = h("button", "gx-check", { type: "button", role: "checkbox" });
+        const box = h("span", "gx-check-box");
+        box.append(drawIcon("check"));
+        f.append(box, h("span", "gx-check-label"));
+        f.addEventListener("click", () => dispatch(n.id, "onChange", [f.getAttribute("aria-checked") !== "true"]));
         return f;
       }
       case "Toggle": {
@@ -181,6 +285,93 @@ export function mountBlock(container: El, runtime: UiBlockRuntime, options: Moun
         el.dataset["gap"] = str(p["gap"], "m");
         el.dataset["align"] = str(p["align"], "");
         break;
+      case "Card":
+        setText(el.querySelector(".gx-card-title") as El, str(p["title"]));
+        setText(el.querySelector(".gx-card-sub") as El, str(p["subtitle"]));
+        (el.querySelector(".gx-card-head") as El).hidden = str(p["title"]) === "" && str(p["subtitle"]) === "";
+        break;
+      case "Grid":
+        el.dataset["gap"] = str(p["gap"], "m");
+        el.style.setProperty("--gx-cols", String(Math.min(6, Math.max(1, Math.round(num(p["columns"], 2))))));
+        break;
+      case "Tabs": {
+        const tabs = objects(p["tabs"]);
+        const buttons = resize(el.querySelector(".gx-tablist") as El, tabs.length, () => {
+          const b = h("button", "gx-tab", { type: "button", role: "tab" });
+          b.addEventListener("click", () => dispatch(n.id, "onChange", [b.dataset["value"]]));
+          return b;
+        });
+        tabs.forEach((t, i) => {
+          const b = buttons[i] as HTMLButtonElement;
+          const v = str(t["value"]);
+          b.dataset["value"] = v;
+          b.setAttribute("aria-selected", v === str(p["value"]) ? "true" : "false");
+          b.textContent = str(t["label"], v);
+          b.disabled = !n.events.includes("onChange");
+        });
+        break;
+      }
+      case "Collapse": {
+        const head = el.querySelector(".gx-collapse-head") as HTMLButtonElement;
+        head.setAttribute("aria-expanded", p["open"] === true ? "true" : "false");
+        head.disabled = !n.events.includes("onChange");
+        (el.querySelector(".gx-collapse-title") as El).textContent = str(p["title"]);
+        (el.querySelector(".gx-collapse-body") as El).hidden = p["open"] !== true;
+        break;
+      }
+      case "Stat": {
+        const delta = str(p["delta"]);
+        const dir = /^\s*[-−–]/.test(delta) ? "down" : /^\s*\+/.test(delta) ? "up" : "";
+        setText(el.querySelector(".gx-stat-label") as El, str(p["label"]));
+        setText(el.querySelector(".gx-stat-value") as El, str(p["value"], "–"));
+        const d = el.querySelector(".gx-stat-delta") as El;
+        setText(d, delta);
+        d.dataset["dir"] = dir;
+        d.dataset["tone"] = str(p["tone"], dir === "up" ? "positive" : dir === "down" ? "negative" : "neutral");
+        break;
+      }
+      case "Badge":
+        el.dataset["tone"] = str(p["tone"], "neutral");
+        break;
+      case "Progress": {
+        const max = num(p["max"], 100);
+        const pct = max > 0 ? Math.min(100, Math.max(0, (num(p["value"], 0) / max) * 100)) : 0;
+        const bar = el.querySelector(".gx-progress-bar") as El;
+        bar.setAttribute("aria-valuenow", String(Math.round(pct)));
+        bar.setAttribute("aria-label", str(p["label"], "progress"));
+        (el.querySelector(".gx-label") as El).textContent = str(p["label"]);
+        (el.querySelector(".gx-value") as El).textContent = `${Math.round(pct)}%`;
+        (el.querySelector(".gx-progress-fill") as El).style.setProperty("width", `${pct}%`);
+        break;
+      }
+      case "Timeline": {
+        const items = objects(p["items"]);
+        const rows = resize(el, items.length, () => {
+          const li = h("li", "gx-step");
+          const main = h("div", "gx-step-main");
+          main.append(h("div", "gx-step-time"), h("div", "gx-step-title"), h("div", "gx-step-desc"));
+          li.append(h("span", "gx-step-dot"), main);
+          return li;
+        });
+        items.forEach((it, i) => {
+          const li = rows[i]!;
+          li.dataset["status"] = str(it["status"], "none");
+          setText(li.querySelector(".gx-step-time") as El, str(it["time"]));
+          setText(li.querySelector(".gx-step-title") as El, str(it["title"]));
+          setText(li.querySelector(".gx-step-desc") as El, str(it["description"]));
+        });
+        break;
+      }
+      case "Callout": {
+        const tone = str(p["tone"], "info");
+        el.dataset["tone"] = tone;
+        (el.querySelector(".gx-callout-icon") as El).replaceChildren(drawIcon(CALLOUT_ICONS[tone] ?? "info"));
+        setText(el.querySelector(".gx-callout-title") as El, str(p["title"]));
+        break;
+      }
+      case "Icon":
+        el.replaceChildren(drawIcon(str(p["name"])));
+        break;
       case "Text":
         el.dataset["variant"] = str(p["variant"], "body");
         el.dataset["tone"] = str(p["tone"], "default");
@@ -217,6 +408,33 @@ export function mountBlock(container: El, runtime: UiBlockRuntime, options: Moun
         (el.querySelector(".gx-label") as El).textContent = str(p["label"]);
         break;
       }
+      case "TextArea": {
+        const input = el.querySelector("textarea") as HTMLTextAreaElement;
+        const v = str(p["value"]);
+        if (input.value !== v) input.value = v;
+        input.placeholder = str(p["placeholder"]);
+        input.readOnly = !n.events.includes("onChange");
+        (el.querySelector(".gx-label") as El).textContent = str(p["label"]);
+        break;
+      }
+      case "DatePicker": {
+        const input = el.querySelector("input") as HTMLInputElement;
+        const mode = str(p["mode"], "date");
+        const type = mode === "time" ? "time" : mode === "datetime" ? "datetime-local" : "date";
+        if (input.getAttribute("type") !== type) input.setAttribute("type", type);
+        input.min = str(p["min"]);
+        input.max = str(p["max"]);
+        const v = str(p["value"]);
+        if (input.value !== v) input.value = v;
+        input.disabled = !n.events.includes("onChange");
+        (el.querySelector(".gx-label") as El).textContent = str(p["label"]);
+        break;
+      }
+      case "Checkbox":
+        el.setAttribute("aria-checked", p["value"] === true ? "true" : "false");
+        (el as HTMLButtonElement).disabled = !n.events.includes("onChange");
+        (el.querySelector(".gx-check-label") as El).textContent = str(p["label"]);
+        break;
       case "Toggle": {
         const sw = el.querySelector(".gx-switch") as HTMLButtonElement;
         sw.setAttribute("aria-checked", p["value"] === true ? "true" : "false");
@@ -227,9 +445,6 @@ export function mountBlock(container: El, runtime: UiBlockRuntime, options: Moun
       }
       case "Select":
         renderSelect(el, n);
-        break;
-      case "Table":
-        renderTable(el, p);
         break;
       case "Chart":
         renderChart(el, p);
@@ -285,44 +500,69 @@ export function mountBlock(container: El, runtime: UiBlockRuntime, options: Moun
     }
   };
 
-  const renderTable = (el: El, p: UiNode["props"]) => {
-    const cols = Array.isArray(p["columns"]) ? (p["columns"] as { key?: unknown; label?: unknown }[]) : [];
-    const rows = Array.isArray(p["rows"]) ? (p["rows"] as Record<string, unknown>[]) : [];
-    const table = h("table", "gx-table");
-    const thead = h("thead", "");
-    const tr = h("tr", "");
-    const numeric = cols.map((c) => rows.length > 0 && rows.every((r) => r[str(c.key)] === undefined || numericLike(r[str(c.key)])));
-    cols.forEach((c, i) => {
-      const th = h("th", numeric[i] ? "gx-num" : "", { scope: "col" });
-      th.textContent = str(c.label, str(c.key));
-      tr.append(th);
-    });
-    thead.append(tr);
-    const tbody = h("tbody", "");
-    for (const r of rows) {
-      const row = h("tr", "");
-      cols.forEach((c, i) => {
-        const td = h("td", numeric[i] ? "gx-num" : "");
-        const v = r[str(c.key)];
-        td.textContent = v === undefined || v === null ? "" : typeof v === "object" ? JSON.stringify(v) : String(v);
-        row.append(td);
-      });
-      tbody.append(row);
+  /** 一格内容：组件就把它的元素放进来，否则写文字。 */
+  const fill = (box: El, n: UiNode, value: unknown) => {
+    const ids = slotNodes(n, value);
+    if (ids !== null) return place(box, ids.map((id) => els.get(id)).filter((e): e is El => e !== undefined));
+    const text = value === undefined || value === null ? "" : typeof value === "object" ? JSON.stringify(value) : String(value);
+    if (box.childNodes.length !== 1 || box.firstChild!.nodeType !== 3 || box.textContent !== text) box.textContent = text;
+  };
+
+  const renderTable = (el: El, n: UiNode) => {
+    const cols = objects(n.props["columns"]);
+    const rows = objects(n.props["rows"]);
+    let table = el.querySelector(".gx-table");
+    if (table === null) {
+      table = h("table", "gx-table");
+      const thead = h("thead", "");
+      thead.append(h("tr", ""));
+      table.append(thead, h("tbody", ""));
+      el.replaceChildren(table);
     }
-    table.append(thead, tbody);
-    el.replaceChildren(table);
+    const numeric = cols.map((c) => rows.length > 0 && rows.every((r) => r[str(c["key"])] === undefined || numericLike(r[str(c["key"])])));
+    const heads = resize(table.childNodes[0]!.childNodes[0] as El, cols.length, () => h("th", "", { scope: "col" }));
+    cols.forEach((c, i) => {
+      heads[i]!.className = numeric[i] ? "gx-num" : "";
+      heads[i]!.textContent = str(c["label"], str(c["key"]));
+    });
+    const trs = resize(table.childNodes[1] as El, rows.length, () => h("tr", ""));
+    rows.forEach((r, ri) => {
+      const cells = resize(trs[ri]!, cols.length, () => h("td", ""));
+      cols.forEach((c, i) => {
+        cells[i]!.className = numeric[i] ? "gx-num" : "";
+        fill(cells[i]!, n, r[str(c["key"])]);
+      });
+    });
+  };
+
+  const renderList = (el: El, n: UiNode) => {
+    const items = objects(n.props["items"]);
+    const rows = resize(el, items.length, () => {
+      const li = h("li", "gx-row");
+      const main = h("div", "gx-row-main");
+      main.append(h("div", "gx-row-title"), h("div", "gx-row-sub"));
+      li.append(h("span", "gx-row-icon"), main, h("div", "gx-row-end"));
+      return li;
+    });
+    items.forEach((it, i) => {
+      const li = rows[i]!;
+      const icon = li.querySelector(".gx-row-icon") as El;
+      const name = str(it["icon"]);
+      icon.hidden = name === "";
+      icon.replaceChildren(...(name === "" ? [] : [drawIcon(name)]));
+      setText(li.querySelector(".gx-row-title") as El, str(it["title"]));
+      setText(li.querySelector(".gx-row-sub") as El, str(it["subtitle"]));
+      const end = li.querySelector(".gx-row-end") as El;
+      end.hidden = it["trailing"] === undefined || it["trailing"] === null;
+      fill(end, n, it["trailing"]);
+    });
   };
 
   const renderChart = (el: El, p: UiNode["props"]) => {
-    const data = (Array.isArray(p["data"]) ? (p["data"] as { label?: unknown; value?: unknown }[]) : [])
-      .map((d) => ({ label: str(d.label), value: num(d.value, Number.NaN) }))
-      .filter((d) => Number.isFinite(d.value));
-    const unit = str(p["unit"]);
-    const kind = p["kind"] === "line" ? "line" : "bar";
     // 按容器的实际宽度画，字才不会跟着整张图缩小（窄屏上 520 宽的图缩到 300，11px 的字只剩 6px）。
     // 元素刚建出来时还没挂进页面、量不到宽度，先按 520 画，挂上后的下一帧再按实际宽度重画一次。
     const width = el.clientWidth;
-    el.replaceChildren(drawChart(data, kind, unit, width > 0 ? Math.min(960, Math.max(240, width)) : 520));
+    el.replaceChildren(drawChart(p, width > 0 ? Math.min(960, Math.max(240, width)) : 520));
     if (!(width > 0) && typeof requestAnimationFrame === "function") {
       requestAnimationFrame(() => {
         if (el.clientWidth > 0 && el.isConnected) renderChart(el, p);
@@ -330,13 +570,14 @@ export function mountBlock(container: El, runtime: UiBlockRuntime, options: Moun
     }
   };
 
-  const syncChildren = (parent: El, n: UiNode) => {
-    // 文字容器类组件：子节点直接挂在元素里。
-    if (!["Stack", "Text", "Button"].includes(n.type)) return;
-    const kids = n.children.map((id) => els.get(id)).filter((e): e is El => e !== undefined);
-    const current = [...parent.childNodes];
-    if (current.length === kids.length && current.every((c, i) => c === kids[i])) return;
-    parent.replaceChildren(...kids);
+  /** 放好子节点。这时补丁里的元素都建好了；属性里放了组件的（表格、列表）也在这里画。 */
+  const syncChildren = (el: El, n: UiNode) => {
+    if (n.type === "Table") return renderTable(el, n);
+    if (n.type === "List") return renderList(el, n);
+    const inner = INNER[n.type];
+    if (inner === undefined && !["Stack", "Grid", "Text", "Button", "Badge"].includes(n.type)) return;
+    const parent = inner !== undefined ? (el.querySelector(`.${inner}`) as El) : el;
+    place(parent, n.children.map((id) => els.get(id)).filter((e): e is El => e !== undefined));
   };
 
   const apply = (patch: UiPatch) => {
@@ -419,127 +660,4 @@ function watchVisibility(el: El, report: (visible: boolean) => void): () => void
     io?.disconnect();
     document.removeEventListener("visibilitychange", tell);
   };
-}
-
-const SVG = "http://www.w3.org/2000/svg";
-function s<K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string, string | number>): SVGElementTagNameMap[K] {
-  const el = document.createElementNS(SVG, tag);
-  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
-  return el;
-}
-
-function fmt(v: number): string {
-  const r = Math.abs(v) >= 100 ? Math.round(v) : Math.round(v * 10) / 10;
-  return r.toLocaleString("en-US");
-}
-
-/**
- * 单序列图：柱宽 ≤ 24、顶端 4px 圆角、底端方角，从同一条基线长出；只给最大值直标，其余悬停看。
- * 颜色只用主题的 `--gx-series-1`，文字一律用文字色。
- */
-function drawChart(data: { label: string; value: number }[], kind: "bar" | "line", unit: string, W: number): DocumentFragment {
-  const frag = document.createDocumentFragment();
-  const H = 180;
-  const padL = 8;
-  const padR = 8;
-  const padT = 22;
-  const padB = 26;
-  const svg = s("svg", { viewBox: `0 0 ${W} ${H}`, class: "gx-chart-svg", role: "img" });
-  const tip = document.createElement("div");
-  tip.className = "gx-tip";
-  tip.hidden = true;
-  const label = data.map((d) => `${d.label} ${fmt(d.value)}${unit}`).join(", ");
-  svg.setAttribute("aria-label", label);
-  if (data.length === 0) {
-    frag.append(svg);
-    return frag;
-  }
-  // 柱子从 0 长出，纵轴必须含 0；折线看的是走势，纵轴跟着数据范围走（上下各留一成），底线画在最低处。
-  const lo = Math.min(...data.map((d) => d.value));
-  const hi = Math.max(...data.map((d) => d.value));
-  const pad = kind === "line" ? (hi - lo || Math.abs(hi) || 1) * 0.1 : 0;
-  const max = kind === "line" ? hi + pad : Math.max(0, hi);
-  const min = kind === "line" ? lo - pad : Math.min(0, lo);
-  const span = max - min || 1;
-  const plotW = W - padL - padR;
-  const plotH = H - padT - padB;
-  const y = (v: number) => padT + ((max - v) / span) * plotH;
-  const base = kind === "line" ? y(min) : y(0);
-  const band = plotW / data.length;
-  const cx = (i: number) => padL + band * i + band / 2;
-
-  // 隐退的网格：中线一条，基线一条。
-  svg.append(s("line", { x1: padL, x2: W - padR, y1: y((max + min) / 2), y2: y((max + min) / 2), class: "gx-grid" }));
-  const maxIdx = data.reduce((bi, d, i) => (d.value > data[bi]!.value ? i : bi), 0);
-
-  const show = (i: number, x: number, yy: number) => {
-    const d = data[i]!;
-    tip.textContent = `${d.label}: ${fmt(d.value)}${unit}`;
-    tip.hidden = false;
-    tip.style.left = `${(x / W) * 100}%`;
-    tip.style.top = `${(yy / H) * 100}%`;
-  };
-  const hide = () => {
-    tip.hidden = true;
-  };
-
-  if (kind === "bar") {
-    const bw = Math.min(24, band * 0.6);
-    data.forEach((d, i) => {
-      const x = cx(i) - bw / 2;
-      const top = y(Math.max(d.value, 0));
-      const bottom = y(Math.min(d.value, 0));
-      const hgt = Math.max(bottom - top, 1);
-      const r = Math.min(4, hgt, bw / 2);
-      const up = d.value >= 0;
-      const path = up
-        ? `M${x},${bottom} V${top + r} Q${x},${top} ${x + r},${top} H${x + bw - r} Q${x + bw},${top} ${x + bw},${top + r} V${bottom} Z`
-        : `M${x},${top} V${bottom - r} Q${x},${bottom} ${x + r},${bottom} H${x + bw - r} Q${x + bw},${bottom} ${x + bw},${bottom - r} V${top} Z`;
-      svg.append(s("path", { d: path, class: "gx-mark" }));
-      const hit = s("rect", { x: padL + band * i, y: padT, width: band, height: plotH, class: "gx-hit" });
-      hit.addEventListener("mouseenter", () => show(i, cx(i), up ? top : bottom));
-      hit.addEventListener("mouseleave", hide);
-      svg.append(hit);
-      if (i === maxIdx) {
-        const t = s("text", { x: cx(i), y: top - 6, class: "gx-chart-value", "text-anchor": "middle" });
-        t.textContent = `${fmt(d.value)}${unit}`;
-        svg.append(t);
-      }
-    });
-  } else {
-    const pts = data.map((d, i) => `${cx(i)},${y(d.value)}`).join(" ");
-    svg.append(s("polyline", { points: pts, class: "gx-line" }));
-    data.forEach((d, i) => {
-      const dot = s("circle", { cx: cx(i), cy: y(d.value), r: 4, class: i === data.length - 1 ? "gx-dot gx-dot--end" : "gx-dot" });
-      svg.append(dot);
-      const hit = s("rect", { x: padL + band * i, y: padT, width: band, height: plotH, class: "gx-hit" });
-      hit.addEventListener("mouseenter", () => {
-        dot.classList.add("gx-dot--on");
-        show(i, cx(i), y(d.value));
-      });
-      hit.addEventListener("mouseleave", () => {
-        dot.classList.remove("gx-dot--on");
-        hide();
-      });
-      svg.append(hit);
-    });
-    const last = data[data.length - 1]!;
-    const t = s("text", { x: cx(data.length - 1), y: y(last.value) - 10, class: "gx-chart-value", "text-anchor": "middle" });
-    t.textContent = `${fmt(last.value)}${unit}`;
-    svg.append(t);
-  }
-  svg.append(s("line", { x1: padL, x2: W - padR, y1: base, y2: base, class: "gx-axis" }));
-  // 类目标签：多了就隔一个标一个。
-  const every = data.length > 12 ? Math.ceil(data.length / 12) : 1;
-  data.forEach((d, i) => {
-    if (i % every !== 0) return;
-    const t = s("text", { x: cx(i), y: H - 8, class: "gx-chart-label", "text-anchor": "middle" });
-    t.textContent = d.label;
-    svg.append(t);
-  });
-  const wrap = document.createElement("div");
-  wrap.className = "gx-chart-plot";
-  wrap.append(svg, tip);
-  frag.append(wrap);
-  return frag;
 }

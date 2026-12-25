@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, test } from "bun:test";
 import { compileBlock, ECHO_BASE_CATALOG, mergeCatalogs, type UiCatalog } from "../src/compiler/index.ts";
 import { cpuDeadline } from "../src/quickjs/deadline.ts";
 import { createQuickJSEngine } from "../src/quickjs/index.ts";
-import { createBlockRuntime, createSourcePolicy, urlsIn, type UiBlockRuntime, type UiEngine, type UiHostHandlers, type UiNode } from "../src/runtime/index.ts";
+import { createBlockRuntime, createSourcePolicy, slotNodes, urlsIn, type UiBlockRuntime, type UiEngine, type UiHostHandlers, type UiNode } from "../src/runtime/index.ts";
 import { FIXTURES } from "./fixtures.ts";
 
 let engine: UiEngine;
@@ -273,6 +273,37 @@ describe("no ambient authority", () => {
     await h.rt.dispatch(h.nodes("Button")[0]!.id, "onPress", []);
     await tick();
     expect(h.urls).toEqual(["https://example.com/a?b=1"]);
+  });
+});
+
+describe("components inside props", () => {
+  test("elements in a prop become child nodes, in place of a reference; their handlers and state work", async () => {
+    const h = harness();
+    h.run(`function Row({ n }) { const [c, setC] = useState(n); return <Button onPress={() => setC(c + 1)}>{c}</Button> }
+<Table columns={[{ key: "a", label: "A" }]} rows={[{ a: <Row n={1} /> }, { a: "plain" }, { a: <><Text>x</Text>y</> }, { a: null }]} />`);
+    expect(h.failures).toEqual([]);
+    const table = h.nodes("Table")[0]!;
+    const cells = (table.props["rows"] as { a: unknown }[]).map((r) => slotNodes(table, r.a));
+    expect(cells.map((c) => c?.length ?? null)).toEqual([1, null, 2, null]);
+    expect(table.children).toEqual([...cells[0]!, ...cells[2]!]);
+    await h.rt.dispatch(h.nodes("Button")[0]!.id, "onPress", []);
+    await tick();
+    expect(h.text()).toContain("2");
+  });
+
+  test("a reference the block writes itself is dropped, and one from elsewhere resolves to nothing", () => {
+    const h = harness();
+    h.run(`<Stack><Text>a</Text><List items={[{ title: "t", trailing: { $nodes: ["r:Stack"] } }]} /></Stack>`);
+    const list = h.nodes("List")[0]!;
+    const trailing = (list.props["items"] as { trailing: unknown }[])[0]!.trailing;
+    expect(trailing).toEqual({});
+    expect(slotNodes(list, { $nodes: ["r:Stack"] })).toEqual([]);
+  });
+
+  test("nodes inside props count toward the node limit", () => {
+    const h = harness();
+    h.run(`<List items={Array.from({ length: 300 }, (_, i) => ({ title: "t" + i, trailing: <Badge>{i}</Badge> }))} />`);
+    expect(h.failures[0]).toContain("more than 500 nodes");
   });
 });
 

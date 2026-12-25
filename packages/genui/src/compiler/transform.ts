@@ -195,12 +195,19 @@ export function transformBlock(source: string, catalog: UiCatalog): TransformRes
   /** 要改写的节点：JSX，加上 async 函数。 */
   const rewrites: Node[] = [];
   const declared = new Set<string>();
+  /** 块里自己写的函数。和目录组件重名时用自己写的那个，同 JS 的就近规则：模型常顺手写 `function Card(…)`。 */
+  const own = new Set<string>();
   walk(program, (n, parent) => {
     if (isJsx(n)) jsxNodes.push(n);
     if (isJsx(n) || isTrackedAsync(n, parent)) rewrites.push(n);
     if (n.type === "FunctionDeclaration" || n.type === "VariableDeclarator" || n.type === "ClassDeclaration") {
       const id = n.id as Node | null;
-      if (id !== null && id.type === "Identifier") declared.add((id as unknown as { name: string }).name);
+      if (id !== null && id.type === "Identifier") {
+        const name = (id as unknown as { name: string }).name;
+        declared.add(name);
+        const init = n["init"] as Node | null | undefined;
+        if (n.type === "FunctionDeclaration" || init?.type === "ArrowFunctionExpression" || init?.type === "FunctionExpression") own.add(name);
+      }
     }
   });
   rewrites.sort((a, b) => a.start - b.start || b.end - a.end);
@@ -267,7 +274,7 @@ export function transformBlock(source: string, catalog: UiCatalog): TransformRes
       typeExpr = "null";
     } else {
       const name = (nameNode as unknown as { name: string }).name;
-      spec = catalog.components[name];
+      spec = own.has(name) ? undefined : catalog.components[name];
       if (spec !== undefined) {
         typeExpr = JSON.stringify(name);
       } else if (/^[a-z]/.test(name)) {
