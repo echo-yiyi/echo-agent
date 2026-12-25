@@ -62,7 +62,7 @@ export function observeUsage(name: string): string {
   --format <text|json>     输出格式（last / show 缺省 text；export 缺省 json）
   --body                   text 输出里带上每条记录的 body（缺省只有 name / attributes）
   --context                last / show 只看送进模型的是什么：system 由哪些段拼成（谁注册的、多大）、
-                           每次调模型的构成（system / 工具 / 历史 / 摘要 / 注入各多少 token）；
+                           每次调模型的构成（system / 工具 / 历史 / 摘要各多少 token）；
                            content 档的 run 再印出原文（system、每条消息、工具名单）
   --port <端口>            serve 监听的端口（缺省 ${OBSERVE_DEFAULT_PORT}；0 = 随机）
   --host <地址>            serve 绑定的地址（缺省 127.0.0.1；面板无鉴权，别暴露到局域网）

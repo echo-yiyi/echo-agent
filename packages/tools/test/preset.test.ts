@@ -2,7 +2,7 @@
 // 分类器本身的判据在 core 的 safety-classifier.test.ts；这里只验工具这一头交出去的东西对不对。
 
 import { expect, test } from "bun:test";
-import type { PermissionPolicy, PermissionPolicyInput } from "@echo-agent/core";
+import type { CredentialStore, PermissionPolicy, PermissionPolicyInput } from "@echo-agent/core";
 import { makeShellTools } from "../src/bash.ts";
 import { makeFsTools } from "../src/fs.ts";
 import { SHELL_CLASSIFIER_NOTES, TOOLS_SAFE_TOOLS, askOutsideSandbox, toolsEntries } from "../src/preset.ts";
@@ -33,7 +33,10 @@ test("toolsEntries：三条，顺序 echo:workspace / echo:shell / echo:web；sa
   expect(toolsEntries({ sandbox: true })[1]!.config).toEqual({ sandbox: true });
   const names = (e: (typeof plain)[number]) => (e.config as { tools: { name: string }[] }).tools.map((t) => t.name);
   expect(names(plain[0]!)).toEqual(["read_file", "write_file", "edit_file", "glob", "grep", "list_dir"]);
-  expect(names(plain[2]!)).toEqual(["web_fetch", "web_search"]);
+  // echo:web 与 echo:shell 一样自己造工具，条目只带凭据从哪来
+  expect(plain[2]!.config).toBeUndefined();
+  const credentials = {} as CredentialStore;
+  expect(toolsEntries({ credentials })[2]!.config).toEqual({ credentials });
   // 文件工具的「读过」记录跟着这一组工具走：两次调用不能共用同一组对象
   const tools = (e: (typeof plain)[number]) => (e.config as { tools: object[] }).tools;
   expect(tools(toolsEntries()[0]!)[0]).not.toBe(tools(plain[0]!)[0]);

@@ -10,8 +10,12 @@
 
 import { environmentMessage, type AgentMessage } from "../messages.ts";
 import { toolError, toolOk, type ModelTool } from "../tools/types.ts";
-import { createTasks, getTask, listTasks, removeTask, updateTask, type TaskMap } from "./harness.ts";
+import { createTasks, getTask, listTasks, removeTask, taskSnapshot, updateTask, type TaskMap } from "./harness.ts";
 import type { TaskBrief, TaskSnapshot, TaskSpec, TaskStatus } from "./types.ts";
+
+const TASK_CREATE = "TaskCreate";
+const TASK_UPDATE = "TaskUpdate";
+const TASK_LIST = "TaskList";
 
 export function makeTaskTools(tasks: TaskMap): ModelTool[] {
   return [createTool(tasks), listTool(tasks), getTool(tasks), updateTool(tasks)] as ModelTool[];
@@ -22,7 +26,7 @@ const STATUS_DESC = "pending (not started) / in_progress (being worked on) / don
 function createTool(tasks: TaskMap): ModelTool<{ tasks: TaskSpec[] }> {
   return {
     kind: "model",
-    name: "TaskCreate",
+    name: TASK_CREATE,
     label: "建任务",
     description:
       "Write the work ahead down as a task list. Create it before starting a multi-step task: the list survives context compaction and sessions, " +
@@ -72,7 +76,7 @@ function createTool(tasks: TaskMap): ModelTool<{ tasks: TaskSpec[] }> {
 function listTool(tasks: TaskMap): ModelTool<{ status?: string[]; ready?: boolean }> {
   return {
     kind: "model",
-    name: "TaskList",
+    name: TASK_LIST,
     label: "看任务清单",
     description:
       "List all tasks with their status. Blocked tasks show what they wait for; tasks that can start now are marked [ready]. " +
@@ -140,7 +144,7 @@ type UpdateParams = {
 function updateTool(tasks: TaskMap): ModelTool<UpdateParams> {
   return {
     kind: "model",
-    name: "TaskUpdate",
+    name: TASK_UPDATE,
     label: "改任务",
     description:
       "Change one task: mark it in_progress before starting, done when finished, cancelled when dropped. " +
@@ -174,24 +178,11 @@ function updateTool(tasks: TaskMap): ModelTool<UpdateParams> {
   };
 }
 
-/** 一份清单渲染成模型能读的紧凑文本。**渲染是纯函数**，与 harness 分开（最该被单独测）。 */
 /**
- * 每轮注入给模型的那一段（拍定下来的形态）。
- *
- * **模型看不见的能力不算能力**——清单一直在盘上、也一直能被工具读，但模型不主动
- * `TaskList` 就等于没有。这一段让它每轮都看得见「现在能做什么、正在做什么」。
- *
- * 三个取舍，都不是这里发明的：
- *   · **渲染什么**：`snapshot()` 的 `ready` + `active`，**不是全量清单**——
- *     已完成和被卡住的每轮重复喂进去只是噪音，要看全量模型自己 `TaskList`。
- *   · **放哪一层**：**turnInjection**，不是 system 段。清单每轮都在变，
- *     放进 system 会**每轮打掉 prompt cache**（skill 目录能进 system 是因为它只在池增删时变）。
- *   · **上限**：`ready` / `active` 各自截断，超出的只报条数——清单可以很长，
- *     而这段是每轮都在的固定开销。
- *
- * 空清单返回空串：**没有任务就一个字都不注入**，别拿「（清单是空的）」占每一轮的位置。
+ * 补进对话的那份清单：`snapshot()` 的 `ready` + `active`，不是全量——做完的和被卡住的是噪音，要看全量模型自己 `TaskList`。
+ * 两组各自截断，超出的只报条数。空清单返回空串。
  */
-export function renderTaskInjection(snapshot: TaskSnapshot, limit = 10): string {
+export function renderTaskNote(snapshot: TaskSnapshot, limit = 10): string {
   const pick = (items: readonly TaskBrief[]): { shown: readonly TaskBrief[]; rest: number } => ({
     shown: items.slice(0, limit),
     rest: Math.max(0, items.length - limit),
@@ -211,18 +202,40 @@ export function renderTaskInjection(snapshot: TaskSnapshot, limit = 10): string 
   return parts.join("\n\n");
 }
 
+/** 补清单那条消息的来源标签。 */
+const TASK_NOTE_SOURCE = "task";
+
 /**
- * 上一函数的注入形态：包成一条 `environment` 消息。**空清单给空数组**——
- * 一条空 environment 消息也是每轮的固定字节。
+ * 清单此刻要不要补一条进对话（2026-12-25）。**模型看不见的能力不算能力**，所以现行的清单总得在它看得到的对话里：
+ * 建 / 改任务的结果本来就带全量清单，平时不用补；它被压缩折掉或清掉了、`/clear` 了、或清单被工具之外的人改过，才补。
  *
- * `at` 传 0 而不是 `Date.now()`：这段每轮重算、拼在消息末尾，时间戳变
- * 等于每轮换字节，白白打掉 messages 那一截缓存。
+ * 补的是一条**进 transcript 的消息**，不是每次请求临时贴在末尾：贴在末尾的那份每次都挪位置，要自己打缓存断点的
+ * 厂商（Anthropic）上，整段对话次次按写缓存的价重付。
+ *
+ * `view` 是模型看得到的那份（压缩投影之后）。从后往前找最近一份带清单的消息，跟现状比：一致就不补。
  */
-export function taskInjections(snapshot: TaskSnapshot, limit = 10): AgentMessage[] {
-  const text = renderTaskInjection(snapshot, limit);
-  return text === "" ? [] : [environmentMessage(text, "task", undefined, 0)];
+export function taskNote(tasks: TaskMap, view: readonly AgentMessage[]): AgentMessage | null {
+  const text = renderTaskNote(taskSnapshot(tasks));
+  if (text === "") return null;
+  const full = renderList(listTasks(tasks));
+  for (let i = view.length - 1; i >= 0; i--) {
+    const m = view[i]!;
+    if (m.role === "environment" && m.source === TASK_NOTE_SOURCE) {
+      if (m.content.some((b) => b.type === "text" && b.text === text)) return null;
+      break;
+    }
+    if (m.role !== "toolResult" || m.isError) continue;
+    if (m.toolName === TASK_CREATE || m.toolName === TASK_UPDATE) {
+      if (m.content.includes(full)) return null;
+      break;
+    }
+    // 带过滤条件的 TaskList 只是一部分清单：对得上全量才算数，对不上接着往前找
+    if (m.toolName === TASK_LIST && m.content === full) return null;
+  }
+  return environmentMessage(text, TASK_NOTE_SOURCE);
 }
 
+/** 一份清单渲染成模型能读的紧凑文本。**渲染是纯函数**，与 harness 分开（最该被单独测）。 */
 export function renderList(items: readonly TaskBrief[]): string {
   if (items.length === 0) return "(the task list is empty)";
   return items

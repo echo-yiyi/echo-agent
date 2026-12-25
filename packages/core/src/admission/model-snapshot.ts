@@ -20,7 +20,8 @@ export class ModelSnapshotError extends Error {
   }
 }
 
-const THINKING_LEVELS: ReadonlySet<string> = new Set<ThinkingLevel>(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+/** 七档，从不想到想得最多。 */
+export const THINKING_LEVELS: ReadonlySet<string> = new Set<ThinkingLevel>(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 
 /** 断言 v 是 plain object，且没有 symbol key / accessor / non-enumerable 自身属性；返回它的字符串键（按定义顺序）。 */
 function plainKeys(v: unknown, path: string): { obj: Record<string, unknown>; keys: string[] } {

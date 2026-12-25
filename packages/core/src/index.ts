@@ -151,7 +151,7 @@ export type {
 export type { StorageDir } from "./storage/types.ts";
 export type { Lease, StateLock } from "./storage/lock.ts";
 export type { AgentMcpPort, McpConnectOutcome, McpServerSnapshot } from "./mcp/port.ts";
-export { PROMPT_ORDER, type AssembleContext, type PromptCarrier, type PromptSection, type PromptSource, type PromptVariable } from "./prompt/types.ts";
+export { PROMPT_ORDER, type AssembleContext, type PromptCarrier, type PromptSection, type PromptVariable } from "./prompt/types.ts";
 export { PromptVariableError } from "./prompt/assemble.ts";
 export { sectionFromMarkdown } from "./prompt/import.ts";
 export { fenceSafe, neutralizeClosingTag, truncateMarked } from "./prompt/sanitize.ts";
@@ -182,7 +182,7 @@ export type { InboxBatchAckCommitV1, InboxRecordV1 } from "./inbox/records.ts";
  * 会话的语义所有者。**值导出**（2026-09-01）：产品要在装配前挑「续哪一段」（`--continue`），
  * 得自己在状态根的 `FileDir` 上开一个实例调 `list()`——列表归 core，不让产品各自扫 meta 文件。
  */
-export { SessionService, listSessions, setSessionStatus } from "./session/service.ts";
+export { SessionService, listSessions, readSessionInfo, setSessionStatus } from "./session/service.ts";
 /**
  * 从进程外往一段会话的 inbox 投递（2026-11-16）：同一台机器上别的进程（运维后台、脚本）让常驻的 agent 做事。
  * 协议与 `agent.ingress` 同一份（`DurableIngressPort`）。

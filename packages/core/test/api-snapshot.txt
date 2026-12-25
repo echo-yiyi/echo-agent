@@ -7,7 +7,7 @@
 # 按 exports 入口分组，入口内按**声明来源模块**分组——划根入口与子路径读的就是这一层。
 
 == 入口 "." → src/index.ts ==
-符号 396（value 141 · type 238 · both 17）
+符号 396（value 142 · type 237 · both 17）
 
 -- src/admission/model-snapshot.ts (2) --
 both   ModelSnapshotError
@@ -360,12 +360,11 @@ value  fenceSafe
 value  neutralizeClosingTag
 value  truncateMarked
 
--- src/prompt/types.ts (6) --
+-- src/prompt/types.ts (5) --
 type   AssembleContext
 value  PROMPT_ORDER
 type   PromptCarrier
 type   PromptSection
-type   PromptSource
 type   PromptVariable
 
 -- src/provider/anthropic.ts (4) --
@@ -454,8 +453,9 @@ type   Schedule
 value  openSessionIngress
 type   SessionIngressOptions
 
--- src/session/service.ts (3) --
+-- src/session/service.ts (4) --
 value  listSessions
+value  readSessionInfo
 both   SessionService
 value  setSessionStatus
 
@@ -796,8 +796,8 @@ value  updateTask
 -- src/task/tools.ts (4) --
 value  makeTaskTools
 value  renderList
-value  renderTaskInjection
-value  taskInjections
+value  renderTaskNote
+value  taskNote
 
 == 入口 "./task/fs" → src/task/fs.ts ==
 符号 1（value 1 · type 0 · both 0）

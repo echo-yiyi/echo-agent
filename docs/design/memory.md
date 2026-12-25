@@ -157,7 +157,7 @@
 
 **宿主等提取收完**（2026-11-17，决策见 [宿主等记忆提取收完](../decisions/implemented/2026-11-17-memory-settle.md)）：退出补提取就是 [`Agent.settleMemory()`](../../packages/core/src/agent.ts#symbol=Agent.settleMemory) 带上那个时限；宿主也可以随时经 `AgentRuntime.settleMemory()` 调它，不给时限就等到结束。结局是 [`MemorySettleResult`](../../packages/core/src/memory/observe.ts#symbol=MemorySettleResult)：提取的四种结局与跳过原因，外加到点被中止的 `aborted`；`echo.stop()` 把补提取的结局作为 `{ memory }` 返回。`hasPendingWork` 算上在跑或排着的提取（整理不算，它推迟到下次不丢东西）。到点之后不再排任何提取，等排它的那段协程收完才返回——`stop()` 卸 builtin 时不会再有提取在跑（2026-11-18，此前到点后还会再排一次、写进卸掉的模块，见 [退出补提取到点后不再起提取](../decisions/implemented/2026-11-18-stop-extract-race.md)）。
 
-**提取从主对话分叉**（[`Agent.runExtract()`](../../packages/core/src/agent.ts#symbol=Agent.runExtract)）：system 是主循环每个 run 装配的那一份，消息最前面是主循环的那条记忆正文（冻结的那一版），菜单是 reply 收尾时主循环的菜单，接着是主循环的 working context（含最后那条回答），末尾接一条提取指令——前缀与主循环最后一次请求逐字相同，厂商的前缀缓存直接接着用。每轮注入（任务清单）不带：它们拼在消息末尾、本来不在共享前缀里。提取与 Dream 的子循环不做压缩（见 [压缩](compaction.md) §4）。菜单照原样摆，只换执行：记忆工具换成这次提取的实例（同一份 schema），其余换成同名同 schema、一点名就在修参那一步拒掉的替身——早于 preToolUse 与权限，后台复盘不会去问人。主菜单上没有记忆工具时补在末尾（前缀在工具那段断开，但照样能写）。指令按游标分两种说法：游标为 0（这场对话还没复盘过）说「从头看起」，否则说「上次复盘到对话中途，只看之后的」（[`ExtractRange.fromStart`](../../packages/core/src/memory/extract.ts#symbol=ExtractRange)）。
+**提取从主对话分叉**（[`Agent.runExtract()`](../../packages/core/src/agent.ts#symbol=Agent.runExtract)）：system 是主循环每个 run 装配的那一份，消息最前面是主循环的那条记忆正文（冻结的那一版），菜单是 reply 收尾时主循环的菜单，接着是主循环的 working context（含最后那条回答），末尾接一条提取指令——前缀与主循环最后一次请求逐字相同，厂商的前缀缓存直接接着用。任务清单不在对话里时不补（那是前台的事）。提取与 Dream 的子循环不做压缩（见 [压缩](compaction.md) §4）。菜单照原样摆，只换执行：记忆工具换成这次提取的实例（同一份 schema），其余换成同名同 schema、一点名就在修参那一步拒掉的替身——早于 preToolUse 与权限，后台复盘不会去问人。主菜单上没有记忆工具时补在末尾（前缀在工具那段断开，但照样能写）。指令按游标分两种说法：游标为 0（这场对话还没复盘过）说「从头看起」，否则说「上次复盘到对话中途，只看之后的」（[`ExtractRange.fromStart`](../../packages/core/src/memory/extract.ts#symbol=ExtractRange)）。
 
 [`defaultExtractPrompt()`](../../packages/core/src/memory/extract.ts#symbol=defaultExtractPrompt) 只说清看哪一段——上文的最后几条、从哪句用户原话开始（两样都给：provider 换算消息时会拆合，单给条数模型数不准）——连同作用域与模块说明，要求**先对照此刻存着的记忆**：上文开头那条记忆正文是冻结那一刻的版本，之后写的看不到，所以指令自带 `Stored now` 一节——**常驻模块照给全文，indexed 模块只给冻结之后变过的索引**（2026-11-17，[`memoryStoredSince()`](../../packages/core/src/memory/harness.ts#symbol=memoryStoredSince)，与前台记忆段同一种呈现；对照的是 [`MemoryFreeze`](../../packages/core/src/memory/harness.ts#symbol=MemoryFreeze) 里冻结那一刻的版本，不是变化通知的基线），没变过的索引在上文那条正文里、不重发。常驻照给是因为快满时要整份重写、全文得紧挨着指令（真模型上常驻也只给变化时被重写得更短、丢了内容）。这次装配里没有那条正文（没挂记忆段）就给全部（[`memoryManifest()`](../../packages/core/src/memory/harness.ts#symbol=memoryManifest)）。产品自己写指令时看 `ExtractPromptInput.indexesChangedOnly` 分辨这两种。决策见 [提取范围与只省没变过的索引](../decisions/implemented/2026-11-17-extract-range-and-stored-changes.md)、只在要改某个文件之前 `view`、避免重复、只保留以后有用的事实，允许什么都不写；并说明 INDEX.md 由系统重建。上限来自 [`DEFAULT_EXTRACT_MAX_TURNS`](../../packages/core/src/memory/extract.ts#symbol=DEFAULT_EXTRACT_MAX_TURNS)。提取用排它那次 run 的模型，**不另配便宜档**（2026-11-18，决策见 [提取沿用主循环的模型](../decisions/implemented/2026-11-18-extraction-on-main-model.md)）；轮数上限也不等于费用或墙钟时间的硬上界。
 
@@ -186,7 +186,7 @@
 
 [`Agent.runDreamPass()`](../../packages/core/src/agent.ts#symbol=Agent.runDreamPass) 仅在子循环 outcome 为 completed 且未 abort 时调用 [`markDreamed()`](../../packages/core/src/memory/harness.ts#symbol=markDreamed)，记录时间、清除标记及计数。失败不记成功，标记等过期再允许重来；**轮数用完例外**（2026-11-03）：已提交的改动是真的，按「做了一部分」记（[`markDreamPartial()`](../../packages/core/src/memory/harness.ts#symbol=markDreamPartial)：放锁、记时间、计数不清，报 `dream_partial`），下次按正常间隔接着做——当失败记的话，层大到一次做不完时锁每小时过期一次、门还满着，就每小时整套重跑。单层错误报诊断后继续其他层。completed 仅说明循环完成，不说明记忆质量变好。
 
-Dream 与提取都不带父的每轮注入（任务清单；Dream 是 2026-11-03 起）；Dream 的迭代预算沿用父配置。
+Dream 与提取都不补父的任务清单；Dream 的迭代预算沿用父配置。
 
 ## 7. 并发、收摊与可观测性
 
@@ -217,7 +217,7 @@ Dream 与提取都不带父的每轮注入（任务清单；Dream 是 2026-11-03
 [提取决策](../decisions/implemented/2026-09-07-memory-extraction.md)中的以下目标与当前实现（第 5 节）不同：
 
 - **重叠保护**：决策按本 reply 是否出现 `memory.mutation.committed` 事实判断；实现看的是前台那把 memory 工具的非 view 调用是否成功，别名工具的写入不算。
-- **输入**：决策给「这次 reply 实际送给模型的那份」；实现给 reply 收尾时的 working context（经同一份循环配置的 transform 投影），外加最后那条回答，但不带每轮注入。
+- **输入**：决策给「这次 reply 实际送给模型的那份」；实现给 reply 收尾时的 working context（经同一份循环配置的 transform 投影），外加最后那条回答。
 
 ## 9. 验证范围与人工责任
 

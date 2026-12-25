@@ -191,12 +191,11 @@ export interface AgentLoopConfig {
     ctx: PrepareNextTurnContext,
   ) => AgentLoopTurnUpdate | undefined | Promise<AgentLoopTurnUpdate | undefined>;
   /**
-   * 每个 attempt 注入:run 中途会变、但**不属于对话事实**的内容(任务清单)。
-   * 每次重算,拼在 working 副本**末尾**——前缀(真实对话)字节不动,不破缓存;不进 transcript。
-   * 与 getTools 同构:工具每轮重取,注入每次重算。契约:绝不抛;没有返回 []。
-   * `visibleTools` 是本轮冻结的、模型菜单上的工具名——注入里的工具门控只许读它，不读活池。
+   * 该在模型看得到的对话里、此刻却不在的材料（任务清单）：每轮开头问一次，返回的消息**追加进 transcript**。
+   * 只追加、不临时贴在末尾：前缀字节不动，下一次请求接着用同一份缓存。契约：绝不抛；没有返回 []。
+   * `visibleTools` 是本轮模型菜单上的工具名——工具门控只许读它，不读活池。`view()` 是压缩投影之后的对话。
    */
-  getTurnInjections?: (visibleTools: ReadonlySet<string>) => Promise<AgentMessage[]> | AgentMessage[];
+  missingNotes?: (visibleTools: ReadonlySet<string>, view: () => readonly AgentMessage[]) => readonly AgentMessage[];
   /**
    * RunIntakeGate 的循环侧：turn / run 的开关门与 drain。Agent 实现；drain 出来的消息已过 userPromptSubmit 准入。
    * 不给 = 这条 run 不吃 steer / followUp（Dream）。

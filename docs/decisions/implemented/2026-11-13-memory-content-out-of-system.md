@@ -77,6 +77,6 @@
 - 提取带着它：[提取前缀](../../../packages/core/test/memory-extract.test.ts#test=提取请求的前缀与前台最后一次请求逐字相同同一份-system同一份工具菜单消息是它的延续厂商前缀缓存接得上)
 - fork 带、fresh 不带：[子 agent](../../../packages/core/test/memory.test.ts#test=fork-的子-agent-带着父的记忆正文那条消息前缀与父逐字相同fresh-的-system-是模型给的不带记忆正文)
 - 估算把它算进去：[measureContext](../../../packages/core/test/compaction.test.ts#test=measurecontext有-usage-基准-基准-基准之后的字符估没有-system-prompt-消息-整个视图的字符估校准比只乘字符估的部分)
-- 观测的构成里有这一块：[重建](../../../packages/core/test/observability-context.test.ts#test=重建messages-载体的-prompt-段排最前记-prompt压缩折掉的段记-summary清掉的旧结果记-clearedplaceholder注入按来源token-与压缩同一个估算器)
+- 观测的构成里有这一块：[重建](../../../packages/core/test/observability-context.test.ts#test=重建messages-载体的-prompt-段排最前记-prompt压缩折掉的段记-summary清掉的旧结果记-clearedplaceholdertoken-与压缩同一个估算器)
 
 压缩、提取、fork 三条在落地时做过反证：去掉对应那一处接线，这三条各自变红。

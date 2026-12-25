@@ -67,8 +67,8 @@
 ### 2.4 attempt
 
 - **开**：`attempt_start`。
-- **内容**：压缩投影 → attempt 注入 → `transformContext` → `contextBeforeBuild`（block 则结果 `blocked`，不调模型）→ `convertToLlm` → 取 key → `streamFn` → 消费流（`message_start / message_update`）→ 定稿入 transcript（`message_end`、`usage`）。
-- **每个 attempt 完整重建。** 同一 turn 内重试时，`getTurnInjections`、`transformContext`、`contextBeforeBuild`、`convertToLlm`、`getApiKey` **每个 attempt 各调一次**。这是有意的：两次 attempt 之间上下文可能已被应急压缩改过，短命 key 可能已过期。代价是这些回调的契约要补一句「同一 turn 内可能被多次调用，有副作用的实现自己去重」。方言层不再执行重试（`packages/core/src/provider/dialect.ts` 只保留 `RetryPolicy` 的定义与缺省值 `DEFAULT_RETRY_POLICY`，供 loop 与压缩摘要器读）。
+- **内容**：压缩投影 → `transformContext` → `contextBeforeBuild`（block 则结果 `blocked`，不调模型）→ `convertToLlm` → 取 key → `streamFn` → 消费流（`message_start / message_update`）→ 定稿入 transcript（`message_end`、`usage`）。
+- **每个 attempt 完整重建。** 同一 turn 内重试时，`transformContext`、`contextBeforeBuild`、`convertToLlm`、`getApiKey` **每个 attempt 各调一次**。这是有意的：两次 attempt 之间上下文可能已被应急压缩改过，短命 key 可能已过期。代价是这些回调的契约要补一句「同一 turn 内可能被多次调用，有副作用的实现自己去重」。方言层不再执行重试（`packages/core/src/provider/dialect.ts` 只保留 `RetryPolicy` 的定义与缺省值 `DEFAULT_RETRY_POLICY`，供 loop 与压缩摘要器读）。
 - **等模型时与中止信号赛跑**（2026-11-18，[决策](../decisions/implemented/2026-11-18-stop-extract-race.md)）：等 `streamFn` 拿到流、等流的每一块都与 run 的 signal 赛跑。provider 不理会中止时不再等它：已经流出来的半截合成一条 aborted 定稿照常入账（与 provider 自己报 aborted 时同一个 `finalizeError`）。收摊等记忆通道停下、等前台 run 收尾，都因此不依赖 provider 配合。
 - **关**：`attempt_end{result}`。定稿的 `stopReason` 决定 `result.kind`：`end_turn / tool_use / max_tokens` → `landed`；`error` → `failed`；`aborted` → `aborted`。
 
@@ -222,7 +222,7 @@ agent_end{completed}
 
 - start / end 成对不表示各层非空：消费者必须处理零 turn 的 reply 与零 attempt 的 turn。
 - agent_end 只封口 run 事件流；调用方要等 prompt/continue 返回，或观察状态变化，再判断能否发起新工作。
-- attempt 回调可能在同一 turn 内多次执行，带副作用的 transform、取 key 或注入函数必须自行处理重复调用。
+- attempt 回调可能在同一 turn 内多次执行，带副作用的 transform、取 key 函数必须自行处理重复调用。
 - 主循环的迭代上限不等同于墙钟超时，工具和 provider 还需遵守 signal。
 - 存入 transcript 的失败与中止响应（`stopReason` 为 `error` / `aborted`）不参与后续模型上下文；离线分析账本时应读取 stopReason。
 

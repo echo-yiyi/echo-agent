@@ -177,6 +177,7 @@ export async function runTurn(deps: RunDeps, replyId: string, n: number, cause: 
         await emit({ type: "message_end", message: msg });
         toolResults.push(msg as ToolResultMessage);
       };
+      if (skipCauseOf(deps, steered) === null) announceCalls(uses, workset.tools, config, turnId);
       for (let i = 0; i < uses.length; ) {
         // 还没启动的不再启动：run 停了 / 被中断（signal），或用户插话改了方向（steered）。
         // **当场入账一条「没执行」的结果**（2026-11-05；此前留空、送模前由投影补）：系统决定不跑它，这件事本身就发生了
@@ -283,14 +284,9 @@ async function callModel(deps: RunDeps, turnId: string, attempt: number, workset
 
   /* ① AgentMessage 层变换。messages 载体的 prompt 段（`AgentContext.promptMessages`，本 run 装好的那份）在最前，
      接着按压缩状态投影 transcript（段 → 摘要、旧工具结果 → 占位；transcript 本身不动），
-     再拼每轮注入（任务清单，末尾、不进 transcript），
-     再过 transformContext 与 contextBeforeBuild——上层能看到注入后的全貌，有最终话语权。
-     注入的**工具门控读本轮冻结的工具集**（与模型菜单同一份快照）：turn_start 里才注册的工具，
-     菜单里没有，注入也不许提——否则末尾一段清单要模型用一个它这轮点不到的工具。 */
-  const visibleTools: ReadonlySet<string> = new Set(tools.map((t) => t.name));
-  const injections = (await config.getTurnInjections?.(visibleTools)) ?? [];
+     再过 transformContext 与 contextBeforeBuild——上层看到的是全貌，有最终话语权。
+     末尾不临时贴任何东西：贴的那份每次挪位置，会让整段对话的缓存作废。 */
   let working: AgentMessage[] = [...context.promptMessages, ...buildWorkingMessages(context.messages, context.compaction)];
-  if (injections.length > 0) working.push(...injections);
   const hookMarks: { transformContext?: "kept" | "replaced"; contextBeforeBuild?: "kept" | "patched" } = {};
   if (config.transformContext !== undefined) {
     const before = working;
@@ -317,7 +313,7 @@ async function callModel(deps: RunDeps, turnId: string, attempt: number, workset
   }
 
   /* ①b 观测：这次送进去的上下文（`context.built`）。主线程只交编号与第一次见到的对象（`ContextMirror`），
-     构成与 token 在观测线程里算——视图没被 hook 改过就交「prompt 消息 + transcript + 压缩状态 + 注入」，那边用同一个投影函数重建 */
+     构成与 token 在观测线程里算——视图没被 hook 改过就交「prompt 消息 + transcript + 压缩状态」，那边用同一个投影函数重建 */
   const mirror = deps.observe?.mirror;
   if (mirror !== undefined) {
     const replaced = hookMarks.transformContext === "replaced" || hookMarks.contextBeforeBuild === "patched";
@@ -329,7 +325,6 @@ async function callModel(deps: RunDeps, turnId: string, attempt: number, workset
           promptMessages: context.promptMessages,
           transcript: context.messages,
           compaction: context.compaction,
-          injections,
           ...(replaced ? { final: working } : {}),
           tools,
         }),
@@ -469,6 +464,25 @@ function takeBatch(uses: readonly ToolUseBlock[], from: number, tools: readonly 
   let end = from + 1;
   while (end < uses.length && concurrent(uses[end])) end += 1;
   return uses.slice(from, end);
+}
+
+/**
+ * 把这条消息里能跑的调用预告给授权 stage（`PermissionStage.announce`）。参数按修参之后的样子给；找不到的工具、
+ * 参数不合法的不报——它们轮到时自己会拿到错误结果。
+ */
+function announceCalls(uses: readonly ToolUseBlock[], tools: readonly AgentTool[], config: AgentLoopConfig, turnId: string): void {
+  if (uses.length < 2 || config.permission.announce === undefined) return;
+  config.permission.announce(
+    uses.flatMap((use) => {
+      const tool = tools.find((t) => t.name === use.name);
+      if (tool === undefined || !isModelVisible(tool)) return [];
+      try {
+        return [{ runId: config.runId, turnId, toolCallId: use.id, toolName: use.name, params: deepFreezePlain(prepare(tool, use.input)) }];
+      } catch {
+        return [];
+      }
+    }),
+  );
 }
 
 /** 批内的授权闸：进闸的段一次只跑一个。 */

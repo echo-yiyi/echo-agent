@@ -16,12 +16,28 @@ import { AgentBackgroundService, AgentPrompt, AgentTools, defineExtension, defin
 import { detectShellEnvironment, makeShellTools } from "./bash.ts";
 import { shellToolsSection } from "./prompt.ts";
 import { DIRECT_BACKEND, detectSandbox } from "./sandbox.ts";
+import { configuredWebTools, type WebDeps } from "./web.ts";
 
 /** 工作区读写与搜索：`read_file` / `write_file` / `edit_file` / `glob` / `grep` / `list_dir`。 */
 export const ECHO_WORKSPACE = defineToolPack("echo:workspace");
 
-/** 取网页与搜索：`web_fetch` / `web_search`（延迟工具）。纯函数造的工具，config 进来即可。 */
-export const ECHO_WEB = defineToolPack("echo:web");
+/** `echo:web` 的配置：搜索 key 的第二来源等（`WebDeps`）。不给 = 只认环境变量。 */
+export type WebConfig = WebDeps | undefined;
+
+/**
+ * 取网页与搜索：`web_fetch`，配了搜索 key 时再加 `web_search`。工具自己造、不经 config 进来：
+ * 有没有 key 要读凭据才知道，读凭据是异步的，只有挂载这一步能等。
+ */
+export const ECHO_WEB = defineExtension<WebConfig>({
+  name: "echo:web",
+  hostAbiVersion: 1,
+  inject: { tools: { service: AgentTools, required: true } },
+  async apply(ctx, config) {
+    const registry = ctx.get(AgentTools);
+    const tools = await configuredWebTools(config);
+    await ctx.effect({ boundary: "turn", start: () => registerAll(tools.map((tool) => () => registry.register(tool))) });
+  },
+});
 
 /**
  * 受权限管控的命令执行：`bash`。

@@ -146,7 +146,7 @@ export const RECORD_TERMS: Readonly<Record<string, Term>> = {
   "agent.state": { zh: "整体状态", en: "agent.state", tone: "neutral", hint: "run 开头拍的状态快照：装备、上下文、工作目录、各能力计数；与 run.closed 里的结尾状态同形" },
   "permission.wait": { zh: "等待审批", en: "permission.wait", tone: "neutral", hint: "从发起审批到人给出裁决的时长；策略直接裁决没有这一段" },
   "context.compact.failed": { zh: "压缩失败", en: "context.compact.failed", tone: "caution", hint: "某个压缩阶段抛错被跳过，或整条流水线没有一段改动上下文" },
-  "context.built": { zh: "送模上下文", en: "context.built", tone: "info", hint: "这次调模型送进去的构成：system、历史、摘要、清掉的占位、注入、工具菜单各多大（与压缩同一把尺子估 token）" },
+  "context.built": { zh: "送模上下文", en: "context.built", tone: "info", hint: "这次调模型送进去的构成：system、历史、摘要、清掉的占位、重新附上的 skill 正文、工具菜单各多大（与压缩同一把尺子估 token）" },
   "prompt.assembled": { zh: "prompt 组装", en: "prompt.assembled", tone: "info", hint: "这个 run 的 prompt 由哪些段拼成：每段放在 system 还是消息里、谁注册的、渲染成没成、多少字" },
   "agent.queue.updated": { zh: "队列变化", en: "agent.queue.updated", tone: "neutral", hint: "steering / followUp / inbox 队列长度" },
   "agent.input.accepted": { zh: "收下输入", en: "agent.input.accepted", tone: "neutral", hint: "跑的中途收下一条 steer / followUp；它引出的那一轮的 turn.execute 里 inputs 有同一个 inputId" },

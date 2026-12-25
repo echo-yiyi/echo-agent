@@ -21,8 +21,7 @@
 | transcript | 按入账顺序排列的 `AgentMessage[]`，是 Agent 对会话事实的运行时视图 | 是 | 否 |
 | session ledger | 盘上的 message / compaction / error entries | 是 | 否 |
 | system prompt | 一个 run 装配出的固定前缀 | 否，装备与来源数据另行持久化 | 是 |
-| attempt injection | 当前模型调用临时追加的 instruction-like 消息；同一 turn 重试会重算 | 否 | 是 |
-| working context | transcript 快照、injection 和 hook/transform 处理后的 `AgentMessage[]` | 否 | 否 |
+| working context | transcript 投影和 hook/transform 处理后的 `AgentMessage[]` | 否 | 否 |
 | provider context | `systemPrompt + ProviderMessage[] + ToolSchema[]` | 否 | 是 |
 | projection | `AgentMessage[] → ProviderMessage[]` 的单向转换 | 否 | 产物送模型 |
 | compaction | 作用在 transcript 上的视图状态（哪些段被摘要 / 省略、旧工具结果清到哪），送模前投影；transcript 本身不动 | 状态持久化（session 的 compaction entry） | 投影后的上下文送模型 |
@@ -42,8 +41,7 @@ flowchart TD
     P["PromptSection sources"] --> Q["每 run 组装 system prompt"]
     Q --> R["AgentContext.systemPrompt"]
     F --> CV["按 compaction 状态投影"]
-    CV --> G["每 attempt 追加 injections"]
-    G --> H["transformContext"]
+    CV --> H["transformContext"]
     H --> I["contextBeforeBuild hook"]
     I --> J["convertToLlm"]
     J --> K["ProviderMessage[]"]
@@ -60,10 +58,10 @@ flowchart TD
 
 这条流水线里有两个正交通道：
 
-- **prompt 通道**决定模型此刻看见什么：system、injections、transform、hook、projection、tools。
+- **prompt 通道**决定模型此刻看见什么：system、开头的 prompt 消息、transform、hook、projection、tools。
 - **ledger 通道**决定什么成为会话事实：`message_end`、compaction entry、error entry。
 
-一项数据可以只走其中一条。任务清单 injection 只走 prompt 通道；工具 metadata 只走 ledger 通道；普通 user / assistant 消息先入账，再由 projection 进入 prompt 通道。两条通道当前仍共享部分消息对象，所有权限制见 §4。
+一项数据可以只走其中一条。开头的 prompt 消息（项目指令、skill 目录、记忆正文）只走 prompt 通道；工具 metadata 只走 ledger 通道；普通 user / assistant 消息先入账，再由 projection 进入 prompt 通道。两条通道当前仍共享部分消息对象，所有权限制见 §4。
 
 ## 2. 消息账本
 
@@ -102,9 +100,9 @@ prompt 的内容、所有权、排序、变量、信任、失败与预算只有�
 
 - system sections 在主 Agent 的 run 开始前装配成 `AgentContext.systemPrompt`；该快照不进入 transcript。
 - `carrier` 为 `messages` 的 sections（项目指令、skill 目录、记忆正文）与 system 同时装好，一段一条消息放进 `AgentContext.promptMessages`；每个 attempt 构建 working context 时排在压缩视图之前，不发 `message_end`，不进入 transcript 或 session，压缩不动它。
-- 动态 injection 在每个 attempt 构建 working context 时追加到压缩视图末尾，不发 `message_end`，因此不进入 transcript 或 session；工具门控读取本 turn 冻结的菜单。
+- 运行中会变的材料（任务清单）不在末尾临时贴：不在模型看得到的对话里了，才在 turn 开头追加一条进 transcript（[Prompt 设计](prompt.md) §6，[决策](../decisions/implemented/2026-12-25-mechanism-review-fixes.md)）。
 
-随后这些消息、transcript 视图与 injection 一起经过 `transformContext → contextBeforeBuild → convertToLlm`。工具 schema 由同一 turn 的工作集单独投影，不从 prompt module 生成。接线见 [`Agent.createContextSnapshot()`](../../packages/core/src/agent.ts#symbol=Agent.createContextSnapshot) 与 [`runAttempt()`](../../packages/core/src/loop/run-turn.ts#symbol=runAttempt)。
+随后这些消息与 transcript 视图一起经过 `transformContext → contextBeforeBuild → convertToLlm`。工具 schema 由同一 turn 的工作集单独投影，不从 prompt module 生成。接线见 [`Agent.createContextSnapshot()`](../../packages/core/src/agent.ts#symbol=Agent.createContextSnapshot) 与 [`runAttempt()`](../../packages/core/src/loop/run-turn.ts#symbol=runAttempt)。
 
 ## 4. Working context 与对象所有权
 
@@ -165,7 +163,7 @@ contextBeforeBuild 支持 continue / block / patch，见 [INTERCEPTABLE](../../p
 
 ## 8. 失败语义
 
-prompt section、变量与 injection 的失败语义归 [Prompt 设计](prompt.md) §8。transform 和 converter 的调用异常当前导致 internal error，不使用自动回退；实现者须自行返回安全结果，不能依赖外层替换为原输入。
+prompt section 与变量的失败语义归 [Prompt 设计](prompt.md) §8。transform 和 converter 的调用异常当前导致 internal error，不使用自动回退；实现者须自行返回安全结果，不能依赖外层替换为原输入。
 
 | 失败点 | 当前行为 | 注释或接口暗示 |
 | --- | --- | --- |

@@ -334,6 +334,10 @@
       "bilingual": false
     },
     {
+      "path": "docs/decisions/implemented/2026-12-25-mechanism-review-fixes.md",
+      "bilingual": false
+    },
+    {
       "path": "docs/decisions/implemented/2026-11-02-large-tool-results-and-images.md",
       "bilingual": false
     },
