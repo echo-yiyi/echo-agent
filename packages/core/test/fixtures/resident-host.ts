@@ -30,7 +30,7 @@ import type { MemoryDir } from "../../src/memory/types.ts";
 import { InboxStore } from "../../src/inbox/store.ts";
 import { FileDir } from "../../src/storage/file-dir.ts";
 import type { Model, Provider } from "../../src/provider/types.ts";
-import type { Context, ContentBlock } from "../../src/messages.ts";
+import type { Context } from "../../src/messages.ts";
 import type { ProviderEvent } from "../../src/events.ts";
 
 /** 模型每次看见的东西——第 9 条要验的就是它。 */
