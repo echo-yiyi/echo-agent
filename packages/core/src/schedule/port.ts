@@ -9,7 +9,7 @@ import type { Schedule } from "./types.ts";
 /** 这次调用是哪段会话发起的。 */
 export type ScheduleCall = Readonly<{
   sessionId: string;
-  /** 用户中止这一轮、或等了 30 秒还没回话时触发（2026-12-25）。之后工具不再等，实现方据此停掉在途的请求。 */
+  /** 用户中止这一轮时触发。中止之后工具不再等，实现方据此停掉在途的请求。 */
   signal?: AbortSignal;
 }>;
 
@@ -38,7 +38,8 @@ export type ScheduleListing = Readonly<{
  *   4. 投完让那段会话跑起来（core 不起进程）。
  *   5. `update` / `list` / `cancel` 只碰这个 `sessionId` 的任务；改完只按新的那条安排触发，取消之后不再安排。
  *
- * 不要求恰好一次、准点到秒，也不用把触发结果告诉 core。每段会话的条数上限由实现方自己定；请求超时也由它定，core 最多等 30 秒。
+ * 不要求恰好一次、准点到秒，也不用把触发结果告诉 core。每段会话的条数上限与请求超时由实现方自己定。
+ * core 不设时限（2026-12-25 拍板）：四个方法一直不回话，这一轮就一直等到用户中止，没人盯着的会话会卡在这里。
  */
 export interface AgentSchedulePort {
   /** resolve = 已持久登记、到点会触发。建不了就 reject：错误文字原样进模型上下文，别带凭据或内部地址。 */

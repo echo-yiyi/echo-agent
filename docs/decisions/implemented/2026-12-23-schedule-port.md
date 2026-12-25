@@ -1,6 +1,6 @@
 # 定时任务开一个端口：使用方可以接任何分布式调度系统
 
-> 状态:implemented · 提出 2026-12-23（有使用者要求部署时能接分布式 schedule）· 方向拍板 2026-12-23（用户：「把规则和工具存储剥离」「目标就是可配置，使用方可以接任何的分布式 schedule，只要满足，提供工具入口就行」「我要的就是接任何分布式系统」）· 接口形状、外部五条规则与条数上限归实现方，2026-12-23 用户同意并让开始实现 · 实现 2026-12-23 · 2026-12-24 加第四个方法 `update`（[记录](2026-12-24-schedule-update.md)，下文已按四个方法改写）· 2026-12-25 产品可给时区与附加参数、core 最多等外部 30 秒（[记录](2026-12-25-schedule-extras.md)）· 落地 `packages/core/src/schedule/port.ts` / `backend.ts` / `delivery.ts`、`packages/core/src/session/ingress.ts`
+> 状态:implemented · 提出 2026-12-23（有使用者要求部署时能接分布式 schedule）· 方向拍板 2026-12-23（用户：「把规则和工具存储剥离」「目标就是可配置，使用方可以接任何的分布式 schedule，只要满足，提供工具入口就行」「我要的就是接任何分布式系统」）· 接口形状、外部五条规则与条数上限归实现方，2026-12-23 用户同意并让开始实现 · 实现 2026-12-23 · 2026-12-24 加第四个方法 `update`（[记录](2026-12-24-schedule-update.md)，下文已按四个方法改写）· 2026-12-25 产品可给时区与附加参数（[记录](2026-12-25-schedule-extras.md)）· 落地 `packages/core/src/schedule/port.ts` / `backend.ts` / `delivery.ts`、`packages/core/src/session/ingress.ts`
 
 **给谁看**：要把 agent 的定时任务接到自己调度系统上的部署方，和实现这个端口的 agent。假设已知 [会话](../../design/sessions.md) 的 inbox 与 lease，以及 [会话投递口](2026-11-16-session-ingress.md)。
 
@@ -97,7 +97,7 @@ interface AgentSchedulePort {
 4. **投完让会话跑起来。** 先投递、再启动。会话已经在跑时启动会失败、提示锁被占，这不算错；隔几秒再试一次，防止占着锁的那个刚好在退出。
 5. **按会话隔离，改和取消要生效。** `update`、`list` 和 `cancel` 只碰这个 `sessionId` 的任务；`update` 返回 true 之后只按新的那条安排触发，`cancel` 返回 true 之后不再安排新的触发，已经在路上的那一次可以到。
 
-错误文字会原样进模型上下文，不要带凭据或内部地址。请求超时由实现方自己设，core 最多等 30 秒（2026-12-25，[记录](2026-12-25-schedule-extras.md)）；到点或用户中止这一轮时工具不再等，会告诉模型结果不明、去 `schedule_list` 看。
+错误文字会原样进模型上下文，不要带凭据或内部地址。请求超时由实现方自己设；用户中止这一轮时工具不再等，会告诉模型结果不明、去 `schedule_list` 看。
 
 不要求：
 

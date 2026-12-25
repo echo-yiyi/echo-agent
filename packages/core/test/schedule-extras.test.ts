@@ -1,14 +1,14 @@
-// 定时任务的五处补充（2026-12-25，docs/decisions/implemented/2026-12-25-schedule-extras.md）：
-// 「多久以后」、列表带现在几点、产品给时区、产品加参数、外部调度系统不回话的时限。
+// 定时任务的四处补充（2026-12-25，docs/decisions/implemented/2026-12-25-schedule-extras.md）：
+// 「多久以后」、列表带现在几点、产品给时区、产品加参数。
 
-import { afterEach, describe, expect, jest, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createEcho, type CreateEchoOptions, type Echo } from "../src/create-echo.ts";
 import { createProviderStreams } from "../src/provider/dialect.ts";
 import { createProvider } from "../src/provider/models.ts";
-import { externalSchedule, inProcessSchedule, SCHEDULE_PORT_TIMEOUT_MS } from "../src/schedule/backend.ts";
+import { externalSchedule, inProcessSchedule } from "../src/schedule/backend.ts";
 import { FakeClock, systemClock } from "../src/schedule/clock.ts";
 import { scheduleDelivery } from "../src/schedule/delivery.ts";
 import type { ScheduleFields } from "../src/schedule/fields.ts";
@@ -54,7 +54,6 @@ const propsOf = (tools: readonly ModelTool[], name: string) => tools.find((t) =>
 const temps: string[] = [];
 const running: Echo[] = [];
 afterEach(async () => {
-  jest.useRealTimers();
   for (const echo of running.splice(0)) await echo.stop().catch(() => {});
   for (const dir of temps.splice(0)) await rm(dir, { recursive: true, force: true });
 });
@@ -225,55 +224,5 @@ describe("产品加的参数", () => {
     await echo.start();
     await echo.agent.prompt("每天九点提醒妈妈");
     expect(got[0]![0]).toMatchObject({ kind: "cron", timeZone: "Asia/Shanghai", extra: { assignee: "妈妈" } });
-  });
-});
-
-/* ─────────────── 外部不回话 ─────────────── */
-
-describe("外部调度系统的时限", () => {
-  const never = (): Promise<never> => new Promise(() => {});
-
-  test("到点就不等了：工具报错并说清结果不明，端口的 signal 同时触发；四个方法都管", async () => {
-    const signals: AbortSignal[] = [];
-    const hang = (c: ScheduleCall): Promise<never> => (signals.push(c.signal!), never());
-    const port: AgentSchedulePort = { create: (_s, c) => hang(c), update: (_s, c) => hang(c), list: (c) => hang(c), cancel: (_id, c) => hang(c) };
-    const run = runner(makeScheduleTools(externalSchedule(port, { sessionId: () => "s", probe: { clock: systemClock }, timeoutMs: 1000 })));
-    const started = Date.now();
-    const [create, update, list, cancel] = await Promise.all([run("create", { prompt: "p", in_seconds: 60 }), run("update", { id: "x", prompt: "q" }), run("list"), run("cancel", { id: "x" })]);
-    expect(Date.now() - started).toBeLessThan(5_000);
-    expect(create).toMatchObject({ isError: true, text: "The scheduler did not answer within 1 seconds; the schedule may still have been created, check schedule_list" });
-    expect(update.text).toBe("The scheduler did not answer within 1 seconds"); // 卡在先列出旧的那一步：什么都还没改
-    expect(list).toMatchObject({ isError: true, text: "The scheduler did not answer within 1 seconds" });
-    expect(cancel.text).toContain("may already be gone");
-    expect(signals.map((s) => s.aborted)).toEqual([true, true, true, true]);
-  });
-
-  test("按时回话的不受影响：signal 之后也不会再响，不留定时器", async () => {
-    let signal: AbortSignal | undefined;
-    const port: AgentSchedulePort = { create: async (_s, c) => void (signal = c.signal), update: async () => true, list: async () => [], cancel: async () => true };
-    const run = runner(makeScheduleTools(externalSchedule(port, { sessionId: () => "s", probe: { clock: systemClock }, timeoutMs: 30 })));
-    expect((await run("create", { prompt: "p", in_seconds: 60 })).isError).toBe(false);
-    await new Promise((r) => setTimeout(r, 80));
-    expect(signal!.aborted).toBe(false);
-  });
-
-  test("装进 agent 里：外部一直不回话，这一轮 30 秒后自己往下走，不用人来中止", async () => {
-    let asked: () => void = () => {};
-    const reached = new Promise<void>((r) => (asked = r));
-    const port: AgentSchedulePort = { create: () => (asked(), never()), update: async () => true, list: async () => [], cancel: async () => true };
-    const echo = await open([toolTurn("a", "tool_search", { names: ["schedule_create"] }), toolTurn("b", "schedule_create", { prompt: "p", in_seconds: 60 }), textTurn("没建成，稍后再试")], { agent: { schedule: port } });
-    await echo.start();
-    jest.useFakeTimers();
-    const run = echo.agent.prompt("提醒我");
-    await reached;
-    expect(SCHEDULE_PORT_TIMEOUT_MS).toBe(30_000);
-    jest.advanceTimersByTime(SCHEDULE_PORT_TIMEOUT_MS - 1);
-    await Promise.resolve();
-    expect(echo.agent.state.status).not.toBe("idle");
-    jest.advanceTimersByTime(1);
-    jest.useRealTimers();
-    expect((await run).outcome.kind).toBe("completed");
-    const result = echo.agent.state.messages.find((m) => m.role === "toolResult" && m.toolName === "schedule_create")!;
-    expect(textOf(result)).toContain("did not answer within 30 seconds");
   });
 });

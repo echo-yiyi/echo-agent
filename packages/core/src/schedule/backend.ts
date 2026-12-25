@@ -36,61 +36,42 @@ export function inProcessSchedule(ctx: AgentSchedule): ScheduleBackend {
   };
 }
 
-/**
- * 外部调度系统回一次话最多等多久（2026-12-25）。没有它的话，对方不回话这一轮就一直挂着，没人盯着的会话（群聊、`--serve`）
- * 会卡死在这里、后面的消息也处理不了。实现方自己有更短的超时就按它的来。
- */
-export const SCHEDULE_PORT_TIMEOUT_MS = 30_000;
-
-/**
- * 使用方接进来的调度系统。会话 id 取 agent 自己的（子 agent 建的也归这段会话）。
- * `timeoutMs` 只给测试；产品用缺省的那个。
- */
-export function externalSchedule(port: AgentSchedulePort, deps: { sessionId: () => string | null; probe: ScheduleProbe; timeoutMs?: number }): ScheduleBackend {
+/** 使用方接进来的调度系统。会话 id 取 agent 自己的（子 agent 建的也归这段会话）。 */
+export function externalSchedule(port: AgentSchedulePort, deps: { sessionId: () => string | null; probe: ScheduleProbe }): ScheduleBackend {
   const { probe } = deps;
-  const timeoutMs = deps.timeoutMs ?? SCHEDULE_PORT_TIMEOUT_MS;
-  /** 问一次外部：用户中止或到点就不等了，实现方从同一个 `signal` 得知。`after` 接在「为什么不等了」后面。 */
-  const ask = async <T>(call: ScheduleToolCall, after: string, run: (c: ScheduleCall) => Promise<T>): Promise<T> => {
+  const callOf = (call: ScheduleToolCall): ScheduleCall => {
     const sessionId = deps.sessionId();
     if (sessionId === null) throw new Error("Schedules need a session, and this agent has none");
-    const late = new AbortController();
-    const signal = call.signal === undefined ? late.signal : AbortSignal.any([call.signal, late.signal]);
-    const timer = setTimeout(() => late.abort(), timeoutMs);
-    try {
-      return await orAborted(run({ sessionId, signal }), signal, () =>
-        late.signal.aborted ? `The scheduler did not answer within ${Math.round(timeoutMs / 1000)} seconds${after}` : `Cancelled before the scheduler answered${after}`,
-      );
-    } finally {
-      clearTimeout(timer);
-    }
+    return { sessionId, ...(call.signal === undefined ? {} : { signal: call.signal }) };
   };
   return {
     probe,
     async create(schedule, call) {
-      await ask(call, "; the schedule may still have been created, check schedule_list", (c) => port.create(schedule, c));
+      await orAborted(port.create(schedule, callOf(call)), call.signal, "Cancelled before the scheduler answered; the schedule may still have been created, check schedule_list");
       observeSchedule(probe, { kind: "created", id: schedule.id, scheduleKind: schedule.kind, toolCallId: call.toolCallId }, probe.clock.now());
     },
     async update(schedule, call) {
-      const updated = await ask(call, "; the schedule may already have been changed, check schedule_list", (c) => port.update(schedule, c));
+      const updated = await orAborted(port.update(schedule, callOf(call)), call.signal, "Cancelled before the scheduler answered; the schedule may already have been changed, check schedule_list");
       if (updated) observeSchedule(probe, { kind: "updated", id: schedule.id, scheduleKind: schedule.kind, toolCallId: call.toolCallId }, probe.clock.now());
       return updated;
     },
     async list(call) {
-      return await ask(call, "", (c) => port.list(c));
+      return await orAborted(port.list(callOf(call)), call.signal, "Cancelled before the scheduler answered");
     },
     async cancel(id, call) {
-      const removed = await ask(call, "; the schedule may already be gone, check schedule_list", (c) => port.cancel(id, c));
+      const removed = await orAborted(port.cancel(id, callOf(call)), call.signal, "Cancelled before the scheduler answered; the schedule may already be gone, check schedule_list");
       if (removed) observeSchedule(probe, { kind: "cancelled", id, toolCallId: call.toolCallId }, probe.clock.now());
       return removed;
     },
   };
 }
 
-/** 等实现方回话，但 `signal` 一响就不等了：循环会等工具返回，实现方不理 `signal` 的话这一轮就停不下来。 */
-async function orAborted<T>(work: Promise<T>, signal: AbortSignal, message: () => string): Promise<T> {
+/** 等实现方回话，但用户中止就不等了：循环会等工具返回，实现方不理 `signal` 的话这一轮就停不下来。 */
+async function orAborted<T>(work: Promise<T>, signal: AbortSignal | undefined, message: string): Promise<T> {
+  if (signal === undefined) return await work;
   let onAbort = (): void => {};
   const aborted = new Promise<never>((_, reject) => {
-    onAbort = (): void => reject(new Error(message()));
+    onAbort = (): void => reject(new Error(message));
     if (signal.aborted) onAbort();
     else signal.addEventListener("abort", onAbort, { once: true });
   });
