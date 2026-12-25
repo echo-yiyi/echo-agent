@@ -225,6 +225,19 @@ describe("limits", () => {
     expect(h.failures[0]).toMatch(/out of memory|interrupted/);
   });
 
+  test("a block that exhausted the memory gives it back: another block on the same engine still works", () => {
+    const bomb = harness();
+    const t0 = performance.now();
+    bomb.run(`const a = []\nwhile (true) a.push(new Array(1e5).fill(1))\n<Text>x</Text>`);
+    expect(bomb.failures[0]).toMatch(/out of memory|interrupted/);
+    // 封顶之前要涨到 1.5 GB、跑好几秒；慢机器上也远到不了这个数
+    expect(performance.now() - t0).toBeLessThan(3000);
+    const next = harness();
+    next.run(`<Text>{new Array(1e5).fill(1).length}</Text>`); // bomb 还没 dispose
+    expect(next.failures).toEqual([]);
+    expect(next.text()).toBe("100000");
+  });
+
   test("deep recursion fails the block instead of crashing the host", () => {
     const h = harness();
     h.run(`function f(n) { return f(n + 1) + 1 }\nconst v = f(0)\n<Text>{v}</Text>`);

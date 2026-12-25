@@ -167,6 +167,9 @@ export function createBlockRuntime(options: CreateBlockRuntimeOptions): UiBlockR
     if (failure !== null) return;
     failure = message;
     stopTimers();
+    // 当场还掉内存：几块共用一份上限，炸掉的这块留着，别的块就申请不到了
+    isolate?.dispose();
+    isolate = null;
     for (const l of failureListeners) l(message);
     if (atRuntime) host.problem?.(`It could not be shown: ${message}`, blockId);
   };
