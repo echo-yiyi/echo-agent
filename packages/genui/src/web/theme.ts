@@ -314,6 +314,7 @@ export const GENUI_CSS = String.raw`
 .gx--mobile .gx-field--date .gx-label { color: var(--gx-ink); }
 .gx--mobile .gx-field--date .gx-input { width: auto; border: 0; background: var(--gx-raised); }
 .gx--mobile .gx-area { background: var(--gx-raised); border: 0; }
+.gx--mobile .gx-card :is(.gx-area, .gx-date) { background: var(--gx-surface); }
 .gx--mobile .gx-check { min-height: 40px; align-items: center; }
 .gx--mobile .gx-check-box { border-radius: 50%; width: 22px; height: 22px; margin: 0; }
 .gx--mobile .gx-seg { display: flex; width: 100%; border-radius: 9px; }

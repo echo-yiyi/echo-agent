@@ -582,6 +582,10 @@
       "bilingual": false
     },
     {
+      "path": "docs/decisions/implemented/2026-12-24-generative-ui-more-components.md",
+      "bilingual": false
+    },
+    {
       "path": "docs/decisions/implemented/2026-12-08-correlation-one-home.md",
       "bilingual": false
     },

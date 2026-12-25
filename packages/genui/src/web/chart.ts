@@ -206,7 +206,7 @@ function drawPlot(frag: DocumentFragment, labels: readonly string[], series: rea
   frag.append(wrap);
   if (many) {
     // 线和面积的图例带上最后一个数；柱子没有「最后」这回事
-    const last = (r: Series) => (kind === "bar" ? "" : text(r.values.findLast((v) => !Number.isNaN(v)) ?? Number.NaN));
+    const last = (r: Series) => (kind === "bar" ? "" : text(r.values.filter((v) => !Number.isNaN(v)).at(-1) ?? Number.NaN));
     frag.append(legend(series.map((r, k) => ({ cls: `gx-s${k + 1}`, label: r.label, value: last(r) }))));
   }
 }

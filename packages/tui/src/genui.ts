@@ -312,10 +312,13 @@ function renderNode(id: string, nodes: ReadonlyMap<string, UiNode>, width: numbe
       const full = Math.round(part * barW);
       return [`${label}${label !== "" ? "  " : ""}${cyan("█".repeat(full))}${dim("░".repeat(barW - full))} ${bold(pct)}`];
     }
-    case "List":
-      return objects(p["items"]).flatMap((it) => {
-        const name = str(it["icon"]);
-        const lead = name === "" ? "• " : `${iconOf(name)} `;
+    case "List": {
+      const items = objects(p["items"]);
+      const glyph = (it: Record<string, unknown>) => (str(it["icon"]) === "" ? "•" : iconOf(it["icon"]));
+      // 图标有的占一格有的占两格，按最宽的补齐，标题才对得上
+      const iconW = Math.max(1, ...items.map((it) => visibleWidth(glyph(it))));
+      return items.flatMap((it) => {
+        const lead = `${pad(glyph(it), iconW)} `;
         const indent = " ".repeat(visibleWidth(lead));
         const end = renderCell(n, it["trailing"], nodes, Math.max(8, Math.floor(width / 2)), ctx);
         const endW = Math.max(0, ...end.map((l) => visibleWidth(l)));
@@ -324,8 +327,9 @@ function renderNode(id: string, nodes: ReadonlyMap<string, UiNode>, width: numbe
         // 右边的东西跟在最长一行后面对齐，不推到屏幕最右：终端很宽时离标题太远
         const col = Math.min(mainW, Math.max(24, ...main.map((l) => visibleWidth(l))));
         const rows = endW > 0 ? columns([main, end], [col, endW], "  ") : main;
-        return rows.map((l, i) => (i === 0 ? (name === "" ? dim(lead) : lead) : indent) + l);
+        return rows.map((l, i) => (i === 0 ? (str(it["icon"]) === "" ? dim(lead) : lead) : indent) + l);
       });
+    }
     case "Timeline": {
       const items = objects(p["items"]);
       return items.flatMap((it, i) => {
