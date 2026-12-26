@@ -37,7 +37,7 @@ interface Harness {
   press(i?: number): Promise<void>;
 }
 
-function harness(host: Partial<UiHostHandlers> = {}, limits: Partial<UiLimits> = {}): Harness {
+function harness(host: Partial<UiHostHandlers> = {}, limits: Partial<UiLimits> = {}, on: UiEngine = engine): Harness {
   const sent: string[] = [];
   const urls: string[] = [];
   const tools: UiToolCall[] = [];
@@ -45,7 +45,7 @@ function harness(host: Partial<UiHostHandlers> = {}, limits: Partial<UiLimits> =
   const told: string[] = [];
   const patches: UiPatch[] = [];
   const rt = createBlockRuntime({
-    engine,
+    engine: on,
     blockId: "b-0",
     catalog: ECHO_BASE_CATALOG,
     limits: { minTimerMs: 10, ...limits },
@@ -365,17 +365,39 @@ describe("a failed action is visible", () => {
     expect([h.rt.problem, h.problems.at(-1)]).toEqual([null, null]);
   });
 
+  // 撑爆内存的几条各用自己的引擎：期限放宽到两秒、反复撑爆，共用的 wasm 可能就此坏掉（设计 §5.1 的已知问题），不能连累别的测试
+  const FILL = "const a = []; while (true) a.push(new Array(1000).fill(1))";
+  const inHandler = (body: string) => `<Button onPress={() => { ${body} }}>go</Button>`;
+  const whileRendering = (body: string) => `const [on, setOn] = useState(false)\nif (on) { ${body} }\n<Button onPress={() => setOn(true)}>go</Button>`;
+
   test("running out of memory in a handler is one failed action; while rendering it takes the block down", async () => {
-    const small = { memoryBytes: 2 * 1024 * 1024, deadlineMs: 2000 };
-    const h = harness({}, small);
-    h.run(`<Button onPress={() => { const a = []; while (true) a.push(new Array(1000).fill(1)) }}>go</Button>`);
-    await h.press();
-    expect([h.rt.failure, h.rt.problem]).toEqual([null, "onPress: out of memory"]);
-    const r = harness({}, small);
-    r.run(`const [on, setOn] = useState(false)\nif (on) { const a = []; while (true) a.push(new Array(1000).fill(1)) }\n<Button onPress={() => setOn(true)}>go</Button>`);
-    await r.press();
-    expect(r.rt.failure).toContain("out of memory");
-    expect(r.told[0]).toContain("could not be shown");
+    // 剩多少内存决定报错对象申不申请得出来（申请不出来抛的是 null 或没有文字的 InternalError）：把余量扫一遍，结论都得一样
+    for (let i = 0; i < 3; i++) {
+      const limits = { memoryBytes: 2 * 1024 * 1024 + i * 104, deadlineMs: 2000 };
+      const on = await createQuickJSEngine();
+      const h = harness({}, limits, on);
+      h.run(inHandler(FILL));
+      await h.press();
+      expect([i, h.rt.failure, h.rt.problem]).toEqual([i, null, "onPress: out of memory"]);
+      const r = harness({}, limits, on);
+      r.run(whileRendering(FILL));
+      await r.press();
+      expect([i, r.rt.failure, r.rt.problem]).toEqual([i, "InternalError: out of memory", null]);
+      expect(r.told[0]).toContain("could not be shown");
+    }
+  });
+
+  test("an error that could not even be built still counts as out of memory", async () => {
+    for (const thrown of ["throw null", "throw new InternalError()"]) {
+      const h = harness();
+      h.run(inHandler(thrown));
+      await h.press();
+      expect([thrown, h.rt.failure, h.rt.problem]).toEqual([thrown, null, "onPress: out of memory"]);
+      const r = harness();
+      r.run(whileRendering(thrown));
+      await r.press();
+      expect([thrown, r.rt.failure, r.rt.problem]).toEqual([thrown, "InternalError: out of memory", null]);
+    }
   });
 
   test("a mistake in an unfinished version is reported only if the final version still has it", async () => {

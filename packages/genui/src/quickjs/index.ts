@@ -50,10 +50,15 @@ export async function createQuickJSEngine(options: QuickJSEngineOptions = {}): P
   return { createIsolate: (limits) => new QuickJSIsolate(mod, limits) };
 }
 
+const OUT_OF_MEMORY = "InternalError: out of memory";
+
 function errorText(vm: QuickJSContext, handle: QuickJSHandle): string {
   const e = vm.dump(handle) as unknown;
-  if (typeof e === "object" && e !== null) {
+  // 内存用尽时报错本身也可能申请不出来：抛的是 null，或者是没有文字的 InternalError。界面代码自己 `throw null` 分不开，也按它算
+  if (e === null) return OUT_OF_MEMORY;
+  if (typeof e === "object") {
     const o = e as { name?: unknown; message?: unknown };
+    if (o.name === "InternalError" && (typeof o.message !== "string" || o.message === "")) return OUT_OF_MEMORY;
     if (typeof o.message === "string") return typeof o.name === "string" ? `${o.name}: ${o.message}` : o.message;
   }
   return String(e);
@@ -92,8 +97,8 @@ class QuickJSIsolate implements UiIsolate {
   }
 
   evaluate(code: string): UiEvalResult {
-    if (this.#disposed) return { ok: false, error: "The isolate was disposed." };
-    if (this.#broken !== null) return { ok: false, error: this.#broken };
+    if (this.#disposed) return { ok: false, error: "The isolate was disposed.", fatal: true };
+    if (this.#broken !== null) return { ok: false, error: this.#broken, fatal: true };
     const vm = this.#vm;
     this.#rt.setInterruptHandler(cpuDeadline(this.#limits.deadlineMs));
     try {
@@ -113,12 +118,15 @@ class QuickJSIsolate implements UiIsolate {
         jobs.error.dispose();
         if (out.ok) out = { ...out, jobError };
       }
-      if (!out.ok && /out of memory/i.test(out.error)) this.#broken = out.error;
+      if (!out.ok && out.error === OUT_OF_MEMORY) {
+        this.#broken = out.error;
+        return { ...out, fatal: true };
+      }
       return out;
     } catch (e) {
       // wasm 层面的失败（例如内存耗尽时的内部断言）：这个隔离环境不再可用。
       this.#broken = e instanceof Error ? e.message : String(e);
-      return { ok: false, error: this.#broken };
+      return { ok: false, error: this.#broken, fatal: true };
     } finally {
       this.#rt.removeInterruptHandler();
     }

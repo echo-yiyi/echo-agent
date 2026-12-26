@@ -28,8 +28,13 @@ export const DEFAULT_UI_LIMITS: UiLimits = {
   maxTimers: 8,
 };
 
-/** `jobError`：脚本本身成功了，它排下的微任务里有一个被期限打断或耗尽了内存。 */
-export type UiEvalResult = { readonly ok: true; readonly value: unknown; readonly jobError?: string } | { readonly ok: false; readonly error: string };
+/**
+ * `jobError`：脚本本身成功了，它排下的微任务里有一个被期限打断或耗尽了内存。
+ * `fatal`：这个隔离环境不能再用了（内存耗尽、引擎内部出错），整块要按失败处理，不只是这一次求值没成。由引擎说，界面运行时不看文字猜。
+ */
+export type UiEvalResult =
+  | { readonly ok: true; readonly value: unknown; readonly jobError?: string }
+  | { readonly ok: false; readonly error: string; readonly fatal?: boolean };
 
 export interface UiIsolate {
   /** 求值一段脚本，并跑完它排下的微任务。值以 JSON 跨越边界；超期、超内存、抛异常都返回错误，不抛出。 */

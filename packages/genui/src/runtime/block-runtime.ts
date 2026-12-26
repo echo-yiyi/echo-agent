@@ -250,8 +250,8 @@ export function createBlockRuntime(options: CreateBlockRuntimeOptions): UiBlockR
       const r = evalPatch(c);
       if (r === null) continue;
       if (!("error" in r)) apply(r);
-      // 内存耗尽之后这个沙箱不再可用：不是一次操作出错，是整块没了
-      else if (/out of memory/i.test(r.error)) fail(r.error, true);
+      // 引擎说这个沙箱不能再用了（内存耗尽、内部出错）：不是一次操作出错，是整块没了
+      else if (r.fatal) fail(r.error, true);
       else reportProblem(r.error);
     }
     runDeferred();
@@ -272,10 +272,10 @@ export function createBlockRuntime(options: CreateBlockRuntimeOptions): UiBlockR
   };
 
   /** 在沙箱里求值；返回补丁（没有变化时 null）。出错返回字符串。 */
-  const evalPatch = (code: string): UiPatch | null | { error: string } => {
+  const evalPatch = (code: string): UiPatch | null | { error: string; fatal: boolean } => {
     if (isolate === null) return null;
     const r = isolate.evaluate(code);
-    if (!r.ok) return { error: r.error };
+    if (!r.ok) return { error: r.error, fatal: r.fatal === true };
     if (r.jobError !== undefined) reportProblem(r.jobError);
     return (r.value as UiPatch | null) ?? null;
   };

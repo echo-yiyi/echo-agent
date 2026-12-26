@@ -31,6 +31,8 @@ export const PRELUDE = String.raw`
 
   // ---- 出错：界面保持上一版，原因交给宿主（设计 §5.5） ----
   function errText(e) {
+    // 内存用尽时报错本身也可能申请不出来：抛的是 null，或者没有文字的 InternalError（同 quickjs/index.ts 的 errorText）
+    if (e === null || (e instanceof InternalError && !e.message)) return "out of memory";
     if (e !== null && typeof e === "object" && typeof e.message === "string") return e.message;
     return String(e);
   }

@@ -37,14 +37,14 @@ interface Harness {
   run(src: string, final?: boolean): void;
 }
 
-function harness(extra: Partial<UiHostHandlers> = {}, limits?: { deadlineMs?: number; memoryBytes?: number; maxNodes?: number }): Harness {
+function harness(extra: Partial<UiHostHandlers> = {}, limits?: { deadlineMs?: number; memoryBytes?: number; maxNodes?: number }, on: UiEngine = engine): Harness {
   const sent: string[] = [];
   const notes: unknown[] = [];
   const urls: string[] = [];
   const calls: { name: string; input: unknown }[] = [];
   const failures: string[] = [];
   const rt = createBlockRuntime({
-    engine,
+    engine: on,
     blockId: "b-0",
     catalog: CATALOG,
     ...(limits !== undefined ? { limits } : {}),
@@ -219,20 +219,22 @@ describe("limits", () => {
     expect(h.nodes("Button").length).toBe(1);
   });
 
-  test("a memory bomb fails the block", () => {
-    const h = harness({}, { memoryBytes: 4 * 1024 * 1024, deadlineMs: 2000 });
+  // 撑爆内存的两条各用自己的引擎：共用的 wasm 可能就此坏掉（设计 §5.1 的已知问题），不能连累别的测试
+  test("a memory bomb fails the block", async () => {
+    const h = harness({}, { memoryBytes: 4 * 1024 * 1024, deadlineMs: 2000 }, await createQuickJSEngine());
     h.run(`const a = []\nwhile (true) a.push(new Array(1e5).fill(1))\n<Text>x</Text>`);
     expect(h.failures[0]).toMatch(/out of memory|interrupted/);
   });
 
-  test("a block that exhausted the memory gives it back: another block on the same engine still works", () => {
-    const bomb = harness();
+  test("a block that exhausted the memory gives it back: another block on the same engine still works", async () => {
+    const own = await createQuickJSEngine();
+    const bomb = harness({}, undefined, own);
     const t0 = performance.now();
     bomb.run(`const a = []\nwhile (true) a.push(new Array(1e5).fill(1))\n<Text>x</Text>`);
     expect(bomb.failures[0]).toMatch(/out of memory|interrupted/);
     // 封顶之前要涨到 1.5 GB、跑好几秒；慢机器上也远到不了这个数
     expect(performance.now() - t0).toBeLessThan(3000);
-    const next = harness();
+    const next = harness({}, undefined, own);
     next.run(`<Text>{new Array(1e5).fill(1).length}</Text>`); // bomb 还没 dispose
     expect(next.failures).toEqual([]);
     expect(next.text()).toBe("100000");
