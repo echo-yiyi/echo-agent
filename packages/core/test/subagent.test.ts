@@ -119,6 +119,52 @@ test("前台委派：子 agent 在自己的 context 里只带模型给的工具�
   expect(parentSeen.length).toBe(2);
 });
 
+/** 最后一轮只有这些正文块（带标记），没有工具调用。 */
+const phasedTurn = (...content: { type: "text"; text: string; phase?: "commentary" | "final_answer" }[]): ScriptedTurn => [
+  { type: "start" },
+  { type: "done", message: { role: "assistant", content, stopReason: "end_turn", usage: null } },
+];
+
+test("子 agent 交回的正文不含中途说明；只报了进度就停了的，写明没有最终回答、附上那段说明，不拿它冒充结论", async () => {
+  const handedBack = async (child: ScriptedTurn[]): Promise<string> => {
+    const { fn } = routed([toolTurn("c1", "subagent", { prompt: "do it", system: "S", tools: [] }), textTurn("parent done")], child, "S");
+    const agent = await agentWith(fn);
+    await agent.prompt("go");
+    return toolResults(agent)[0]!.content;
+  };
+  const progress = { type: "text", text: "checking the logs", phase: "commentary" } as const;
+  expect(await handedBack([phasedTurn(progress, { type: "text", text: "it was the config", phase: "final_answer" })])).toBe("it was the config");
+  expect(await handedBack([phasedTurn(progress)])).toBe("(the subagent stopped without a final answer; its last progress note:)\nchecking the logs");
+  expect(await handedBack([toolTurn("k1", "report", { status: "working", summary: "on it" }), phasedTurn(progress)])).toBe(
+    "#1 [working] on it\n(The subagent ended without a closing receipt; its last status is working.)\nIts last progress note:\nchecking the logs",
+  );
+});
+
+test("后台子 agent 只报了进度就停了：收尾通知写明没有最终回答、附上那段进度，不说成「没有回复」；fork 与 fresh 都是", async () => {
+  const notice = async (params: Record<string, unknown>, child: ScriptedTurn[]): Promise<string> => {
+    const parent = scriptedStreamFn([toolTurn("c1", "subagent", { prompt: "look around", background: true, ...params }), textTurn("started"), textTurn("noted"), textTurn("noted again")]);
+    const kid = scriptedStreamFn(child);
+    const agent = await agentWith((m, c, o) => {
+      const isChild = c.messages.some((x) => x.role === "user" && JSON.stringify(x.content) === JSON.stringify([{ type: "text", text: "look around" }]));
+      return (isChild ? kid : parent)(m, c, o);
+    });
+    await agent.prompt("go");
+    const notices = (): string[] => agent.state.messages.filter((m) => m.role === "environment").map((m) => JSON.stringify(m.content));
+    const closing = (): string | undefined => notices().find((t) => /stopped without|finished/.test(t));
+    await until(() => closing() !== undefined, "收尾通知");
+    const text = closing()!;
+    await agent.dispose();
+    return text;
+  };
+  const progress = phasedTurn({ type: "text", text: "checking the logs", phase: "commentary" });
+  for (const mode of [{ mode: "fork" }, { mode: "fresh", tools: [] }]) {
+    expect(await notice(mode, [progress])).toContain("stopped without a final answer.\\nIts last progress note:\\nchecking the logs");
+  }
+  expect(await notice({ mode: "fresh", tools: [] }, [toolTurn("k1", "report", { status: "working", summary: "on it" }), progress])).toContain(
+    "It ended without a closing receipt.\\nIts last progress note:\\nchecking the logs",
+  );
+});
+
 test("回执（2026-09-14 拍板）：子多次 report 不停循环；父拿到的是全部回执按序，末条 status 是终态，子的收尾正文不掺进来", async () => {
   const { fn, childSeen } = routed(
     [toolTurn("c1", "subagent", { prompt: "do it", system: "You are thorough.", tools: [] }), textTurn("parent done")],

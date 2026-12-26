@@ -133,6 +133,8 @@ try {
 }
 ```
 
+回答的正文可以带 provider 给的标记。标了 `phase: "commentary"` 的正文块是活还在进行时写的说明，`phase: "final_answer"` 标的是回答本身。`text_start` 事件带同样的标记，到得晚或者变了的标记在 `text_end` 上给出，所以客户端可以把说明当临时状态显示。这些标记来自 OpenAI 的 Responses API，以及会报告进度更新的 Claude 模型。provider 没给标记时，`phase` 缺席，Echo 不去猜。`textWithoutCommentary(message)` 返回一条消息里除去标了 commentary 的块之后的正文。
+
 `createEcho()` 是装配 runtime 的唯一一处，所以自定义 host 从这里起步。要给运行中的 agent 加工具、prompt 段、压缩阶段或 hook，就写一条 extension：它声明自己注入什么、提供什么，生命周期归 host 管，卸载时不留残骸。壳也是一条 extension，只是它注入的是 `AgentRuntime` 这个 service 并把它渲染出来。`Agent` 类留在 core 内部：`echo.agent` 就是 `AgentRuntime` 协议，和壳 extension 拿到的是同一个对象，`start()` / `stop()` 在 `echo` 上。这个类有相当一部分是为承载 host 专用接线而存在的；第三方需要的一切都在 extension API 上。
 
 `echo.send()` 在返回结果的同时给出 run id，`echo.observations` 读的是 `observe` 子命令读的同一份账本——`getRun()`、`lastRun()`、`listRuns()`、`snapshot()` 与 `subscribe()`。采集档用 `createEcho({ observation: { capture: "content" } })` 设。想在不起 runtime 的情况下读一个状态根，用 `openObservationReader({ stateRoot })` 开一个不取锁的只读连接，用完关掉。观测永远不拖住 agent：记录在单独的观测线程上编码、写盘，所以 `send()` 与 `stop()` 不等它们就返回，记录写不进去的 run 也照样完成。`stop()` 之后要搬走或删掉状态根，先 await `echo.observations.flush()`。记录留多久由产品决定：想清理时调用 `expireObservations({ stateRoot, rule })`。

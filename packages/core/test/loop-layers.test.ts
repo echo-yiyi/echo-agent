@@ -600,6 +600,34 @@ test("stop hook 注入：第二条 reply source=stop_hook，注入的 harness �
   expect(seq.slice(second, second + 3)).toEqual(["reply_start", "message_end", "turn_start"]);
 });
 
+test("中途说明的标记从流里带到 message_end 与 reply_end；stop hook 的 finalText 不含它；厂商没给标记的，带不带工具调用都不补", async () => {
+  const labelled: ScriptedTurn = [
+    { type: "start" },
+    { type: "text_start", phase: "commentary" }, { type: "text_delta", text: "先查日志" }, { type: "text_end" },
+    { type: "text_start", phase: "final_answer" }, { type: "text_delta", text: "是配置错了" }, { type: "text_end" },
+    { type: "done", message: { role: "assistant", content: [{ type: "text", text: "先查日志", phase: "commentary" }, { type: "text", text: "是配置错了", phase: "final_answer" }], stopReason: "end_turn", usage: null } },
+  ];
+  const seen: string[] = [];
+  const h = new HookRuntime();
+  h.on("stop", (e) => void seen.push(e.finalText));
+  const agent = new Agent({ model: FAKE_MODEL, streamFunction: scriptedStreamFn([labelled]), hooks: h });
+  const events = collect(agent);
+  await agent.prompt("开始");
+  expect(seen).toEqual(["是配置错了"]);
+  expect(events.flatMap((e) => (e.type === "message_update" && e.delta.type === "text_start" ? [e.delta.phase] : []))).toEqual(["commentary", "final_answer"]);
+  const end = events.find((e): e is Extract<AgentEvent, { type: "reply_end" }> => e.type === "reply_end")!;
+  expect(end.final!.content).toEqual(labelled.at(-1)!.type === "done" ? (labelled.at(-1) as Extract<ProviderEvent, { type: "done" }>).message.content : []);
+
+  const said: ScriptedTurn = [
+    { type: "start" },
+    { type: "done", message: { role: "assistant", content: [{ type: "text", text: "我查一下" }, { type: "tool_use", id: "c1", name: "nope", input: {} }], stopReason: "tool_use", usage: null } },
+  ];
+  const plain = new Agent({ model: FAKE_MODEL, streamFunction: scriptedStreamFn([said, textTurn("好了")]) });
+  await plain.prompt("开始");
+  const blocks = plain.state.messages.flatMap((m) => (m.role === "assistant" ? m.content.filter((b) => b.type === "text") : []));
+  expect(blocks).toEqual([{ type: "text", text: "我查一下" }, { type: "text", text: "好了" }]);
+});
+
 test("steer：turn 还开着时插话 → 下一个 turn 的 cause 是 steer，插话的 message_end 在上一个 turn_end 之后", async () => {
   const agent = new Agent({ model: FAKE_MODEL, streamFunction: scriptedStreamFn([textTurn("第一轮"), textTurn("第二轮")]) });
   agent.subscribe((e) => {

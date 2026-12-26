@@ -43,7 +43,8 @@ export type SubagentSpec =
 
 /** 子 agent 跑完的结果。三种结局都带回执：子交过的东西不因为它后来失败或被中断而丢。 */
 export type SubagentOutcome =
-  | Readonly<{ kind: "completed"; text: string; assistantMessages: number; receipts: readonly Receipt[] }>
+  /** `text`：最后一条回复的正文，不含中途说明。`commentary`：只说了中途说明就停了的时候才有，是那段说明。 */
+  | Readonly<{ kind: "completed"; text: string; commentary?: string; assistantMessages: number; receipts: readonly Receipt[] }>
   | Readonly<{ kind: "error"; message: string; receipts: readonly Receipt[] }>
   | Readonly<{ kind: "aborted"; receipts: readonly Receipt[] }>;
 
@@ -220,11 +221,16 @@ function renderOutcome(outcome: SubagentOutcome) {
   switch (outcome.kind) {
     case "completed": {
       const withCount = { ...meta, assistantMessages: outcome.assistantMessages };
-      if (receipts.length === 0) return toolOk(outcome.text === "" ? "(the subagent finished without a reply)" : outcome.text, withCount);
+      if (receipts.length === 0) {
+        if (outcome.text !== "") return toolOk(outcome.text, withCount);
+        if (outcome.commentary !== undefined) return toolOk(`(the subagent stopped without a final answer; its last progress note:)\n${outcome.commentary}`, withCount);
+        return toolOk("(the subagent finished without a reply)", withCount);
+      }
       let content = renderReceipts(receipts);
       if (finalStatus === "working") {
         content += "\n(The subagent ended without a closing receipt; its last status is working.)";
         if (outcome.text !== "") content += `\nIts last reply:\n${outcome.text}`;
+        else if (outcome.commentary !== undefined) content += `\nIts last progress note:\n${outcome.commentary}`;
       }
       return toolOk(content, withCount);
     }

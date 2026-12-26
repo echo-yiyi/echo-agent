@@ -7,6 +7,7 @@
 //
 // 这家与 OpenAI 兼容那一片不同的地方，都在本文件里：
 //   · system 在请求顶层，不是一条消息；工具结果是 user 消息里的 `tool_result` 块，带 `is_error`。
+//   · 工具调用之间的进度说明也是 thinking 块；能单独要它的型号上，翻成标了 `commentary` 的正文（见 `Turn.thinking`）。
 //   · 思考块带**签名**：原样带回才续得上，而且签名绑着产它的模型和它之前的整段对话（见 `ADAPTIVE_THINKING`）。
 //   · prompt 缓存要自己打断点（见 `markCacheBreakpoints`）；usage 的输入分三个数报（见 `Turn.usage`）。
 //   · 拒答是 HTTP 200 + `stop_reason: "refusal"`，不是错误码（见 `mapStop`）。
@@ -59,6 +60,9 @@ const ANTHROPIC_VERSION = "2026-10-21";
 /** `thinking.block_binding` 要带的 beta 头（见 `ADAPTIVE_THINKING`）。 */
 const THINKING_BINDING_BETA = "thinking-binding-controls-2026-08-01";
 
+/** `thinking.display: "updates"` 要带的 beta 头：没有它，这个值会被当成不认识的值拒掉（400）。 */
+const PROGRESS_UPDATES_BETA = "thinking-display-updates-2026-08-18";
+
 /**
  * 目录没给输出上限的模型用它：`max_tokens` 是这个接口的必填项，不能像 OpenAI 兼容方言那样留空不发。
  * 取官方对流式请求的建议值；内建目录里的三款都填了自己的上限，走不到这里。
@@ -69,6 +73,8 @@ const DEFAULT_MAX_TOKENS = 64_000;
  * 有思考通道的模型缺省发的 `thinking`。
  *   · `adaptive`：现役模型唯一的开法（给预算的 `enabled` 已被拒），想多想少由 `output_config.effort` 定（目录的档位表）。
  *   · `display: "summarized"`：不带它，思考块回来时正文是空的（只有签名），壳上就是一段没字的停顿。
+ *     能单独交出进度说明的型号（`capabilities.progressUpdates`）发的是 `ADAPTIVE_WITH_UPDATES`：`summarized` 下进度说明
+ *     也有字，但官方写明没有任何东西能把它和推理摘要区分开。
  *   · `block_binding.prefix_mismatch_behavior: "drop_block"`：思考块的签名绑着它之前的整段对话（system、tools、更早的消息）；
  *     本仓会压缩历史、会换 system 里的段落，改过之后再把旧思考块带回去，新账号上是一个 400，重试也是同一个 400。
  *     带上这一项，服务端把对不上的块丢掉、请求照常进行，丢了哪些报在 `message_start` 的 `input_transformations` 里
@@ -79,6 +85,9 @@ const ADAPTIVE_THINKING = Object.freeze({
   display: "summarized",
   block_binding: Object.freeze({ prefix_mismatch_behavior: "drop_block" }),
 });
+
+/** 同上，但推理块留空、只有进度说明有字（见 `Turn.thinking`）。 */
+const ADAPTIVE_WITH_UPDATES = Object.freeze({ ...ADAPTIVE_THINKING, display: "updates" });
 
 /** prompt 缓存断点。缺省 TTL（5 分钟）：每次命中都会续期，连着跑的 agent 循环用不着 1 小时那档的双倍写入价。 */
 const CACHE_BREAKPOINT = Object.freeze({ type: "ephemeral" });
@@ -113,10 +122,13 @@ export function anthropicDialect(opts: AnthropicDialectOptions): Dialect {
       // 请求体在 fetch 之前成形：构造失败是本地的确定性错误，不是传输故障——不可重试
       let request: Record<string, unknown>;
       let body: string;
-      let bound: boolean;
+      let betas: string[];
       try {
         request = buildRequest(model, context, options?.thinkingLevel);
-        bound = hasBlockBinding(request.thinking);
+        betas = [
+          ...(hasBlockBinding(request.thinking) ? [THINKING_BINDING_BETA] : []),
+          ...(displayOf(request.thinking) === "updates" ? [PROGRESS_UPDATES_BETA] : []),
+        ];
         body = toRequestJson(request);
       } catch (e) {
         yield { type: "error", error: agentError("provider", "internal", `构造请求体失败：${errText(e)}`, false) };
@@ -133,7 +145,7 @@ export function anthropicDialect(opts: AnthropicDialectOptions): Dialect {
             headers: {
               "content-type": "application/json",
               "anthropic-version": ANTHROPIC_VERSION,
-              ...(bound ? { "anthropic-beta": THINKING_BINDING_BETA } : {}),
+              ...(betas.length > 0 ? { "anthropic-beta": betas.join(",") } : {}),
               ...(options?.apiKey !== undefined ? { "x-api-key": options.apiKey } : {}),
               ...options?.headers,
             },
@@ -159,7 +171,7 @@ export function anthropicDialect(opts: AnthropicDialectOptions): Dialect {
       }
 
       yield { type: "start" };
-      const turn = new Turn(model);
+      const turn = new Turn(model, thinkingTextIsProgress(request.thinking));
 
       try {
         for await (const data of sseLines(res.body, idle)) {
@@ -208,7 +220,7 @@ function buildRequest(model: Model, context: Context, thinkingLevel?: ThinkingLe
     max_tokens: model.capabilities?.maxOutputTokens ?? DEFAULT_MAX_TOKENS,
     stream: true,
   };
-  if (model.capabilities?.reasoning === true) base.thinking = ADAPTIVE_THINKING;
+  if (model.capabilities?.reasoning === true) base.thinking = model.capabilities.progressUpdates === true ? ADAPTIVE_WITH_UPDATES : ADAPTIVE_THINKING;
   // 档位 → 参数：与 OpenAI 兼容方言同一个合并顺序（缺省 < 档位 < `params`）。这家的档位表发的是 `output_config.effort`；
   // `off` 那一档（能关的型号才有）发的是另一个 `thinking`，整个换掉上面的缺省——关掉的形状里不许再带 display / block_binding。
   const levelParams = thinkingLevel === undefined ? undefined : model.thinkingLevelMap?.[thinkingLevel];
@@ -233,6 +245,18 @@ function isAdaptive(thinking: unknown): thinking is { type: "adaptive" } & Recor
 
 function hasBlockBinding(thinking: unknown): boolean {
   return isAdaptive(thinking) && thinking.block_binding !== undefined;
+}
+
+function displayOf(thinking: unknown): unknown {
+  return isAdaptive(thinking) ? thinking.display : undefined;
+}
+
+/**
+ * 按这次发出去的 `thinking`，思考块里的字是不是进度说明。官方写明的两种情形：`display: "updates"`（推理块一律是空的），
+ * 与 `between_tools`（根本没有推理块）。`summarized` 下两者混在一起，分不出来，一律当思考。
+ */
+function thinkingTextIsProgress(thinking: unknown): boolean {
+  return displayOf(thinking) === "updates" || (typeof thinking === "object" && thinking !== null && (thinking as { type?: unknown }).type === "between_tools");
 }
 
 /**
@@ -274,6 +298,12 @@ function assistantBlocks(blocks: readonly ProviderBlock[], model: Model, replayT
   let spoke = false;
   for (const b of blocks) {
     if (b.type === "text") {
+      // 进度说明在这家是带签名的 thinking 块：回放条件与思考相同，还原成原样（位置不变）。
+      // 不可回放时落到下面、当普通正文带回去，不丢——与思考不同，这句话用户看过
+      if (replayThinking && b.signature !== undefined && b.signature !== "" && isSameOrigin(b.origin, model)) {
+        out.push({ type: "thinking", thinking: b.text, signature: b.signature });
+        continue;
+      }
       // 空的 text 块这家拒收
       if (b.text.trim() === "") continue;
       out.push({ type: "text", text: b.text });
@@ -289,8 +319,10 @@ function assistantBlocks(blocks: readonly ProviderBlock[], model: Model, replayT
       out.push(b.redacted === true ? { type: "redacted_thinking", data: b.signature } : { type: "thinking", thinking: b.thinking, signature: b.signature });
     }
   }
-  // 只剩思考的 assistant 消息整条不发：思考是挂在一条有内容的消息上带回去的（与 OpenAI 兼容方言同一取舍）
-  return spoke ? out : [];
+  // 只剩思考的 assistant 消息整条不发：思考是挂在一条有内容的消息上带回去的（与 OpenAI 兼容方言同一取舍）。
+  // 只有进度说明的（模型报了进度就停了）也没有能挂的内容：把那几句当普通正文带回去
+  if (spoke) return out;
+  return blocks.filter((b) => b.type === "text" && b.text.trim() !== "").map((b) => ({ type: "text", text: (b as { text: string }).text }));
 }
 
 function userBlocks(blocks: readonly ProviderBlock[], vision: boolean): WireBlock[] {
@@ -362,6 +394,8 @@ type StreamEvent = {
 type OpenBlock =
   | { kind: "text"; buf: string }
   | { kind: "thinking"; buf: string; signature: string; redacted: boolean }
+  /** 线上是 thinking 块、里面有字，而这次请求下有字的就是进度说明：对外是一段标了 `commentary` 的正文。 */
+  | { kind: "progress"; buf: string; signature: string }
   | { kind: "tool"; id: string; name: string; args: string }
   /** 不认识的块（服务端工具之类，本方言不发它们）：它的 delta 一律跳过。 */
   | { kind: "other" };
@@ -389,7 +423,8 @@ class Turn {
   /** 见到过 `message_stop`：后面不会再有事件，不必等连接关。 */
   stopped = false;
 
-  constructor(private readonly model: Model) {}
+  /** `progress`：这次请求下，思考块里的字是进度说明（`thinkingTextIsProgress`）。 */
+  constructor(private readonly model: Model, private readonly progress: boolean) {}
 
   *feed(event: StreamEvent): Generator<ProviderEvent> {
     switch (event.type) {
@@ -448,9 +483,10 @@ class Turn {
             this.open = { kind: "thinking", buf: "", signature: "", redacted: false };
             yield { type: "thinking_start" };
           }
-          if (this.open.kind === "thinking" && d.thinking !== "") yield* this.thinking(d.thinking);
+          // 空的 `thinking_delta` 是保活，不算有字
+          if ((this.open.kind === "thinking" || this.open.kind === "progress") && d.thinking !== "") yield* this.thinking(d.thinking);
         } else if (d.type === "signature_delta" && typeof d.signature === "string") {
-          if (this.open?.kind === "thinking") this.open.signature += d.signature;
+          if (this.open?.kind === "thinking" || this.open?.kind === "progress") this.open.signature += d.signature;
         } else if (d.type === "input_json_delta" && typeof d.partial_json === "string") {
           if (this.open?.kind === "tool" && d.partial_json !== "") {
             this.open.args += d.partial_json;
@@ -513,7 +549,21 @@ class Turn {
     yield { type: "text_delta", text: chunk };
   }
 
+  /**
+   * 思考块里来了字。要的是进度说明时，见到第一个字才知道这一块是进度：先把开着的思考收掉（它是空的，壳不留它），
+   * 再当正文开。在那之前对外一直是「在想」，进度说明前停几秒是正常的。
+   */
   private *thinking(chunk: string): Generator<ProviderEvent> {
+    const open = this.open;
+    if (this.progress && open?.kind === "thinking" && !open.redacted) {
+      this.open = { kind: "progress", buf: "", signature: open.signature };
+      yield { type: "thinking_end" };
+      yield { type: "text_start", phase: "commentary" };
+    }
+    if (this.open?.kind === "progress") {
+      yield* this.text(chunk);
+      return;
+    }
     (this.open as { buf: string }).buf += chunk;
     yield { type: "thinking_delta", text: chunk };
   }
@@ -524,6 +574,17 @@ class Turn {
     if (open === null || open.kind === "other") return;
     if (open.kind === "text") {
       if (open.buf.length > 0) this.blocks.push({ type: "text", text: open.buf });
+      yield { type: "text_end" };
+      return;
+    }
+    if (open.kind === "progress") {
+      // 签名与来源一起存：带回同一个模型时要还原成原样的 thinking 块（`assistantBlocks`）
+      this.blocks.push({
+        type: "text",
+        text: open.buf,
+        phase: "commentary",
+        ...(open.signature !== "" ? { signature: open.signature, origin: { provider: this.model.provider, api: this.model.api, model: this.model.id } } : {}),
+      });
       yield { type: "text_end" };
       return;
     }
@@ -666,6 +727,8 @@ const HAIKU_LEVELS = Object.freeze({ off: Object.freeze({ thinking: Object.freez
 export function anthropicProvider(opts: BuiltinProviderOptions = {}): Provider {
   const baseUrl = opts.baseUrl ?? "https://api.anthropic.com";
   const capabilities = { reasoning: true, vision: true, contextWindow: 1_000_000, maxOutputTokens: 128_000 } as const;
+  // 官方支持名单里有 Opus 5.5 与 Sonnet 5.5，没有 Haiku 5.5
+  const withUpdates = { ...capabilities, progressUpdates: true } as const;
   return createProvider({
     id: "anthropic",
     name: "Anthropic (Claude)",
@@ -674,8 +737,8 @@ export function anthropicProvider(opts: BuiltinProviderOptions = {}): Provider {
     // 官方口径：Opus 5.5 是缺省的起点；Sonnet 5.5 便宜一半、更快，Haiku 5.5 给量大的轻活
     defaultModelId: "claude-opus-5-5",
     models: [
-      { id: "claude-opus-5-5", api: ANTHROPIC_MESSAGES_API, name: "Claude Opus 5.5", capabilities, thinkingLevelMap: EFFORT_LEVELS },
-      { id: "claude-sonnet-5-5", api: ANTHROPIC_MESSAGES_API, name: "Claude Sonnet 5.5", capabilities, thinkingLevelMap: SONNET_LEVELS },
+      { id: "claude-opus-5-5", api: ANTHROPIC_MESSAGES_API, name: "Claude Opus 5.5", capabilities: withUpdates, thinkingLevelMap: EFFORT_LEVELS },
+      { id: "claude-sonnet-5-5", api: ANTHROPIC_MESSAGES_API, name: "Claude Sonnet 5.5", capabilities: withUpdates, thinkingLevelMap: SONNET_LEVELS },
       { id: "claude-haiku-5-5", api: ANTHROPIC_MESSAGES_API, name: "Claude Haiku 5.5", capabilities, thinkingLevelMap: HAIKU_LEVELS },
     ],
     api: createProviderStreams(anthropicDialect({ baseUrl, ...(opts.fetchFn !== undefined ? { fetchFn: opts.fetchFn } : {}) })),

@@ -15,7 +15,7 @@
 
 import { ABORT_REASON, AbortReason, abortReasonOf, agentError, errText } from "../errors.ts";
 import type { AgentOutcome } from "../events.ts";
-import { userMessage, type AgentMessage, type AssistantMessage } from "../messages.ts";
+import { textWithoutCommentary, userMessage, type AgentMessage, type AssistantMessage } from "../messages.ts";
 import { createCompactor } from "../compaction/pipeline.ts";
 import { buildWorkingMessages } from "../compaction/view.ts";
 import { replyIdOf } from "./ids.ts";
@@ -358,7 +358,7 @@ async function runReply(deps: RunDeps, replyId: string, source: ReplySource, inp
     ended = true;
     probe({ kind: "reply_ended", replyId, outcome, hasFinal: final !== null, turns: n });
     await emit({ type: "reply_end", replyId, outcome, final, turns: n });
-    return { outcome, final, finalText: final === null ? "" : textOf(final), turns: n, stopped, unconsumedSteers, interrupted };
+    return { outcome, final, finalText: final === null ? "" : textWithoutCommentary(final), turns: n, stopped, unconsumedSteers, interrupted };
   } catch (e) {
     // emit / hook / intake 自身坏了：reply 仍由本层关，再上抛（run 的 finally 接着关门）
     if (!ended) {
@@ -407,11 +407,4 @@ async function absorb(context: AgentContext, messages: readonly AgentMessage[], 
     if (typeof id === "string") inputs.push(id);
   }
   return inputs;
-}
-
-function textOf(m: AssistantMessage): string {
-  return m.content
-    .filter((b): b is { type: "text"; text: string } => b.type === "text")
-    .map((b) => b.text)
-    .join("");
 }

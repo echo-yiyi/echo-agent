@@ -441,3 +441,21 @@ test("分类器用这个模型想得最少的一档：能关就关；关不掉�
   expect(await levelsUsed({ off: null, low: { a: 2 } })).toBe("low"); // null = 这一档不发参数，等于没关
   expect(await levelsUsed(undefined)).toBe("off");
 });
+
+test("模型先吐了一段中途说明再给结论：判断只读正文，ALLOW 仍算放行，不多花一次复审；进度里的字不算结论", async () => {
+  const said = async (...content: { type: "text"; text: string; phase?: "commentary" }[]) => {
+    const loop = scriptedStreamFn([toolTurn("c1", "deploy", { to: "a" }), textTurn("ok")]);
+    let asked = 0;
+    const fn: StreamFn = (m, c, o) => {
+      if (c.systemPrompt !== SAFETY_CLASSIFIER_SYSTEM) return loop(m, c, o);
+      asked++;
+      return scriptedStreamFn([[{ type: "start" }, { type: "done", message: { role: "assistant", content, stopReason: "end_turn", usage: null } }]])(m, c, o);
+    };
+    const { log, deploy } = judged([], () => "ALLOW");
+    const agent = new Agent({ model: FAKE_MODEL, streamFunction: fn, tools: [deploy], safetyClassifier: {} });
+    await agent.prompt("go");
+    return { asked, ran: log.filter((l) => l.startsWith("run")).length };
+  };
+  expect(await said({ type: "text", text: "Looking at the command.", phase: "commentary" }, { type: "text", text: "ALLOW" })).toEqual({ asked: 1, ran: 1 });
+  expect(await said({ type: "text", text: "ALLOW", phase: "commentary" })).toEqual({ asked: 2, ran: 0 }); // 只有进度、没有结论：答不清，拒
+});

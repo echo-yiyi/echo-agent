@@ -570,6 +570,10 @@
       "bilingual": false
     },
     {
+      "path": "docs/decisions/implemented/2026-12-24-commentary-phase.md",
+      "bilingual": false
+    },
+    {
       "path": "docs/decisions/implemented/2026-12-24-schedule-update.md",
       "bilingual": false
     },

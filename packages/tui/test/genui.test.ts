@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createEcho, createProvider, createProviderStreams, toolOk, type AgentMessage, type Dialect, type Echo, type ModelTool, type PermissionPolicy, type Provider, type ProviderEvent } from "@echo-agent/core";
 import { textTurn, type ScriptedTurn } from "@echo-agent/core/testing";
-import { genuiEntry, UI_MESSAGE_SOURCE } from "@echo-agent/genui";
+import { answerText, genuiEntry, UI_MESSAGE_SOURCE } from "@echo-agent/genui";
 import { runTui } from "../src/app.ts";
 import { stepDate } from "../src/genui.ts";
 import { fakeTui } from "../src/testing.ts";
@@ -144,6 +144,31 @@ test("流式时组件在回答写完前就画出来；按编号点按钮，下�
   expect(last.source).toBe("human");
   expect(last.content.map((b) => (b.type === "text" ? b.text : "")).join("")).toBe("Make a shopping list for 3 people");
   expect(ui.screen()).toContain("Make a shopping list for 3 people"); // 也显示成用户行
+
+  quit(ui);
+  expect(await done).toBe(0);
+});
+
+test("中途说明后面紧跟界面块：两段不粘在一起，组件照样画出来", async () => {
+  const answer = CALCULATOR.slice(CALCULATOR.indexOf("```ui"));
+  const turn: ScriptedTurn = [
+    { type: "start" },
+    { type: "text_start", phase: "commentary" }, { type: "text_delta", text: "Checking the recipe first." }, { type: "text_end" },
+    { type: "text_start", phase: "final_answer" }, { type: "text_delta", text: answer }, { type: "text_end" },
+    { type: "done", message: { role: "assistant", content: [{ type: "text", text: "Checking the recipe first.", phase: "commentary" }, { type: "text", text: answer, phase: "final_answer" }], stopReason: "end_turn", usage: null } },
+  ];
+  const { echo } = await start([{ turn, pauseAt: -1 }]);
+  const ui = fakeTui();
+  const done = runTui({ agent: echo.agent, ui });
+  await sleep(10);
+  ui.feed("make a calculator");
+  ui.feed("\r");
+  await until(() => ui.screen().includes("Flour 200 g") && idle(echo), ui);
+  expect(ui.screen()).toContain("Checking the recipe first.");
+  expect(ui.screen()).not.toContain("```");
+  // 报编译问题用的那一份文字与终端画的是同一个
+  const reply = echo.agent.state.messages.at(-1)!;
+  expect(answerText(reply)).toBe(`Checking the recipe first.\n\n${answer}`);
 
   quit(ui);
   expect(await done).toBe(0);

@@ -58,7 +58,7 @@ import type { PermissionAuthorizeInput, PermissionPolicyInput, PermissionAnswer,
 import { AgentPolicySlots, type AgentPolicyValues } from "./policies.ts";
 import { QuestionLedger } from "./question/ledger.ts";
 import type { QuestionAnswer, QuestionAnswerResult, QuestionAsk, QuestionPolicy, QuestionSettlement } from "./question/types.ts";
-import { defaultConvertToLlm, userMessage, type AgentMessage, type ContentBlock, type ConvertToLlm, type ImageBlock, type ToolCallRef, type Usage, environmentMessage } from "./messages.ts";
+import { defaultConvertToLlm, textWithoutCommentary, userMessage, type AgentMessage, type ContentBlock, type ConvertToLlm, type ImageBlock, type ToolCallRef, type Usage, environmentMessage } from "./messages.ts";
 import { DEFAULT_RETRY_POLICY, type RetryPolicy } from "./provider/dialect.ts";
 import type { Model, StreamFn, ThinkingLevel } from "./provider/types.ts";
 import { abortedOutcome, runAgentLoop, runAgentLoopContinue } from "./loop/run-loop.ts";
@@ -4654,7 +4654,8 @@ export class Agent {
     if (final.stopReason === "error" || final.stopReason === "aborted") {
       throw new Error(final.error?.message ?? `the model call ended with ${final.stopReason}`);
     }
-    return final.content.map((b) => (b.type === "text" ? b.text : "")).join("");
+    // 只要正文，不要中途说明：判断按行找结论，进度粘在前面会让「ALLOW」不再独占一行，读成答不清
+    return textWithoutCommentary(final);
   }
 
   /**
@@ -5267,7 +5268,10 @@ function subagentOutcome(result: LoopResult, receipts: readonly Receipt[]): Suba
   if (result.outcome.kind === "error") return { kind: "error", message: result.outcome.error.message, receipts };
   const assistant = result.messages.filter((m) => m.role === "assistant");
   const last = assistant[assistant.length - 1];
-  return { kind: "completed", text: last === undefined ? "" : textOf(last).trim(), assistantMessages: assistant.length, receipts };
+  const text = last === undefined ? "" : textWithoutCommentary(last).trim();
+  // 只报了进度就停了：不拿进度冒充结论，单独交回去，由工具写明
+  const commentary = last === undefined || text !== "" ? "" : textOf(last).trim();
+  return { kind: "completed", text, ...(commentary !== "" ? { commentary } : {}), assistantMessages: assistant.length, receipts };
 }
 
 /** 后台子 agent 的收尾通知：回执已经逐条投过，这里只报终态与条数；没交过回执（fork 恒没有）才带末条正文。 */
@@ -5276,9 +5280,14 @@ function subagentEndNotice(task: { id: string; status: string; error: string | n
   const n = final.receipts.length;
   const status = finalStatusOf(final.receipts);
   if (final.kind === "completed") {
-    if (n === 0) return `${head} finished${mode === "fork" ? "" : " without a receipt"}. Its reply:\n${final.text === "" ? "(no reply)" : final.text}`;
+    // 只报了进度就停了：与前台同一个说法，写明没有最终回答、附上那段进度，不丢掉也不拿它冒充结论
+    const progress = final.commentary === undefined ? "" : `\nIts last progress note:\n${final.commentary}`;
+    if (n === 0) {
+      if (final.text === "" && progress !== "") return `${head} stopped without a final answer.${progress}`;
+      return `${head} finished${mode === "fork" ? "" : " without a receipt"}. Its reply:\n${final.text === "" ? "(no reply)" : final.text}`;
+    }
     let text = `${head} finished: ${n} receipt(s), final status ${status}.`;
-    if (status === "working") text += `\nIt ended without a closing receipt.${final.text === "" ? "" : `\nIts last reply:\n${final.text}`}`;
+    if (status === "working") text += `\nIt ended without a closing receipt.${final.text === "" ? progress : `\nIts last reply:\n${final.text}`}`;
     return text;
   }
   const tail = n === 0 ? "" : ` (${n} receipt(s) were delivered before it stopped; last status ${status})`;

@@ -30,6 +30,7 @@ import type {
   ProviderMessage,
   ProviderToolResultBlock,
   StopReason,
+  TextPhase,
   Usage,
 } from "../messages.ts";
 import { notifyPayload, notifyResponse, toRequestJson, type Dialect } from "./dialect.ts";
@@ -232,7 +233,8 @@ function assistantItems(blocks: readonly ProviderBlock[], model: Model): WireIte
   for (const b of blocks) {
     if (b.type === "text") {
       if (b.text === "") continue;
-      out.push({ role: "assistant", content: b.text });
+      // `phase` 原样带回：官方要求手动重放历史时保留它，丢了模型会把开场白当成已经给过的最终回答
+      out.push({ role: "assistant", content: b.text, ...(b.phase !== undefined ? { phase: b.phase } : {}) });
       lastSpoken = out.length;
     } else if (b.type === "tool_use") {
       // `id` 存的就是 `call_id`（别家的 id 过 `toolCallId` 收成这家认的样子）。条目自己的 `fc_…` id 不存也不发：不发 id 时服务端不拿它去配对推理条目
@@ -305,6 +307,8 @@ type WireOutputItem = {
   summary?: { type?: string; text?: string }[] | null;
   encrypted_content?: string | null;
   content?: { type?: string; text?: string; refusal?: string }[] | null;
+  /** 消息条目才有：中途说明还是最终回答（见 `phaseOf`）。 */
+  phase?: string | null;
 };
 
 type WireUsage = {
@@ -338,13 +342,19 @@ type StreamEvent = {
 type WireError = { type?: string | null; code?: string | null; message?: string | null };
 
 type OpenBlock =
-  | { kind: "text"; index: number | undefined; buf: string }
+  /** `phase` 是目前知道的标记，`announced` 是 `text_start` 上带出去的那个：收口时两者不同就在 `text_end` 上更正。 */
+  | { kind: "text"; index: number | undefined; buf: string; phase: TextPhase | undefined; announced: TextPhase | undefined }
   /** `part`：正在收的是第几段摘要（换段时补一个空行）；`signature`：收口时写进块里的推理条目。 */
   | { kind: "thinking"; index: number | undefined; buf: string; part: number | undefined; signature: string }
   /** `final`：`function_call_arguments.done` / `output_item.done` 给的完整参数，收口时以它为准。 */
   | { kind: "tool"; index: number | undefined; id: string; name: string; args: string; final: string | undefined }
   /** 不认识的条目（服务端工具之类，本方言不发它们）：它的增量一律跳过。 */
   | { kind: "other"; index: number | undefined };
+
+/** 条目上的 `phase` → 我们的标记。只收认识的两个值：别的（将来新增的）当没给，写进消息会让会话恢复时验不过。 */
+function phaseOf(item: WireOutputItem): TextPhase | undefined {
+  return item.phase === "commentary" || item.phase === "final_answer" ? item.phase : undefined;
+}
 
 /** 条目的种类 → 块的种类。 */
 function kindOf(item: WireOutputItem): OpenBlock["kind"] {
@@ -489,8 +499,9 @@ class Turn {
   private *openItem(item: WireOutputItem, index: number | undefined): Generator<ProviderEvent> {
     const kind = kindOf(item);
     if (kind === "text") {
-      this.open = { kind, index, buf: "" };
-      yield { type: "text_start" };
+      const phase = phaseOf(item);
+      this.open = { kind, index, buf: "", phase, announced: phase };
+      yield { type: "text_start", ...(phase !== undefined ? { phase } : {}) };
     } else if (kind === "thinking") {
       this.open = { kind, index, buf: "", part: undefined, signature: "" };
       yield { type: "thinking_start" };
@@ -534,6 +545,7 @@ class Turn {
       if (open.buf === "" && summary !== "") yield* this.thinking(open, summary);
       open.signature = reasoningSignature(item);
     } else if (open.kind === "text") {
+      open.phase = phaseOf(item) ?? open.phase;
       const parts = item.content ?? [];
       const text = parts.filter((p) => p?.type === "output_text" && typeof p.text === "string").map((p) => p.text).join("");
       if (open.buf === "" && text !== "") yield* this.text(open, text);
@@ -558,8 +570,9 @@ class Turn {
     this.open = null;
     if (open === null || open.kind === "other") return;
     if (open.kind === "text") {
-      if (open.buf.length > 0) this.blocks.push({ type: "text", text: open.buf });
-      yield { type: "text_end" };
+      const { phase } = open;
+      if (open.buf.length > 0) this.blocks.push({ type: "text", text: open.buf, ...(phase !== undefined ? { phase } : {}) });
+      yield { type: "text_end", ...(phase !== undefined && phase !== open.announced ? { phase } : {}) };
       return;
     }
     if (open.kind === "thinking") {
