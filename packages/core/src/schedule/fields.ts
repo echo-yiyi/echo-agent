@@ -36,8 +36,9 @@ export type ScheduleCallField = FieldShape &
     on?: readonly ScheduleOperation[];
   }>;
 
-/** 参数名 → 声明。 */
+/** 任务的参数：参数名 → 声明。 */
 export type ScheduleFields = Readonly<Record<string, ScheduleField>>;
+/** 调用的参数：参数名 → 声明。 */
 export type ScheduleCallFields = Readonly<Record<string, ScheduleCallField>>;
 
 /** 这些参数的值。任务的在 `Schedule.extra`，调用的在 `ScheduleCall.extra`。 */
