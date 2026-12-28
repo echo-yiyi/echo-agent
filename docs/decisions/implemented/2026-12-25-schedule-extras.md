@@ -1,6 +1,6 @@
 # 定时任务四处补充：多久以后、现在几点、产品给时区、产品加参数
 
-> 状态:implemented · 提出 2026-12-25（用户：「我们的 schedule 这些需要加其他参数吗？」「我们在外部去扩展我们 schedule 的工具的时候不能添加参数吗？」「如果我完全让外部实现 schedule，会有什么影响吗？」）· 拍板 2026-12-25（用户：「改吧，把时限和可加参数那几处一起做了」；看过时限的做法后又拍掉了它：「我觉得我们不应该替我们的用户做这个设计」）· 落地 `packages/core/src/schedule/`，判据见「验收」· 修改 [定时任务端口](2026-12-23-schedule-port.md)（时区不再只能靠 `TZ`）
+> 状态:implemented · 提出 2026-12-25（用户：「我们的 schedule 这些需要加其他参数吗？」「我们在外部去扩展我们 schedule 的工具的时候不能添加参数吗？」「如果我完全让外部实现 schedule，会有什么影响吗？」）· 拍板 2026-12-25（用户：「改吧，把时限和可加参数那几处一起做了」；看过时限的做法后又拍掉了它：「我觉得我们不应该替我们的用户做这个设计」）· 落地 `packages/core/src/schedule/`，判据见「验收」· 修改 [定时任务端口](2026-12-23-schedule-port.md)（时区不再只能靠 `TZ`）· 2026-12-27 扩展第 4 条：四个工具都能加参数、多一种 `string[]`（[记录](2026-12-27-schedule-call-fields.md)）
 
 **给谁看**：用 `createEcho()` 装产品、接了 [`AgentSchedulePort`](../../../packages/core/src/schedule/port.ts#symbol=AgentSchedulePort) 的人，和改 `schedule/` 的人。假设已读过 [定时任务端口](2026-12-23-schedule-port.md)。
 
@@ -29,7 +29,7 @@
    - 进 `schedule_create` / `schedule_update` 的参数表，按声明校验，不合格的在问外部之前就拒，说清是哪个参数。
    - 值存在 [`Schedule.extra`](../../../packages/core/src/schedule/types.ts#symbol=Schedule)：随任务存、随任务交给外部，列表与到点的那句话都带着。一个都没有就不出现，没用到它的产品形状不变。
    - 改的时候没给的留着；只改它不动触发节奏（`createdAt` 不变）。
-   - `type` 只有三种，是有意封闭的：任务要当纯 JSON 存进别人的系统。
+   - `type` 只有三种，是有意封闭的：任务要当纯 JSON 存进别人的系统。（2026-12-27 有了用处，加了 `string[]`，[记录](2026-12-27-schedule-call-fields.md)。）
 
 时区写错、参数声明不对（重名、名字不合法、没说明、`enum` 配错类型），`createEcho()` 当场就抛。
 

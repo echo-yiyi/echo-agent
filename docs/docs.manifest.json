@@ -582,6 +582,10 @@
       "bilingual": false
     },
     {
+      "path": "docs/decisions/implemented/2026-12-27-schedule-call-fields.md",
+      "bilingual": false
+    },
+    {
       "path": "docs/decisions/implemented/2026-12-23-schedule-port.md",
       "bilingual": false
     },

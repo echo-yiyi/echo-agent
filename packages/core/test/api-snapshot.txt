@@ -7,7 +7,7 @@
 # 按 exports 入口分组，入口内按**声明来源模块**分组——划根入口与子路径读的就是这一层。
 
 == 入口 "." → src/index.ts ==
-符号 402（value 143 · type 242 · both 17）
+符号 406（value 143 · type 246 · both 17）
 
 -- src/admission/model-snapshot.ts (2) --
 both   ModelSnapshotError
@@ -438,17 +438,21 @@ type   QuestionSettlement
 -- src/schedule/delivery.ts (1) --
 value  scheduleDelivery
 
--- src/schedule/fields.ts (3) --
+-- src/schedule/fields.ts (6) --
+type   ScheduleCallField
+type   ScheduleCallFields
 type   ScheduleExtra
 type   ScheduleField
 type   ScheduleFields
+type   ScheduleOperation
 
 -- src/schedule/harness.ts (1) --
 type   AgentSchedule
 
--- src/schedule/port.ts (3) --
+-- src/schedule/port.ts (4) --
 type   AgentSchedulePort
 type   ScheduleCall
+type   ScheduleChanged
 type   ScheduleListing
 
 -- src/schedule/types.ts (4) --

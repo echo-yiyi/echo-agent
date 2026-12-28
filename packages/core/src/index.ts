@@ -170,10 +170,11 @@ export { defaultDreamPrompt } from "./memory/dream.ts";
 export type { AgentSchedule } from "./schedule/harness.ts";
 // 定时任务端口（2026-12-23）：使用方实现它就能接自己的调度系统，经 `createEcho({ agent: { schedule } })` 传入；
 // 到点时用 `scheduleDelivery()` 拼出要投的消息，经 `openSessionIngress()` 投回会话
-export type { AgentSchedulePort, ScheduleCall, ScheduleListing } from "./schedule/port.ts";
+export type { AgentSchedulePort, ScheduleCall, ScheduleChanged, ScheduleListing } from "./schedule/port.ts";
 export type { CronSchedule, IntervalSchedule, OneShotSchedule, Schedule } from "./schedule/types.ts";
-// 产品给定时任务加的参数（2026-12-25）：声明经 `createEcho({ agent: { scheduleFields } })`，值在 `Schedule.extra`
-export type { ScheduleExtra, ScheduleField, ScheduleFields } from "./schedule/fields.ts";
+// 产品给定时工具加的参数：跟着任务存的经 `createEcho({ agent: { scheduleFields } })` 声明，值在 `Schedule.extra`（2026-12-25）；
+// 只属于一次调用的经 `scheduleCallFields` 声明，值在 `ScheduleCall.extra`（2026-12-27）
+export type { ScheduleCallField, ScheduleCallFields, ScheduleExtra, ScheduleField, ScheduleFields, ScheduleOperation } from "./schedule/fields.ts";
 export { scheduleDelivery } from "./schedule/delivery.ts";
 export type { InboxStore } from "./inbox/store.ts";
 // durable ingress 的公共协议（`agent.ingress` 的类型）与两份持久 schema。

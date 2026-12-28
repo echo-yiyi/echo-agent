@@ -12,7 +12,7 @@ type ScheduleBase = {
   /** 触发时投给 agent 的话——喂给未来的 LLM,不是 shell(所以不做关键词安全匹配)。 */
   readonly prompt: string;
   readonly createdAt: number;
-  /** 产品声明的参数（`scheduleFields`，2026-12-25）的值。core 不解释，原样存下、交给调度系统，到点随那句话一起给模型。没有就不出现。 */
+  /** 产品声明的、跟着任务走的参数（`scheduleFields`，2026-12-25）的值。core 不解释，原样存下、交给调度系统，到点随那句话一起给模型。没有就不出现。 */
   readonly extra?: ScheduleExtra;
 };
 

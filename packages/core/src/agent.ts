@@ -115,7 +115,7 @@ import {
 } from "./schedule/harness.ts";
 import { createScheduleProbe, externalSchedule, inProcessSchedule } from "./schedule/backend.ts";
 import type { AgentSchedulePort } from "./schedule/port.ts";
-import type { ScheduleFields } from "./schedule/fields.ts";
+import type { ScheduleCallFields, ScheduleFields } from "./schedule/fields.ts";
 import { makeScheduleTools } from "./schedule/tools.ts";
 import { assemblePrompt as assembleSections, type AssembleReport } from "./prompt/assemble.ts";
 import { promptSectionOwners } from "./extension/registries.ts";
@@ -334,10 +334,15 @@ export type AgentOptions = {
    */
   scheduleTimeZone?: string;
   /**
-   * 给 `schedule_create` / `schedule_update` 加的参数（2026-12-25）。值存在 `Schedule.extra`，交给调度系统、列表和到点的那句话都带着它；
-   * core 不解释它的意思，也不能靠它加新的触发方式。与内建参数重名、声明不对，装配时就抛。
+   * 给建和改两个工具加的、**跟着任务存**的参数（2026-12-25）。值存在 `Schedule.extra`，交给调度系统、列表和到点的那句话都带着它；
+   * core 不解释它的意思，也不能靠它加新的触发方式。`on: ["create"]` 就只在建的时候出现。与内建参数重名、声明不对，装配时就抛。
    */
   scheduleFields?: ScheduleFields;
+  /**
+   * 给四个工具加的、**只属于这一次调用**的参数（2026-12-27）：哪条消息引起的、按什么筛、为什么取消。放在 `ScheduleCall.extra`
+   * 交给外部调度系统，不存、列表里也不出现。只有接了外部调度系统（`schedulePort`）才能给，进程内那套没人收，装配时就抛。
+   */
+  scheduleCallFields?: ScheduleCallFields;
   /**
    * 回到 idle 时自动消费 inbox（外面发生的事 → 自动开一轮）。
    *
@@ -1055,7 +1060,11 @@ export class Agent {
     const scheduleToolOptions = {
       ...(opts.scheduleTimeZone === undefined ? {} : { timeZone: opts.scheduleTimeZone }),
       ...(opts.scheduleFields === undefined ? {} : { fields: opts.scheduleFields }),
+      ...(opts.scheduleCallFields === undefined ? {} : { callFields: opts.scheduleCallFields }),
     };
+    if (opts.schedulePort === undefined && Object.keys(opts.scheduleCallFields ?? {}).length > 0) {
+      throw new Error("scheduleCallFields 要接外部调度系统才能用：它的值只交给外部，进程内那套没有人收。跟着任务存的参数写在 scheduleFields 里");
+    }
     if (opts.schedulePort !== undefined) {
       this.scheduleProbe = createScheduleProbe(opts.clock ?? systemClock);
       scheduleTools = makeScheduleTools(externalSchedule(opts.schedulePort, { sessionId: () => this._state.sessionId, probe: this.scheduleProbe }), scheduleToolOptions);
